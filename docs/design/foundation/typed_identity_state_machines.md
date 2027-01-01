@@ -31,11 +31,11 @@ a bridge: retire it when the type enforces the same fact.
 | Runtime names | `runtime/molt-ir/src/tir/runtime_names.toml` | [`NameId`](../runtime_names.md) migrates complete runtime consumer families (HF-653) |
 | Op facts and attribute keys | op-kind registry | open (HF-202) |
 | Decorators | binding flow | open (HF-203) |
-| Findings | ledger, `tests/findings/finding_ids.py` | `OpenFindingId`, `FixedFindingId` landed |
+| Findings | ledger | keys read at import by `tests/findings`; collection refuses an unknown or closed key (HF-1626) |
 | Capability tiers | `runtime/host_capabilities.toml` | generated tier table landed |
 | Environment variables | `src/molt/environment_registry.toml` | registry landed |
 | Storage classes | storage authority | planned (HF-582) |
-| Optimization gates | gate names its owning `OpenFindingId` | proposed (family P) |
+| Optimization gates | gate names its owning open finding | proposed (family P) |
 
 Prior art: MLIR ODS generates op classes; Cranelift's meta crate generates
 `Opcode`; CPython generates `Include/internal/pycore_opcode_metadata.h` and

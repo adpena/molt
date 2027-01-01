@@ -9,10 +9,11 @@ section, and a lane editing a row next to one that main moved.
 
 from __future__ import annotations
 
+import re
 import sys
 import shutil
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from subprocess import CompletedProcess
 
@@ -327,22 +328,39 @@ def test_generated_merge_attributes_are_the_manifest_projection() -> None:
         assert (attributes[path] == "binary") == owner.eligible
 
 
-def _generated_ledger(keys: list[str]) -> str:
-    header = "| ID | Finding | Evidence |\n|---|---|---|\n"
-    return (
-        "# Ledger\n\n## Open\n\n"
-        + header
-        + "".join(f"| {key} | x | evidence |\n" for key in keys)
-        + "\n## Fixed\n\n"
-        + header
-        + "| HF-0 | x | evidence |\n"
+# The checkout, its base commit, the source file and its generated output.
+GeneratedRepo = tuple[Path, str, Path, Path]
+
+NUMERIC_TOOL = "tools/gen_python_numeric_errors.py"
+NUMERIC_SOURCE = "config/python_numeric_errors.toml"
+NUMERIC_OUTPUT = "runtime/molt-runtime-core/src/numeric_error_policy_generated.rs"
+
+
+def _numeric_source(**messages: str) -> str:
+    """The live policy with a new CPython 3.12 message in each named context."""
+    text = (ROOT / NUMERIC_SOURCE).read_text(encoding="utf-8")
+    for name, message in messages.items():
+        text, count = re.subn(
+            rf'(name = "{name}"\n(?:.+\n)*?python_3_12 = )".*"',
+            rf'\g<1>"{message}"',
+            text,
+        )
+        assert count == 1, name
+    return text
+
+
+def _numeric_output(source: Path) -> str:
+    from tools import gen_python_numeric_errors as numeric
+
+    return numeric.render(
+        numeric.load_policy(source), **numeric.render_options(Path(NUMERIC_OUTPUT))
     )
 
 
 @pytest.fixture
-def generated_repo(tmp_path: Path, monkeypatch):
-    """Real generator/CLI sources, selected image, and two independently authored rows."""
-    from tools import gen_finding_ids, generated_merge
+def generated_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GeneratedRepo:
+    """Real generator/CLI sources, selected image, and two independent source edits."""
+    from tools import generated_merge
 
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -358,15 +376,20 @@ def generated_repo(tmp_path: Path, monkeypatch):
         ".python-version",
         "Cargo.toml",
         ".gitignore",
+        # The producer's import closure reads the finding keys.
+        "tests/__init__.py",
+        "tests/findings/__init__.py",
+        "docs/agent/V1_HANDOFF_FINDINGS.md",
     ):
+        (repo / file).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / file, repo / file)
     # The selected producer needs no external toolchain. Keep the real runner,
     # import boundary and guard, with just this proof cell's declared producers.
     (repo / "tools/proof_plan.toml").write_text("", encoding="utf-8")
-    manifest = """schema_version = 1
+    manifest = f"""schema_version = 1
 [[generator]]
-tool = "tools/gen_finding_ids.py"
-outputs = ["tests/findings/finding_ids.py"]
+tool = "{NUMERIC_TOOL}"
+outputs = ["{NUMERIC_OUTPUT}"]
 check_mode = true
 idempotent = true
 toolchains = []
@@ -392,26 +415,19 @@ toolchains = []
             generated_merge.generated_outputs()[repo / ".gitattributes"],
             encoding="utf-8",
         )
-    ledger = repo / "docs/agent/V1_HANDOFF_FINDINGS.md"
-    ledger.parent.mkdir(parents=True)
-    ledger.write_text(_generated_ledger(["HF-1"]), encoding="utf-8")
-    output = repo / "tests/findings/finding_ids.py"
+    source = repo / NUMERIC_SOURCE
+    output = repo / NUMERIC_OUTPUT
     output.parent.mkdir(parents=True)
-    output.write_text(gen_finding_ids.render(repo), encoding="utf-8")
+    output.write_text(_numeric_output(source), encoding="utf-8")
     (repo / "external.txt").write_text("base\n", encoding="utf-8")
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "config", "user.name", "Test")
     _git(repo, "config", "user.email", "test@example.invalid")
-    _git(
-        repo,
-        "config",
-        "merge.molt-ledger.driver",
-        f'"{sys.executable}" -B "{repo / "tools/ledger_merge.py"}" %O %A %B',
-    )
     # Support sources stay outside the fixture's branch content. Only the
     # actual merge inputs are versioned; neither source is a fake generator.
     (repo / ".git/info/exclude").write_text(
-        "tools/\nsrc/\nconfig/\npyproject.toml\nuv.lock\nCargo.toml\n", encoding="utf-8"
+        "tools/\n/src/\nconfig/\ntests/\ndocs/\npyproject.toml\nuv.lock\nCargo.toml\n",
+        encoding="utf-8",
     )
     _git(
         repo,
@@ -419,24 +435,26 @@ toolchains = []
         ".gitattributes",
         ".gitignore",
         ".python-version",
-        "docs",
-        "tests",
         "external.txt",
     )
+    _git(repo, "add", "-f", NUMERIC_SOURCE, NUMERIC_OUTPUT)
     _git(repo, "commit", "-qm", "base")
     base = _git(repo, "rev-parse", "HEAD").stdout.strip()
     _git(repo, "branch", "lane")
-    for branch, key in (("main", "HF-10"), ("lane", "HF-11")):
+    for branch, edit in (
+        ("main", {"IntegerTrueDivision": "main edit"}),
+        ("lane", {"ModularPowerZero": "lane edit"}),
+    ):
         _git(repo, "switch", "-q", branch)
-        ledger.write_text(_generated_ledger([key, "HF-1"]), encoding="utf-8")
-        output.write_text(gen_finding_ids.render(repo), encoding="utf-8")
-        _git(repo, "commit", "-qam", f"open {key}")
+        source.write_text(_numeric_source(**edit), encoding="utf-8")
+        output.write_text(_numeric_output(source), encoding="utf-8")
+        _git(repo, "commit", "-qam", f"{branch} edit")
     _git(repo, "switch", "-q", "main")
     # This tiny Git fixture borrows the runner's image; it does not publish a
     # managed image bound to the disposable merged checkout.
     monkeypatch.setenv("MOLT_VENV", sys.prefix)
     monkeypatch.delenv("UV_PROJECT_ENVIRONMENT", raising=False)
-    return repo, base, ledger, output
+    return repo, base, source, output
 
 
 def _pending_merge(repo: Path, ref: str = "lane"):
@@ -445,20 +463,12 @@ def _pending_merge(repo: Path, ref: str = "lane"):
     )
 
 
-def _assert_generated_union(repo, ledger, output):
-    from tools import gen_finding_ids
-
+def _assert_generated_union(repo: Path, source: Path, output: Path) -> None:
     # Independent membership oracle plus byte identity with the canonical producer.
-    assert set(_keys(ledger.read_text(encoding="utf-8"))) == {
-        "HF-0",
-        "HF-1",
-        "HF-10",
-        "HF-11",
-    }
-    assert output.read_text(encoding="utf-8") == gen_finding_ids.render(repo)
-    assert _git(
-        repo, "show", "HEAD:tests/findings/finding_ids.py"
-    ).stdout == output.read_text(encoding="utf-8")
+    generated = output.read_text(encoding="utf-8")
+    assert '"main edit"' in generated and '"lane edit"' in generated
+    assert generated == _numeric_output(source)
+    assert _git(repo, "show", f"HEAD:{NUMERIC_OUTPUT}").stdout == generated
     assert _git(repo, "status", "--porcelain").stdout == ""
     assert (
         len(_git(repo, "rev-list", "--parents", "-n", "1", "HEAD").stdout.split()) == 3
@@ -486,12 +496,15 @@ def _landing_generated_candidate(repo: Path, ref: str = "lane"):
 
 
 @pytest.mark.parametrize("entry", ["resolver", "worker", "runner"])
-def test_generated_ledger_merge_uses_the_merged_source_tree(
-    generated_repo, entry, capsys, record_property
-):
+def test_generated_merge_uses_the_merged_source_tree(
+    generated_repo: GeneratedRepo,
+    entry: str,
+    capsys: pytest.CaptureFixture[str],
+    record_property: Callable[[str, object], None],
+) -> None:
     from tools import generated_merge
 
-    repo, _base, ledger, output = generated_repo
+    repo, _base, source, output = generated_repo
     started = time.perf_counter()
     if entry == "worker":
         from molt.process_environment import ProcessEnvironment
@@ -520,7 +533,7 @@ def test_generated_ledger_merge_uses_the_merged_source_tree(
         assert merge.returncode != 0
         assert (
             _git(repo, "diff", "--name-only", "--diff-filter=U").stdout.strip()
-            == "tests/findings/finding_ids.py"
+            == NUMERIC_OUTPUT
         )
         assert "<<<<<<<" not in output.read_text(encoding="utf-8")
         assert generated_merge.resolve_generated_merge(lambda args: _git(repo, *args))
@@ -529,8 +542,8 @@ def test_generated_ledger_merge_uses_the_merged_source_tree(
         result, _calls = _landing_generated_candidate(repo)
         assert len(result.included) == 1 and result.conflicted == ()
         rendered = capsys.readouterr().out
-    assert rendered.count("s tools/gen_finding_ids.py") == 1
-    _assert_generated_union(repo, ledger, output)
+    assert rendered.count(f"s {NUMERIC_TOOL}") == 1
+    _assert_generated_union(repo, source, output)
     elapsed = time.perf_counter() - started
     record_property("merge_elapsed_seconds", elapsed)
     record_property("producer_renders", 1)
@@ -639,7 +652,7 @@ def test_methodology_lock_follows_merged_authored_sources(
 
 
 def test_methodology_hashes_the_regenerated_union(
-    generated_repo: tuple[Path, str, Path, Path],
+    generated_repo: GeneratedRepo,
 ) -> None:
     import hashlib
     import json
@@ -647,7 +660,7 @@ def test_methodology_hashes_the_regenerated_union(
 
     from tools import generated_merge
 
-    repo, base, ledger, output = generated_repo
+    repo, base, source, output = generated_repo
     relative = output.relative_to(repo).as_posix()
     lock = repo / "config/perf_methodology.toml"
     ignore = repo / ".git/info/exclude"
@@ -690,30 +703,32 @@ def test_methodology_hashes_the_regenerated_union(
         relative,
     }
     assert generated_merge.resolve_generated_merge(lambda args: _git(repo, *args))
-    _assert_generated_union(repo, ledger, output)
+    _assert_generated_union(repo, source, output)
     admitted = tomllib.loads(lock.read_text(encoding="utf-8"))
     assert admitted["version"] == 9
     assert admitted["content_sha256"] == digest()
 
 
 def test_generated_merge_preserves_source_conflicts_without_running_a_generator(
-    generated_repo: tuple[Path, str, Path, Path], monkeypatch: pytest.MonkeyPatch
+    generated_repo: GeneratedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tools import generated_merge
 
-    repo, _base, ledger, output = generated_repo
-    ledger.write_text(
-        _row(ledger.read_text(encoding="utf-8"), "HF-1", "main edit"), encoding="utf-8"
+    repo, _base, source, output = generated_repo
+    source.write_text(
+        _numeric_source(IntegerTrueDivision="main edit", FloatModulo="main side"),
+        encoding="utf-8",
     )
     _git(repo, "commit", "-qam", "main edits shared row")
     _git(repo, "switch", "-q", "lane")
-    ledger.write_text(
-        _row(ledger.read_text(encoding="utf-8"), "HF-1", "lane edit"), encoding="utf-8"
+    source.write_text(
+        _numeric_source(ModularPowerZero="lane edit", FloatModulo="lane side"),
+        encoding="utf-8",
     )
     _git(repo, "commit", "-qam", "lane edits shared row")
     _git(repo, "switch", "-q", "main")
     assert _pending_merge(repo).returncode != 0
-    before = {p: p.read_bytes() for p in (ledger, output)}
+    before = {p: p.read_bytes() for p in (source, output)}
     index = _git(repo, "ls-files", "--stage").stdout
     assert (
         generated_merge.resolve_generated_merge(lambda args: _git(repo, *args)) is False
@@ -725,37 +740,48 @@ def test_generated_merge_preserves_source_conflicts_without_running_a_generator(
     monkeypatch.setattr(generated_merge, "ROOT", repo)
     assert generated_merge.main(["continue"]) == 1
     assert _git(repo, "ls-files", "--stage").stdout == index
-    ledger.write_text(_generated_ledger(["HF-10", "HF-11", "HF-1"]), encoding="utf-8")
-    _git(repo, "add", "docs/agent/V1_HANDOFF_FINDINGS.md")
+    source.write_text(
+        _numeric_source(
+            IntegerTrueDivision="main edit",
+            ModularPowerZero="lane edit",
+            FloatModulo="both sides",
+        ),
+        encoding="utf-8",
+    )
+    _git(repo, "add", "-f", NUMERIC_SOURCE)
     assert generated_merge.main(["continue"]) == 0
-    _assert_generated_union(repo, ledger, output)
+    _assert_generated_union(repo, source, output)
 
 
-def test_generated_merge_generator_error_does_not_commit_ours(generated_repo):
+def test_generated_merge_generator_error_does_not_commit_ours(
+    generated_repo: GeneratedRepo,
+) -> None:
     from tools import generated_merge
 
-    repo, _base, ledger, output = generated_repo
+    repo, _base, source, output = generated_repo
     assert _pending_merge(repo).returncode != 0
-    # A real malformed merged ledger is rejected by the real producer.
-    text = ledger.read_text(encoding="utf-8")
-    ledger.write_text(text + "\n" + "| HF-1 | duplicate | x |\n", encoding="utf-8")
-    _git(repo, "add", "docs/agent/V1_HANDOFF_FINDINGS.md")
+    # A real malformed merged source is rejected by the real producer.
+    text = source.read_text(encoding="utf-8")
+    source.write_text(text + text[text.rindex("\n[[context]]") :], encoding="utf-8")
+    _git(repo, "add", "-f", NUMERIC_SOURCE)
     before = _git(repo, "rev-parse", "HEAD").stdout
     with pytest.raises(
-        generated_merge.GeneratedMergeError, match="structural problems"
+        generated_merge.GeneratedMergeError, match="names must be unique"
     ):
         generated_merge.resolve_generated_merge(lambda args: _git(repo, *args))
     assert _git(repo, "rev-parse", "HEAD").stdout == before
     assert (
         _git(repo, "diff", "--name-only", "--diff-filter=U").stdout.strip()
-        == "tests/findings/finding_ids.py"
+        == NUMERIC_OUTPUT
     )
 
 
-def test_external_generator_conflict_names_its_owner(generated_repo):
+def test_external_generator_conflict_names_its_owner(
+    generated_repo: GeneratedRepo,
+) -> None:
     from tools import generated_merge
 
-    repo, _base, _ledger_path, _output = generated_repo
+    repo, _base, _source_path, _output = generated_repo
     for branch in ("main", "lane"):
         _git(repo, "switch", "-q", branch)
         (repo / "external.txt").write_text(branch + "\n", encoding="utf-8")
@@ -771,11 +797,13 @@ def test_external_generator_conflict_names_its_owner(generated_repo):
 
 
 def test_clean_generated_merge_starts_no_resolver_or_producer(
-    generated_repo, monkeypatch, record_property
-):
+    generated_repo: GeneratedRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    record_property: Callable[[str, object], None],
+) -> None:
     from tools import generated_merge
 
-    repo, base, ledger, output = generated_repo
+    repo, base, source, output = generated_repo
     expected = output.read_bytes()
     _git(repo, "switch", "-qc", "unrelated", base)
     (repo / "source.txt").write_text("independent source\n", encoding="utf-8")
@@ -804,8 +832,8 @@ def test_clean_generated_merge_starts_no_resolver_or_producer(
 
 @pytest.mark.parametrize("boundary", ["pin", "image"])
 def test_merge_regeneration_refuses_another_interpreter_identity(
-    tmp_path, monkeypatch, boundary
-):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
     from tools import generators, venv_exec
 
     monkeypatch.setattr(generators, "ROOT", tmp_path)
@@ -825,17 +853,17 @@ def test_merge_regeneration_refuses_another_interpreter_identity(
 
 
 def test_landing_generated_failure_keeps_its_error_and_restores_the_candidate(
-    generated_repo,
-):
-    repo, _base, _ledger_path, _output = generated_repo
+    generated_repo: GeneratedRepo,
+) -> None:
+    repo, _base, _source_path, _output = generated_repo
     before = _git(repo, "rev-parse", "HEAD").stdout.strip()
-    producer = repo / "tools/gen_finding_ids.py"
+    producer = repo / NUMERIC_TOOL
     source = producer.read_text(encoding="utf-8")
-    assert "return {_REPO_ROOT / OUTPUT: render()}" in source
+    assert "    contexts = load_policy()\n" in source
     producer.write_text(
         source.replace(
-            "return {_REPO_ROOT / OUTPUT: render()}",
-            'raise ValueError("injected producer failure after source merge")',
+            "    contexts = load_policy()\n",
+            '    raise ValueError("injected producer failure after source merge")\n',
         ),
         encoding="utf-8",
     )
@@ -847,13 +875,15 @@ def test_landing_generated_failure_keeps_its_error_and_restores_the_candidate(
     assert _git(repo, "status", "--porcelain").stdout == ""
 
 
-def test_merge_regeneration_names_an_unavailable_selected_image(tmp_path, monkeypatch):
+def test_merge_regeneration_names_an_unavailable_selected_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from tools import generated_merge
 
     monkeypatch.delenv("MOLT_VENV", raising=False)
     monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", str(tmp_path / "missing-image"))
     with pytest.raises(generated_merge.GeneratedMergeError, match="missing-image"):
-        generated_merge.regenerate(ROOT, ("tools/gen_finding_ids.py",))
+        generated_merge.regenerate(ROOT, (NUMERIC_TOOL,))
 
 
 def test_membership_edges_and_findings_have_distinct_merge_identity() -> None:

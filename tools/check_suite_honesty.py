@@ -25,8 +25,8 @@ The policy scope and debt manifest
     TRUTH for every KNOWN-failing differential test, dimensioned by backend
     (native/llvm/wasm) x CPython version. Each expected-fail entry names
     its owner, `root_cause` (one line), and `evidence` (how it was verified).
-    The owner is `finding`, an open row of the findings ledger as the typed
-    identity of tests/findings/finding_ids.py; entries of families that have not
+    The owner is `finding`, an open row of the findings ledger, which
+    tests/findings checks; entries of families that have not
     migrated yet keep a legacy free-text `tracking` owner instead (exactly one
     of the two). The `regrtest` block holds CPython regrtest cases keyed
     `test.<module>[::<Class>::<method>]`; its entries must name a `finding`.
@@ -161,8 +161,8 @@ REQUIRED_FAIL_FIELDS = ("root_cause", "evidence")
 # (tools/compat/regrtest_expectations.py compares it), so a different failure
 # of an owned test is a new defect.
 REGRTEST_FAILURE_FIELD = "failure"
-# The owner of a debt: an open findings-ledger row, typed by
-# tests/findings/finding_ids.py. LEGACY_OWNER_FIELD is the free-text owner of
+# The owner of a debt: an open findings-ledger row, checked by
+# tests/findings. LEGACY_OWNER_FIELD is the free-text owner of
 # entries whose family has not migrated; the regrtest block never accepts it.
 OWNER_FIELD = "finding"
 LEGACY_OWNER_FIELD = "tracking"
