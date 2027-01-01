@@ -862,221 +862,27 @@ pub(crate) fn molt_bytes_replace_attached_body(
     })
 }
 
-fn bytes_hex_sep_from_bits(_py: &PyToken<'_>, sep_bits: u64) -> Result<Option<String>, u64> {
-    if sep_bits == 0 || obj_from_bits(sep_bits).is_none() {
-        return Ok(None);
-    }
-    let sep_obj = obj_from_bits(sep_bits);
-    let Some(sep_ptr) = sep_obj.as_ptr() else {
-        return Err(raise_exception::<_>(
-            _py,
-            BuiltinExc::TypeError,
-            "sep must be str or bytes",
-        ));
+fn bytes_hex_separator(py: &PyToken<'_>, bits: u64) -> Result<u8, u64> {
+    use molt_runtime_core::hex::Separator;
+    let pointer = obj_from_bits(bits).as_ptr();
+    let separator = match pointer.map(|ptr| (ptr, unsafe { object_type_id(ptr) })) {
+        Some((ptr, TYPE_ID_STRING)) => Separator::Text(unsafe {
+            std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr))
+        }),
+        Some((ptr, TYPE_ID_BYTES)) => {
+            Separator::Bytes(unsafe { bytes_like_slice(ptr) }.unwrap_or(&[]))
+        }
+        _ => {
+            let length = crate::molt_len_attached_body(py, bits);
+            if exception_pending(py) {
+                return Err(MoltObject::none().bits());
+            }
+            Separator::Other(to_i64(obj_from_bits(length)))
+        }
     };
-    unsafe {
-        let type_id = object_type_id(sep_ptr);
-        if type_id == TYPE_ID_STRING {
-            let bytes = std::slice::from_raw_parts(string_bytes(sep_ptr), string_len(sep_ptr));
-            let Ok(sep_str) = std::str::from_utf8(bytes) else {
-                return Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "sep must be str or bytes",
-                ));
-            };
-            if sep_str.chars().count() != 1 {
-                return Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "sep must be length 1",
-                ));
-            }
-            return Ok(Some(sep_str.to_string()));
-        }
-        if type_id == TYPE_ID_BYTES || type_id == TYPE_ID_BYTEARRAY {
-            let bytes = bytes_like_slice(sep_ptr).unwrap_or(&[]);
-            if bytes.len() != 1 {
-                return Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "sep must be length 1",
-                ));
-            }
-            let ch = char::from(bytes[0]);
-            return Ok(Some(ch.to_string()));
-        }
-    }
-    Err(raise_exception::<_>(
-        _py,
-        BuiltinExc::TypeError,
-        "sep must be str or bytes",
-    ))
-}
-
-fn bytes_hex_string(bytes: &[u8], sep: Option<&str>, bytes_per_sep: i64) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    if bytes.is_empty() {
-        return String::new();
-    }
-    let hex_len = bytes.len() * 2;
-    let Some(sep_str) = sep else {
-        // SIMD fast path for no-separator hex encoding
-        let mut raw: Vec<u8> = Vec::with_capacity(hex_len);
-        let mut i = 0usize;
-        #[cfg(target_arch = "aarch64")]
-        {
-            if bytes.len() >= 16 && std::arch::is_aarch64_feature_detected!("neon") {
-                unsafe {
-                    use std::arch::aarch64::*;
-                    let hex_lut = vld1q_u8(b"0123456789abcdef".as_ptr());
-                    let mask_lo = vdupq_n_u8(0x0F);
-                    while i + 16 <= bytes.len() {
-                        let chunk = vld1q_u8(bytes.as_ptr().add(i));
-                        let hi_nibbles = vshrq_n_u8(chunk, 4);
-                        let lo_nibbles = vandq_u8(chunk, mask_lo);
-                        let hi_hex = vqtbl1q_u8(hex_lut, hi_nibbles);
-                        let lo_hex = vqtbl1q_u8(hex_lut, lo_nibbles);
-                        let zipped_lo = vzip1q_u8(hi_hex, lo_hex);
-                        let zipped_hi = vzip2q_u8(hi_hex, lo_hex);
-                        let len = raw.len();
-                        raw.set_len(len + 32);
-                        vst1q_u8(raw.as_mut_ptr().add(len), zipped_lo);
-                        vst1q_u8(raw.as_mut_ptr().add(len + 16), zipped_hi);
-                        i += 16;
-                    }
-                }
-            }
-        }
-        #[cfg(target_arch = "x86_64")]
-        {
-            if bytes.len() >= 16 && std::arch::is_x86_feature_detected!("ssse3") {
-                unsafe {
-                    use std::arch::x86_64::*;
-                    let mask_lo = _mm_set1_epi8(0x0F);
-                    let hex_lut = _mm_setr_epi8(
-                        b'0' as i8, b'1' as i8, b'2' as i8, b'3' as i8, b'4' as i8, b'5' as i8,
-                        b'6' as i8, b'7' as i8, b'8' as i8, b'9' as i8, b'a' as i8, b'b' as i8,
-                        b'c' as i8, b'd' as i8, b'e' as i8, b'f' as i8,
-                    );
-                    while i + 16 <= bytes.len() {
-                        let chunk = _mm_loadu_si128(bytes.as_ptr().add(i) as *const __m128i);
-                        let hi_nibbles = _mm_and_si128(_mm_srli_epi16(chunk, 4), mask_lo);
-                        let lo_nibbles = _mm_and_si128(chunk, mask_lo);
-                        let hi_hex = _mm_shuffle_epi8(hex_lut, hi_nibbles);
-                        let lo_hex = _mm_shuffle_epi8(hex_lut, lo_nibbles);
-                        let interleaved_lo = _mm_unpacklo_epi8(hi_hex, lo_hex);
-                        let interleaved_hi = _mm_unpackhi_epi8(hi_hex, lo_hex);
-                        let len = raw.len();
-                        raw.set_len(len + 32);
-                        _mm_storeu_si128(raw.as_mut_ptr().add(len) as *mut __m128i, interleaved_lo);
-                        _mm_storeu_si128(
-                            raw.as_mut_ptr().add(len + 16) as *mut __m128i,
-                            interleaved_hi,
-                        );
-                        i += 16;
-                    }
-                }
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if cfg!(target_feature = "simd128") && bytes.len() >= 16 {
-                unsafe {
-                    use std::arch::wasm32::*;
-                    let mask_lo = u8x16_splat(0x0F);
-                    let hex_lut = v128_load(b"0123456789abcdef".as_ptr() as *const v128);
-                    while i + 16 <= bytes.len() {
-                        let chunk = v128_load(bytes.as_ptr().add(i) as *const v128);
-                        let hi_nibbles = v128_and(u16x8_shr(chunk, 4), mask_lo);
-                        let lo_nibbles = v128_and(chunk, mask_lo);
-                        let hi_hex = i8x16_swizzle(hex_lut, hi_nibbles);
-                        let lo_hex = i8x16_swizzle(hex_lut, lo_nibbles);
-                        // Interleave hi and lo hex chars
-                        let interleaved_lo = i8x16_shuffle::<
-                            0,
-                            16,
-                            1,
-                            17,
-                            2,
-                            18,
-                            3,
-                            19,
-                            4,
-                            20,
-                            5,
-                            21,
-                            6,
-                            22,
-                            7,
-                            23,
-                        >(hi_hex, lo_hex);
-                        let interleaved_hi = i8x16_shuffle::<
-                            8,
-                            24,
-                            9,
-                            25,
-                            10,
-                            26,
-                            11,
-                            27,
-                            12,
-                            28,
-                            13,
-                            29,
-                            14,
-                            30,
-                            15,
-                            31,
-                        >(hi_hex, lo_hex);
-                        let len = raw.len();
-                        raw.set_len(len + 32);
-                        v128_store(raw.as_mut_ptr().add(len) as *mut v128, interleaved_lo);
-                        v128_store(raw.as_mut_ptr().add(len + 16) as *mut v128, interleaved_hi);
-                        i += 16;
-                    }
-                }
-            }
-        }
-        // Scalar tail
-        for &b in &bytes[i..] {
-            raw.push(HEX[(b >> 4) as usize]);
-            raw.push(HEX[(b & 0xF) as usize]);
-        }
-        // SAFETY: all bytes are valid ASCII hex characters
-        return unsafe { String::from_utf8_unchecked(raw) };
-    };
-    let group = bytes_per_sep.unsigned_abs() as usize;
-    let separators = bytes
-        .len()
-        .saturating_sub(1)
-        .checked_div(group)
-        .unwrap_or(0);
-    let mut out = String::with_capacity(hex_len + separators * sep_str.len());
-    if bytes_per_sep > 0 {
-        for (idx, &b) in bytes.iter().enumerate() {
-            if idx > 0 && idx % group == 0 {
-                out.push_str(sep_str);
-            }
-            out.push(char::from(HEX[(b >> 4) as usize]));
-            out.push(char::from(HEX[(b & 0xF) as usize]));
-        }
-    } else {
-        let mut first_group = bytes.len() % group;
-        if first_group == 0 {
-            first_group = group;
-        }
-        for (idx, &b) in bytes.iter().enumerate() {
-            if idx == first_group
-                || (idx > first_group && (idx - first_group).is_multiple_of(group))
-            {
-                out.push_str(sep_str);
-            }
-            out.push(char::from(HEX[(b >> 4) as usize]));
-            out.push(char::from(HEX[(b & 0xF) as usize]));
-        }
-    }
-    out
+    separator
+        .byte(false)
+        .map_err(|(kind, message)| raise_exception::<u64>(py, kind, message))
 }
 
 pub(crate) fn bytes_hex_from_bits(
@@ -1090,33 +896,27 @@ pub(crate) fn bytes_hex_from_bits(
     // raises "'X' object cannot be interpreted as an integer" first — e.g.
     // b'abcd'.hex(123, 'x') reports the 'x' bytes_per_sep error, not the 123 sep
     // error. (Verified against CPython 3.12/3.13/3.14.)
-    let bytes_per_sep = if bytes_per_sep_bits == missing_bits(_py) {
+    let group = if bytes_per_sep_bits == missing_bits(_py) {
         1
+    } else if crate::object::ops_sys::runtime_target_at_least(_py, 3, 15) {
+        crate::builtins::numbers::index_ssize_from_obj(_py, bytes_per_sep_bits) as isize
     } else {
-        index_i64_from_obj(
-            _py,
-            bytes_per_sep_bits,
-            crate::builtins::numbers::not_an_integer(_py, bytes_per_sep_bits),
-        )
+        // Through 3.14 the parameter is a C int.
+        crate::builtins::numbers::index_c_int_from_obj(_py, bytes_per_sep_bits).unwrap_or(0)
+            as isize
     };
     if exception_pending(_py) {
         return MoltObject::none().bits();
     }
-    let sep_opt = if sep_bits == missing_bits(_py) {
-        None
+    let text = if sep_bits == missing_bits(_py) {
+        molt_runtime_core::hex::encode(bytes)
     } else {
-        match bytes_hex_sep_from_bits(_py, sep_bits) {
-            Ok(sep) => sep,
-            Err(err_bits) => return err_bits,
+        match bytes_hex_separator(_py, sep_bits) {
+            Ok(separator) => molt_runtime_core::hex::encode_groups(bytes, separator, group),
+            Err(error) => return error,
         }
     };
-    // bytes_per_sep == 0 means "no grouping" in CPython: the (already validated)
-    // separator is unused and the plain ungrouped hex string is returned. Forcing
-    // sep to None routes bytes_hex_string through its no-separator fast path, which
-    // never consults bytes_per_sep, so a zero group can never divide by zero.
-    let sep_for_grouping = if bytes_per_sep == 0 { None } else { sep_opt };
-    let text = bytes_hex_string(bytes, sep_for_grouping.as_deref(), bytes_per_sep);
-    let ptr = alloc_string(_py, text.as_bytes());
+    let ptr = alloc_string(_py, &text);
     if ptr.is_null() {
         return MoltObject::none().bits();
     }
