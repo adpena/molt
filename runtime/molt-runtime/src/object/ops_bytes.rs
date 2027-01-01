@@ -923,8 +923,32 @@ fn hex_digits(byte: u8) -> [u8; 2] {
 /// Where a hex kernel writes the 32 digits of 16 bytes.
 type HexDigits = [std::mem::MaybeUninit<u8>; 32];
 
-/// Write all the hexadecimal digits of 16 bytes. Each kernel names its processor
+/// Write the hexadecimal digits of whole blocks. Each kernel names its processor
 /// feature, and rustc then refuses an intrinsic above it.
+fn hex_blocks(blocks: &[[u8; 16]], out: &mut [HexDigits]) {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("ssse3") {
+        // SAFETY: the processor has SSSE3.
+        return unsafe { hex_blocks_ssse3(blocks, out) };
+    }
+    for (block, digits) in blocks.iter().zip(out) {
+        hex_block(block, digits);
+    }
+}
+
+/// [`hex_blocks`] with a table lookup, which the x86-64 baseline does not have.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+fn hex_blocks_ssse3(blocks: &[[u8; 16]], out: &mut [HexDigits]) {
+    use std::arch::x86_64::*;
+    // SAFETY: the load reads the 16 bytes of its array.
+    let table = unsafe { _mm_loadu_si128(b"0123456789abcdef".as_ptr().cast()) };
+    for (block, digits) in blocks.iter().zip(out) {
+        hex_block_x86(block, digits, |nibble| _mm_shuffle_epi8(table, nibble));
+    }
+}
+
+/// Write the hexadecimal digits of 16 bytes with the baseline of the processor.
 fn hex_block(block: &[u8; 16], out: &mut HexDigits) {
     #[cfg(target_arch = "aarch64")]
     // SAFETY: the aarch64 baseline has NEON.
@@ -979,13 +1003,24 @@ fn hex_block_neon(block: &[u8; 16], out: &mut HexDigits) {
 #[target_feature(enable = "sse2")]
 fn hex_block_sse2(block: &[u8; 16], out: &mut HexDigits) {
     use std::arch::x86_64::*;
-    // A table lookup needs SSSE3, above the baseline. Arithmetic does not: `a`
-    // stands 39 above the character after `9`.
-    let digit = |nibble: __m128i| {
+    // `a` stands 39 above the character after `9`.
+    hex_block_x86(block, out, |nibble| {
         let letter = _mm_cmpgt_epi8(nibble, _mm_set1_epi8(9));
         let base = _mm_add_epi8(nibble, _mm_set1_epi8(b'0' as i8));
         _mm_add_epi8(base, _mm_and_si128(letter, _mm_set1_epi8(39)))
-    };
+    });
+}
+
+/// The digits of 16 bytes, where `digit` gives those of 16 nibbles.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "sse2")]
+fn hex_block_x86(
+    block: &[u8; 16],
+    out: &mut HexDigits,
+    digit: impl Fn(std::arch::x86_64::__m128i) -> std::arch::x86_64::__m128i,
+) {
+    use std::arch::x86_64::*;
     // SAFETY: `block` is 16 bytes.
     let bytes = unsafe { _mm_loadu_si128(block.as_ptr().cast()) };
     let mask = _mm_set1_epi8(0x0F);
@@ -1032,9 +1067,7 @@ fn bytes_hex_string(bytes: &[u8], sep: Option<&str>, bytes_per_sep: i64) -> Stri
         let mut raw: Vec<u8> = Vec::with_capacity(hex_len);
         let (blocks, tail) = bytes.as_chunks::<16>();
         let (digits, _) = raw.spare_capacity_mut().as_chunks_mut::<32>();
-        for (block, digits) in blocks.iter().zip(digits) {
-            hex_block(block, digits);
-        }
+        hex_blocks(blocks, digits);
         // SAFETY: the capacity holds two digits for each byte, and the loop wrote
         // those of each whole block.
         unsafe { raw.set_len(blocks.len() * 32) };
