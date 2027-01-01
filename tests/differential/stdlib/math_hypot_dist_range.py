@@ -85,6 +85,35 @@ class Point:
 
 
 print(math.dist((Point(1.0), Point(2.0)), (Point(4.0), Point(6.0))))
+
+
+class StoredTuple(tuple):
+    """The items that the tuple stores count, not what its methods say."""
+
+    def __iter__(self):
+        print("tuple iter")
+        return iter((100.0, 200.0))
+
+    def __len__(self):
+        print("tuple len")
+        return 7
+
+    def __getitem__(self, index):
+        print("tuple item", index)
+        return 50.0
+
+
+class ListedPoint(list):
+    def __iter__(self):
+        print("list iter")
+        return iter((3.0, 4.0))
+
+
+stored = StoredTuple((3.0, 4.0))
+print(math.dist(stored, (0.0, 0.0)), math.dist((0.0, 0.0), stored))
+print(math.dist(StoredTuple((Point(1.0), Point(2.0))), stored))
+print(math.dist(ListedPoint((1.0, 1.0)), (0.0, 0.0)))
+print(math.dist(iter((3.0, 4.0)), {0.0: 1, -0.0 + 1.0: 2}))
 for call in (
     lambda: math.dist((Point(1.0), "a"), (1.0,)),
     lambda: math.dist((Point(1.0), "a"), (Point(2.0), Point(3.0))),

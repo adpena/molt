@@ -643,17 +643,13 @@ fn sum_f64_simd(values: &[f64]) -> f64 {
     kahan_sum(values)
 }
 
-/// A product and its rounding error, `x * x == hi + lo` exactly (Dekker). It uses
-/// no fused operation, so every processor gives the same two values.
+/// A square and its rounding error, `x * x == hi + lo`, as CPython's `dl_mul`
+/// gives them. IEEE 754 defines the fused operation exactly, so every processor
+/// gives the same two values. Only a compiler that fuses `a * b + c` by itself
+/// would differ between processors, and rustc never does.
 fn square_exact(x: f64) -> (f64, f64) {
-    const VELTKAMP: f64 = 134_217_729.0; // 2**27 + 1
-    let t = x * VELTKAMP;
-    let hi = t - (t - x);
-    let lo = x - hi;
-    let p = hi * hi;
-    let q = 2.0 * (hi * lo);
-    let z = p + q;
-    (z, p - z + q + lo * lo)
+    let hi = x * x;
+    (hi, math_fma(x, x, -hi))
 }
 
 /// The Euclidean norm of `values`, as CPython's `vector_norm`
@@ -1716,10 +1712,10 @@ pub fn molt_math_dist_attached_body(
     molt_runtime_core::with_attached_entry!(_py, _py, {
         // CPython takes both points first, then compares their lengths, then
         // converts the coordinates in pairs.
-        let Some(p) = collect_values_vec(_py, p_bits) else {
+        let Some(p) = tuple_items(_py, p_bits) else {
             return MoltObject::none().bits();
         };
-        let Some(q) = collect_values_vec(_py, q_bits) else {
+        let Some(q) = tuple_items(_py, q_bits) else {
             return MoltObject::none().bits();
         };
         if p.len() != q.len() {
@@ -2190,6 +2186,26 @@ fn collect_values_vec<'py>(
             Err(_) => return None,
         }
     }
+}
+
+/// The items of a tuple, or of `tuple(value)`. A tuple subclass gives the items
+/// that it stores, and its `__iter__` does not run (`PyTuple_Check`).
+fn tuple_items<'py>(
+    _py: &'py PyToken,
+    bits: u64,
+) -> Option<molt_runtime_core::RuntimeValueCollection<'py>> {
+    let Some(ptr) = obj_from_bits(bits)
+        .as_ptr()
+        .filter(|&ptr| unsafe { object_type_id(ptr) } == TYPE_ID_TUPLE)
+    else {
+        return collect_values_vec(_py, bits);
+    };
+    let items = unsafe { seq_snapshot(_py, ptr) }?;
+    let mut out = molt_runtime_core::RuntimeValueCollection::with_capacity(_py, items.len());
+    for &item in items.iter() {
+        out.push(OwnedRuntimeValue::retain(_py, item));
+    }
+    Some(out)
 }
 
 fn statistics_sorted_values(_py: &PyToken, data_bits: u64) -> Option<u64> {
