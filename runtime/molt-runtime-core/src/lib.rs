@@ -1608,8 +1608,8 @@ pub type RuntimeExtensionStateDrop = unsafe extern "C" fn(*mut u8);
 
 /// `MOLTVTAB` encoded as a little-endian `u64`.
 pub const RUNTIME_VTABLE_ABI_MAGIC: u64 = 0x4241_5456_544c_4f4d;
-// Version 12 carries the attached execution context on Python-dependent slots.
-pub const RUNTIME_VTABLE_ABI_VERSION: u32 = 12;
+// Version 13 has no `decode_ascii_input` slot.
+pub const RUNTIME_VTABLE_ABI_VERSION: u32 = 13;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1638,8 +1638,6 @@ pub struct RuntimeVtable {
     pub replace_exception: unsafe extern "C" fn(u64, u16, *const u8, usize) -> u64,
     pub exception_pending: unsafe extern "C" fn(u64) -> i32,
     pub exception_new_from_class: unsafe extern "C" fn(u64, u64, u64) -> u64,
-    /// Run the actual strict ASCII codec and translate its UnicodeEncodeError.
-    pub decode_ascii_input: unsafe extern "C" fn(u64, u64) -> u64,
 
     // --- Allocation ---
     pub alloc_tuple: unsafe extern "C" fn(u64, *const u64, usize) -> *mut u8,

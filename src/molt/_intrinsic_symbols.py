@@ -2060,24 +2060,6 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_pipe_transport_write": ("molt_pipe_transport_write", 2),
     "molt_pipe_transport_get_write_buffer_size": ("molt_pipe_transport_get_write_buffer_size", 1),
     "molt_pipe_transport_drop": ("molt_pipe_transport_drop", 1),
-    "molt_base64_b64encode": ("molt_base64_b64encode", 2),
-    "molt_base64_b64decode": ("molt_base64_b64decode", 3),
-    "molt_base64_standard_b64encode": ("molt_base64_standard_b64encode", 1),
-    "molt_base64_standard_b64decode": ("molt_base64_standard_b64decode", 1),
-    "molt_base64_urlsafe_b64encode": ("molt_base64_urlsafe_b64encode", 1),
-    "molt_base64_urlsafe_b64decode": ("molt_base64_urlsafe_b64decode", 1),
-    "molt_base64_b32encode": ("molt_base64_b32encode", 1),
-    "molt_base64_b32decode": ("molt_base64_b32decode", 2),
-    "molt_base64_b32hexencode": ("molt_base64_b32hexencode", 1),
-    "molt_base64_b32hexdecode": ("molt_base64_b32hexdecode", 2),
-    "molt_base64_b16encode": ("molt_base64_b16encode", 1),
-    "molt_base64_b16decode": ("molt_base64_b16decode", 2),
-    "molt_base64_a85encode": ("molt_base64_a85encode", 5),
-    "molt_base64_a85decode": ("molt_base64_a85decode", 3),
-    "molt_base64_b85encode": ("molt_base64_b85encode", 2),
-    "molt_base64_b85decode": ("molt_base64_b85decode", 1),
-    "molt_base64_encodebytes": ("molt_base64_encodebytes", 1),
-    "molt_base64_decodebytes": ("molt_base64_decodebytes", 1),
     "molt_copy_deepcopy": ("molt_copy_deepcopy", 4),
     "molt_pprint_safe_repr": ("molt_pprint_safe_repr", 3),
     "molt_pprint_isreadable": ("molt_pprint_isreadable", 1),
@@ -2422,7 +2404,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "union_ror": ("typing",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0xabd44b126bc24bdd
-INTRINSIC_MANIFEST_FINGERPRINT = 0x09edbb5e75ab3085
+INTRINSIC_MANIFEST_FINGERPRINT = 0xa39fcfb60d6f5bf9
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

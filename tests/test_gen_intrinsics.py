@@ -865,7 +865,6 @@ def test_serial_resolvers_are_leaf_owned() -> None:
     leaf_index = (leaf_root / "mod.rs").read_text(encoding="utf-8")
 
     cases = {
-        "base64": ("stdlib_serial", "base64_mod", "molt_base64_b64encode"),
         "binascii": ("stdlib_serial", "binascii", "molt_binascii_crc32"),
         "configparser": (
             "stdlib_serial",

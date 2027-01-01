@@ -595,24 +595,6 @@ pub enum RuntimeCallable {
     molt_barrier_parties = 0xFFFFFF7C3C36D0AC,
     molt_barrier_reset = 0xFFFFFFE5AE301DB0,
     molt_barrier_wait = 0xFFFFFFD2DA8D97FC,
-    molt_base64_a85decode = 0xFFFFFFD580707719,
-    molt_base64_a85encode = 0xFFFFFF7461984C7F,
-    molt_base64_b16decode = 0xFFFFFF8B671127A7,
-    molt_base64_b16encode = 0xFFFFFF409F466B65,
-    molt_base64_b32decode = 0xFFFFFFF81D8A574F,
-    molt_base64_b32encode = 0xFFFFFFAEDC58B61E,
-    molt_base64_b32hexdecode = 0xFFFFFFC13072B434,
-    molt_base64_b32hexencode = 0xFFFFFFE2D5414CF3,
-    molt_base64_b64decode = 0xFFFFFFB2A16E941F,
-    molt_base64_b64encode = 0xFFFFFF7F58C53132,
-    molt_base64_b85decode = 0xFFFFFF53B9FE5B2A,
-    molt_base64_b85encode = 0xFFFFFF30838F2A0B,
-    molt_base64_decodebytes = 0xFFFFFF8E770B1AB8,
-    molt_base64_encodebytes = 0xFFFFFF7B5AF462C8,
-    molt_base64_standard_b64decode = 0xFFFFFF0BDFB0F22E,
-    molt_base64_standard_b64encode = 0xFFFFFFB31B0E472F,
-    molt_base64_urlsafe_b64decode = 0xFFFFFF1EF576BD3D,
-    molt_base64_urlsafe_b64encode = 0xFFFFFF6719CEDB92,
     molt_bin_builtin = 0xFFFFFFA265CB46D6,
     molt_binascii_a2b_ascii85 = 0xFFFFFF0B21B6C675,
     molt_binascii_a2b_base32 = 0xFFFFFFB3CFDBCE09,
@@ -4046,24 +4028,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_barrier_parties.key() == runtime_callable_key("molt_barrier_parties"));
     assert!(RuntimeCallable::molt_barrier_reset.key() == runtime_callable_key("molt_barrier_reset"));
     assert!(RuntimeCallable::molt_barrier_wait.key() == runtime_callable_key("molt_barrier_wait"));
-    assert!(RuntimeCallable::molt_base64_a85decode.key() == runtime_callable_key("molt_base64_a85decode"));
-    assert!(RuntimeCallable::molt_base64_a85encode.key() == runtime_callable_key("molt_base64_a85encode"));
-    assert!(RuntimeCallable::molt_base64_b16decode.key() == runtime_callable_key("molt_base64_b16decode"));
-    assert!(RuntimeCallable::molt_base64_b16encode.key() == runtime_callable_key("molt_base64_b16encode"));
-    assert!(RuntimeCallable::molt_base64_b32decode.key() == runtime_callable_key("molt_base64_b32decode"));
-    assert!(RuntimeCallable::molt_base64_b32encode.key() == runtime_callable_key("molt_base64_b32encode"));
-    assert!(RuntimeCallable::molt_base64_b32hexdecode.key() == runtime_callable_key("molt_base64_b32hexdecode"));
-    assert!(RuntimeCallable::molt_base64_b32hexencode.key() == runtime_callable_key("molt_base64_b32hexencode"));
-    assert!(RuntimeCallable::molt_base64_b64decode.key() == runtime_callable_key("molt_base64_b64decode"));
-    assert!(RuntimeCallable::molt_base64_b64encode.key() == runtime_callable_key("molt_base64_b64encode"));
-    assert!(RuntimeCallable::molt_base64_b85decode.key() == runtime_callable_key("molt_base64_b85decode"));
-    assert!(RuntimeCallable::molt_base64_b85encode.key() == runtime_callable_key("molt_base64_b85encode"));
-    assert!(RuntimeCallable::molt_base64_decodebytes.key() == runtime_callable_key("molt_base64_decodebytes"));
-    assert!(RuntimeCallable::molt_base64_encodebytes.key() == runtime_callable_key("molt_base64_encodebytes"));
-    assert!(RuntimeCallable::molt_base64_standard_b64decode.key() == runtime_callable_key("molt_base64_standard_b64decode"));
-    assert!(RuntimeCallable::molt_base64_standard_b64encode.key() == runtime_callable_key("molt_base64_standard_b64encode"));
-    assert!(RuntimeCallable::molt_base64_urlsafe_b64decode.key() == runtime_callable_key("molt_base64_urlsafe_b64decode"));
-    assert!(RuntimeCallable::molt_base64_urlsafe_b64encode.key() == runtime_callable_key("molt_base64_urlsafe_b64encode"));
     assert!(RuntimeCallable::molt_bin_builtin.key() == runtime_callable_key("molt_bin_builtin"));
     assert!(RuntimeCallable::molt_binascii_a2b_ascii85.key() == runtime_callable_key("molt_binascii_a2b_ascii85"));
     assert!(RuntimeCallable::molt_binascii_a2b_base32.key() == runtime_callable_key("molt_binascii_a2b_base32"));
