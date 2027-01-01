@@ -111,6 +111,7 @@ fn annotation_text(lower: &Lower, root: NodeId) -> Option<Box<str>> {
     enum Level {
         Tuple,
         Union,
+        Operand,
         Primary,
     }
     fn write(lower: &Lower, id: NodeId, level: Level, out: &mut String) -> Option<()> {
@@ -121,6 +122,10 @@ fn annotation_text(lower: &Lower, root: NodeId) -> Option<Box<str>> {
                 Constant::True => out.push_str("True"),
                 Constant::False => out.push_str("False"),
                 Constant::Ellipsis => out.push_str("..."),
+                Constant::Int(value) => {
+                    // `Debug` of an integer is its decimal text.
+                    out.push_str(&format!("{value:?}"));
+                }
                 // Other code points require the target's printability table.
                 Constant::Str(s) if s.as_surrogatepass_bytes().is_ascii() => {
                     if lower.unicode_literals.contains(&id) {
@@ -132,6 +137,14 @@ fn annotation_text(lower: &Lower, root: NodeId) -> Option<Box<str>> {
             },
             Node::Attribute { value, attr, .. } => {
                 write(lower, *value, Level::Primary, out)?;
+                if matches!(
+                    lower.tree.node(*value),
+                    Node::Constant {
+                        value: Constant::Int(_)
+                    }
+                ) {
+                    out.push(' ');
+                }
                 out.push('.');
                 out.push_str(attr);
             }
@@ -152,7 +165,18 @@ fn annotation_text(lower: &Lower, root: NodeId) -> Option<Box<str>> {
                 }
                 write(lower, *left, Level::Union, out)?;
                 out.push_str(" | ");
-                write(lower, *right, Level::Primary, out)?;
+                write(lower, *right, Level::Operand, out)?;
+                if group {
+                    out.push(')');
+                }
+            }
+            Node::UnaryOp {
+                op: ast::UnaryOp::USub,
+                operand,
+            } => {
+                let group = level > Level::Operand;
+                out.push_str(if group { "(-" } else { "-" });
+                write(lower, *operand, Level::Operand, out)?;
                 if group {
                     out.push(')');
                 }
@@ -1485,6 +1509,7 @@ mod tests {
             "proj: Callable [ [Missing, (A, B)], dict[str, T] | (U | V) ] = 1\n",
             "shapes: [{A:B},{C,D},tuple[E,],tuple[()],\"a'b\"]\n",
             "prefix: Literal[u'a' 'b', U'c', 'd' u'e']\n",
+            "number: Literal[0x10, -1, 1_0 | -(2)][(-1)[0], (1).real]\n",
             "fallback: build_type()\n",
         );
         for target in TargetMinor::ALL {
@@ -1511,6 +1536,7 @@ mod tests {
                     Some("Callable[[Missing, (A, B)], dict[str, T] | (U | V)]"),
                     Some(r#"[{A: B}, {C, D}, tuple[E,], tuple[()], "a'b"]"#),
                     Some("Literal[u'ab', 'c', 'de']"),
+                    Some("Literal[16, -1, 10 | -2][(-1)[0], 1 .real]"),
                     None,
                 ]
             );
