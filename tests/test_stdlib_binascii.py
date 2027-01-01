@@ -4,6 +4,7 @@ import binascii as py_binascii
 import importlib.util
 from pathlib import Path
 import sys
+from types import ModuleType
 
 from tests.stdlib_intrinsic_registry import intrinsic_registry, public_intrinsics
 
@@ -61,7 +62,7 @@ def test_public_bindings_use_canonical_cpython_exceptions_and_intrinsics():
         assert issubclass(module.Incomplete, Exception)
         assert not issubclass(module.Incomplete, module.Error)
 
-        def public(namespace):
+        def public(namespace: ModuleType) -> dict[str, object]:
             return {
                 name: value
                 for name, value in vars(namespace).items()
