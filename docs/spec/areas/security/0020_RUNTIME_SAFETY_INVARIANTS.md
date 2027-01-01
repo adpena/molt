@@ -85,7 +85,8 @@ Use `tools/runtime_safety.py` for standardized checks:
 - `python tools/runtime_safety.py asan`
 - `python tools/runtime_safety.py tsan`
 - `python tools/runtime_safety.py ubsan`
-- `python tools/runtime_safety.py miri`
+- `python tools/runtime_safety.py miri PACKAGE...`, with strict provenance. The command
+  `rust.miri.strict-provenance` lists the crates that pass
 - `python tools/runtime_safety.py fuzz --target string_ops --runs 10000`
 - `python tools/runtime_safety.py clippy`
 
