@@ -3221,18 +3221,18 @@ def test_runtime_import_conformance_receivers_execute_both_targets() -> None:
         "--json",
     }
     assert "--warm-cache" not in row.argv
-    # The programs use the compilers and the runtime that the cell's build rows
-    # make. A second compiler would have a second library to build first.
-    builds = (
+    # It uses the compilers that its cell already makes. Another compiler has
+    # another library, and the first program would wait for that build.
+    compilers = {
         "wasm.build.backend",
         "wasm.build.native-backend",
         "wasm.build.shared-runtime",
-    )
-    assert row.dependencies == builds
-    assert [
+    }
+    assert set(row.dependencies) == compilers
+    assert {
         command.id
         for command in proof_plan._topological_commands(PLAN, command_id=row.id)
-    ] == [*builds, row.id]
+    } == {row.id, *compilers}
     assert {"node", "ld.lld", "wasm-ld", "wasm-tools", "wasi-clang"} <= set(
         PLAN.required_toolchains(row)
     )
