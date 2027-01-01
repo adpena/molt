@@ -1188,9 +1188,7 @@ mod kernel_tests {
 
     #[test]
     fn the_whitespace_scan_matches_its_scalar_twin() {
-        // Each edge of the two whitespace ranges, and a byte past ASCII.
-        let classes = [0x08, b'\t', b'\r', 0x0e, 0x1f, b' ', 0x21, 0x89, 0xa0];
-        crate::kernel_cases::for_each_case(&classes, |_, hay| {
+        let check = |hay: &[u8]| {
             for space in [false, true] {
                 assert_eq!(
                     next_ascii_space(hay, 0, space),
@@ -1198,6 +1196,10 @@ mod kernel_tests {
                     "{hay:x?}"
                 );
             }
-        });
+        };
+        crate::kernel_cases::for_each_case(b"a \r", |_, hay| check(hay));
+        for byte in 0..=u8::MAX {
+            check(&[byte; 16]);
+        }
     }
 }
