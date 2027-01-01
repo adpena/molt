@@ -697,8 +697,8 @@ def test_methodology_hashes_the_regenerated_union(
 
 
 def test_generated_merge_preserves_source_conflicts_without_running_a_generator(
-    generated_repo,
-):
+    generated_repo: tuple[Path, str, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
     from tools import generated_merge
 
     repo, _base, ledger, output = generated_repo
@@ -720,6 +720,15 @@ def test_generated_merge_preserves_source_conflicts_without_running_a_generator(
     )
     assert {p: p.read_bytes() for p in before} == before
     assert _git(repo, "ls-files", "--stage").stdout == index
+
+    # `continue` refuses the open source conflict, then completes the merge.
+    monkeypatch.setattr(generated_merge, "ROOT", repo)
+    assert generated_merge.main(["continue"]) == 1
+    assert _git(repo, "ls-files", "--stage").stdout == index
+    ledger.write_text(_generated_ledger(["HF-10", "HF-11", "HF-1"]), encoding="utf-8")
+    _git(repo, "add", "docs/agent/V1_HANDOFF_FINDINGS.md")
+    assert generated_merge.main(["continue"]) == 0
+    _assert_generated_union(repo, ledger, output)
 
 
 def test_generated_merge_generator_error_does_not_commit_ours(generated_repo):

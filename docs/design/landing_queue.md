@@ -2136,6 +2136,8 @@ Workers use the same resolver through their selected image:
 python -B tools/generated_merge.py merge origin/main
 ```
 
+After a source conflict, stage the resolution and run `generated_merge.py continue`.
+
 When every unmerged path has an eligible manifest owner, the resolver runs
 the affected producers in dependency order over the merged source tree,
 including declared downstream consumers. It uses the checkout's selected
