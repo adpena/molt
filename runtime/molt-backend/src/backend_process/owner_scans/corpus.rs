@@ -75,7 +75,8 @@ enum Diagnostic {
 #[serde(rename_all = "snake_case")]
 enum Outcome {
     Failed,
-    Complete,
+    /// Every reached module has a verified fragment. This is not a judgment.
+    Verified,
     Partial,
     Refused,
 }
@@ -104,7 +105,8 @@ fn micros(start: Instant) -> u64 {
 /// One entry per module occurrence, including refused source leaves
 /// and modules not visited after an unwind. Multiple functions in a fragment
 /// enter each stage once.
-/// A fragment cannot witness any whole-image transition.
+/// A fragment cannot witness any whole-image transition: the image route
+/// reports its own stage.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum FragmentProgress {
     RefusedSource,
@@ -122,7 +124,6 @@ impl FragmentProgress {
             Lower => self >= Self::Lowering,
             Lift => self >= Self::Lifting,
             Verify => self >= Self::Verifying,
-            ImageBind | Seal | Judge => false,
             Read | Parse | Bind | Provider | Demand | Initializer | Pass | Serialize => false,
         }
     }
@@ -273,7 +274,7 @@ impl Program {
                 && not_examined.as_ref().is_some_and(BTreeMap::is_empty)
                 && self.modules.len() == reached
             {
-                Outcome::Complete
+                Outcome::Verified
             } else {
                 Outcome::Partial
             },
@@ -332,6 +333,7 @@ impl Compiler<'_> {
         let plan = match answer {
             Admission::Held(plan) => plan,
             Admission::Providers(_) => return Err("expected a file or module entry".into()),
+            Admission::NoEntry(gap) => return Err(gap.to_string()),
             Admission::Rejected(entry) => {
                 self.shared.clear();
                 program.diagnostics.push(Diagnostic::Rejected(entry));
@@ -576,6 +578,7 @@ impl Compiler<'_> {
             let mut fragment = TirModule::with_own_table(row.name, functions);
             run_module_pipeline(
                 self.environment,
+                molt_backend::tir::function::ModuleReach::Program,
                 &mut fragment,
                 &target,
                 &Default::default(),
@@ -968,7 +971,7 @@ pub(crate) fn run_corpus(environment: &BackendEnvironment) -> io::Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut census = Census::default();
     let mut failed = 0;
-    let mut complete = 0;
+    let mut verified = 0;
     let mut serialization = std::time::Duration::ZERO;
     visit(
         request,
@@ -979,7 +982,7 @@ pub(crate) fn run_corpus(environment: &BackendEnvironment) -> io::Result<()> {
             let row = program.row(index, selector, through);
             census.record(&row);
             failed += usize::from(matches!(row.outcome, Outcome::Failed));
-            complete += usize::from(matches!(row.outcome, Outcome::Complete));
+            verified += usize::from(matches!(row.outcome, Outcome::Verified));
             let start = Instant::now();
             serde_json::to_writer(&mut out, &row)?;
             let elapsed = start.elapsed();
@@ -1010,7 +1013,7 @@ pub(crate) fn run_corpus(environment: &BackendEnvironment) -> io::Result<()> {
         serde_json::to_string(&order)?
     );
     eprintln!(
-        "corpus judged_complete={complete} programs={} unpublished={} stages={}",
+        "corpus verified={verified} programs={} unpublished={} stages={}",
         census.programs,
         census.unpublished,
         serde_json::to_string(&census.stages)?
@@ -1048,11 +1051,8 @@ mod tests {
         }));
         let verified = program.row(0, &selector, Stage::Frontend);
         assert_eq!(verified.reached, verified.lowered);
-        assert!(matches!(verified.outcome, Outcome::Partial));
-        assert_eq!(
-            verified.not_examined,
-            Some(BTreeMap::from([(ImageBind, 1), (Seal, 1), (Judge, 1)]))
-        );
+        assert!(matches!(verified.outcome, Outcome::Verified));
+        assert_eq!(verified.not_examined, Some(BTreeMap::new()));
         program
             .plan
             .as_mut()
@@ -1062,13 +1062,7 @@ mod tests {
         assert!(matches!(row.outcome, Outcome::Partial));
         assert_eq!(
             row.not_examined,
-            Some(BTreeMap::from([
-                (Lift, 1),
-                (Verify, 1),
-                (ImageBind, 2),
-                (Seal, 2),
-                (Judge, 2)
-            ]))
+            Some(BTreeMap::from([(Lift, 1), (Verify, 1)]))
         );
         let unknown = Program::default();
         assert!(
@@ -1097,7 +1091,6 @@ mod tests {
             ),
             (1, 2, 1)
         );
-        assert_eq!(census.stages[&Judge].module_occurrences_not_examined, 2);
         assert_eq!(census.stages[&Lower].programs_examined, 1);
         assert!(census.summary().0.is_empty());
     }
@@ -1509,11 +1502,11 @@ mod tests {
         let invalid = "def ):\n";
         std::fs::write(&broken, invalid).unwrap();
         let digest = molt_ir::content_digest::bytes_to_lower_hex(&Sha256::digest(invalid));
-        // A conditional annotation needs a class-owned activation.
+        // A module has no frame that can yield.
         std::fs::write(cwd.join("helper.py"), "value = 42\n").unwrap();
         std::fs::write(
             cwd.join("app.py"),
-            "import helper\nimport broken\nclass C:\n    if helper.value:\n        x: int\n",
+            "import helper\nimport broken\nyield helper.value\n",
         )
         .unwrap();
         let request = files(
@@ -1567,10 +1560,7 @@ mod tests {
                         (Settle, 1),
                         (Lower, 1),
                         (Lift, 2),
-                        (Verify, 2),
-                        (ImageBind, 3),
-                        (Seal, 3),
-                        (Judge, 3)
+                        (Verify, 2)
                     ]))
                 );
                 Ok(())
@@ -1586,7 +1576,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().canonicalize().unwrap();
         let helper = cwd.join("helper.py");
-        let refused = "class C:\n    if flag:\n        x: int\n";
+        let refused = "yield 42\n";
         std::fs::write(&helper, refused).unwrap();
         std::fs::write(cwd.join("app.py"), "import helper\n").unwrap();
         let mut first = None;
@@ -1622,7 +1612,7 @@ mod tests {
                     assert_eq!(row.lowered, 1);
                     assert_eq!(row.not_examined.unwrap()[&CompilerStage::Verify], 1);
                     let [Diagnostic::Lowering { module, sites, .. }] = row.diagnostics else {
-                        panic!("expected the conditional annotation refusal")
+                        panic!("expected the refusal of the module yield")
                     };
                     assert_eq!(module, "helper");
                     assert!(!sites.is_empty());

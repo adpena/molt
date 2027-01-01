@@ -144,7 +144,7 @@ use molt_ir::tir::op_kinds_generated::{
     ExceptionEdgeKind, kind_defers_source_exception_check, simpleir_runtime_attribute_requirements,
 };
 use molt_ir::{CallArgumentForm, OpIR, OpKind, ParameterCustody};
-use serde::{Serialize, Serializer, ser::SerializeMap};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 
 /// The SimpleIR type hint of a value whose builtin kind the emitter proves.
 pub(crate) fn kind_hint(kind: ResultKind) -> Option<String> {
@@ -168,7 +168,6 @@ macro_rules! refusal_kinds {
             CellLayout,
             ClassPlan,
             CodeEncoding,
-            ConditionalAnnotations,
             DuplicateDeclaration,
             EvaluatorPlan,
             GlobalLayout,
@@ -219,7 +218,6 @@ macro_rules! refusal_kinds {
                     Self::CellLayout |
                     Self::ClassPlan |
                     Self::CodeEncoding |
-                    Self::ConditionalAnnotations |
                     Self::DuplicateDeclaration |
                     Self::EvaluatorPlan |
                     Self::GlobalLayout |
@@ -297,25 +295,18 @@ pub struct CallableBody {
 /// callee's entry or constructor plan, or the class field layout) could make
 /// direct. It stays a
 /// generic call or attribute operation, and the build names the loss.
+#[derive(Clone)]
 pub struct DeclinedClassFact {
     pub line: Option<u32>,
     pub missing: MissingClassFact,
     pub name: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MissingClassFact {
     FieldLayout,
     CallTarget,
-}
-
-impl MissingClassFact {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::FieldLayout => "field_layout",
-            Self::CallTarget => "call_target",
-        }
-    }
 }
 
 /// A lexical operand may need an owned value across callbacks. The module's
@@ -466,6 +457,7 @@ pub fn lower_callable_bodies(
                 roots.push(site);
             }
         } else if let Ok(mut body) = body {
+            body.declines = std::mem::take(&mut declarations.declines);
             NestedBody::finish(&mut body, declarations);
             result.admitted.push(body);
         } else {
@@ -521,6 +513,10 @@ struct ClassNamespace {
     // An enclosing cell may be relayed to a method even if the class
     // itself stores an attribute of the same name in its mapping.
     inherited: Vec<(BindingId, String)>,
+    /// The ordinals of the annotations that the body can skip, and the cell
+    /// of the set that records the executed ones.
+    conditional_annotations: HashMap<NodeId, u32>,
+    executed_annotations: Option<String>,
 }
 
 /// Storage operation selected for a source occurrence. Namespace probes
@@ -569,18 +565,18 @@ enum ClassBinding {
 
 impl ClassNamespace {
     fn resolve_place(&self, scopes: &ScopeTree, site: NodeId) -> Lowered<ClassBinding> {
-        match NameOperation::lower(scopes.symbols().resolve(site), Ctx::Store) {
+        let symbols = scopes.symbols();
+        self.binding(symbols.resolve(site), symbols.binding_id(site))
+    }
+
+    fn binding(&self, access: NameAccess, id: Option<BindingId>) -> Lowered<ClassBinding> {
+        match NameOperation::lower(access, Ctx::Store) {
             NameOperation::Unresolved => Err(BodyRefusal::UnresolvedOwner),
             NameOperation::Fast
             | NameOperation::FromDictOrDeref
             | NameOperation::FromDictOrGlobals => Err(BodyRefusal::BindingStorage),
             NameOperation::Deref => self
-                .inherited_cell(
-                    scopes
-                        .symbols()
-                        .binding_id(site)
-                        .ok_or(BodyRefusal::UnresolvedOwner)?,
-                )
+                .inherited_cell(id.ok_or(BodyRefusal::UnresolvedOwner)?)
                 .map(ClassBinding::Cell)
                 .ok_or(BodyRefusal::MissingCell),
             NameOperation::Global => Ok(ClassBinding::Global),
@@ -823,7 +819,6 @@ struct Emitter<'t> {
     ops: Vec<SourceOp>,
     reads: Vec<SourceKey>,
     captures: Vec<CaptureSite>,
-    declines: Vec<DeclinedClassFact>,
     exception_label: i64,
     exception_baseline: Option<[String; 2]>,
     next_label: i64,
@@ -844,8 +839,6 @@ struct Emitter<'t> {
     type_names: Vec<module_initializer::TypeBinding>,
     stateful: Option<module_initializer::StatefulFrame>,
     callable_scope: Option<(&'t ScopeTree, ScopeId)>,
-    // Only the ordinary declaration owner can bind constructor and field sites.
-    diagnose_class_facts: bool,
     reserved_code_symbols: Option<&'t BTreeSet<&'t str>>,
     used_global_slots: BTreeMap<String, Option<u32>>,
     module_imports: ModuleImportPolicy<'t>,
@@ -911,7 +904,6 @@ impl<'t> Emitter<'t> {
             ops: Vec::new(),
             reads: Vec::new(),
             captures: Vec::new(),
-            declines: Vec::new(),
             exception_label: SOURCE_FAILURE,
             exception_baseline: None,
             next_label: NO_FRAME_FAILURE + 1,
@@ -928,7 +920,6 @@ impl<'t> Emitter<'t> {
             type_names: Vec::new(),
             stateful: None,
             callable_scope: None,
-            diagnose_class_facts: false,
             reserved_code_symbols: None,
             used_global_slots: BTreeMap::new(),
             module_imports,
@@ -1084,7 +1075,6 @@ impl<'t> Emitter<'t> {
                 emitter.locals.push(name.to_owned());
             }
         }
-        emitter.diagnose_class_facts = context.is_none();
         emitter.writable_frame = load_live_parameters;
         emitter.push(OpIR::new(OpKind::TraceEnterSlot), None);
         emitter.check(NO_FRAME_FAILURE);
@@ -1177,7 +1167,7 @@ impl<'t> Emitter<'t> {
             locals: emitter.locals,
             reads: emitter.reads,
             captures: capture_uses(emitter.captures, &emitter.ops),
-            declines: emitter.declines,
+            declines: Vec::new(),
             ops: emitter.ops,
             nested: None,
             used_global_slots: emitter.used_global_slots,
@@ -2472,7 +2462,7 @@ impl<'t> Emitter<'t> {
     // Capture provenance with the receiver, before an augmented RHS can
     // rebind its home. The store still targets the originally loaded object.
     fn field_receiver(&self, receiver: NodeId) -> Option<FieldReceiver> {
-        if !self.diagnose_class_facts || !self.inline_slots.is_empty() {
+        if !self.inline_slots.is_empty() {
             return None;
         }
         let (key, slot) = self.reaching_home(receiver)?;
@@ -2496,11 +2486,13 @@ impl<'t> Emitter<'t> {
     }
 
     fn decline(&mut self, missing: MissingClassFact, name: &str) {
-        self.declines.push(DeclinedClassFact {
+        let site = DeclinedClassFact {
             line: self.current_line,
             missing,
             name: name.to_owned(),
-        });
+        };
+        let namespace = self.namespace.as_mut().expect("source activation");
+        namespace.declarations.declines.push(site);
     }
 
     fn read_place(&mut self, id: NodeId, place: &Place<'_>) -> Lowered<Operand> {
@@ -3161,7 +3153,19 @@ impl<'t> Emitter<'t> {
                     pos,
                 )))
             }
-            Node::Attribute { ctx: Ctx::Load, .. } | Node::Subscript { ctx: Ctx::Load, .. } => {
+            Node::Attribute {
+                value,
+                attr,
+                ctx: Ctx::Load,
+            } => {
+                let place = Place::Attribute {
+                    object: self.attribute_object(*value, attr)?,
+                    attr,
+                    receiver: self.field_receiver(*value),
+                };
+                self.read_place(id, &place)
+            }
+            Node::Subscript { ctx: Ctx::Load, .. } => {
                 let place = self.place(id)?;
                 self.read_place(id, &place)
             }
@@ -3669,8 +3673,7 @@ impl<'t> Emitter<'t> {
         if !simpleir_runtime_attribute_requirements(attr).is_empty() {
             return self.dynamic_source_call(None, func, args, keywords, pos);
         }
-        let receiver = self.captured_expression(*value)?;
-        let pair = self.load_method(OpKind::LoadMethod, receiver.name, attr, tree.position(func));
+        let pair = self.method_pair(*value, attr, tree.position(func))?;
         if self.stateful.is_some() && self.source.method_arguments_suspend(func) {
             let prepared = self.prepare_method(pair, pos);
             return self.builder_call(BuilderTarget::Method(prepared), args, keywords, pos);
@@ -3686,18 +3689,32 @@ impl<'t> Emitter<'t> {
     fn load_method(
         &mut self,
         kind: OpKind,
-        receiver: String,
+        operands: Vec<String>,
         attr: &str,
         pos: Option<Position>,
     ) -> [String; 2] {
-        let mut load = OpIR::new(kind);
-        load.args = Some(vec![receiver]);
-        load.s_value = Some(attr.to_owned());
         let pair = [self.temp(), self.temp()];
-        load.var = Some(pair[0].clone());
-        load.out = Some(pair[1].clone());
-        self.effect(load, pos);
+        self.load_method_into(&pair, kind, operands, attr, pos);
         pair
+    }
+
+    /// Define `pair` by one load. Loads on the two arms of a branch define the
+    /// same pair, so SSA joins both words on the same edges and no operation
+    /// reads the second word, which can be no Python value (HF-1043).
+    fn load_method_into(
+        &mut self,
+        [callable, receiver]: &[String; 2],
+        kind: OpKind,
+        operands: Vec<String>,
+        attr: &str,
+        pos: Option<Position>,
+    ) {
+        let mut load = OpIR::new(kind);
+        load.args = Some(operands);
+        load.s_value = Some(attr.to_owned());
+        load.var = Some(callable.clone());
+        load.out = Some(receiver.clone());
+        self.effect(load, pos);
     }
 
     fn call_loaded(

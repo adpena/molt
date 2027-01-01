@@ -32,20 +32,18 @@ pub(crate) use method_site::*;
 mod refcount;
 pub(crate) use refcount::*;
 mod backend_selection;
+mod codegen_window;
 mod config;
 mod deferred_codegen;
-#[cfg(feature = "jit")]
-pub use deferred_codegen::AssemblyError;
+pub use body_module::JoinError;
+pub use deferred_codegen::{AssemblyError, BodyFault};
 mod machine_code_cache;
-mod standalone;
 mod thread_record;
-pub(in crate::native_backend) use deferred_codegen::inspect_native_cfg;
 #[cfg(test)]
-pub(crate) use deferred_codegen::{
-    DEFERRED_CODEGEN_FLUSH_FUNCTION_LIMIT, DEFERRED_CODEGEN_FLUSH_OP_BUDGET,
-};
-pub(crate) use deferred_codegen::{DeferredDefine, should_flush_deferred_codegen};
+pub(crate) use deferred_codegen::DeferredDefine;
+pub(in crate::native_backend) use deferred_codegen::inspect_native_cfg;
 mod app_resolver;
+mod body_module;
 mod code_owner;
 mod module_registry;
 mod program_pipeline;
@@ -62,10 +60,12 @@ pub use jit::{
 
 /// The archive parent receives source rows whose reachability is already closed.
 /// It owns module specialization, while reusable stdlib constituents own only drops.
+/// A library module specializes with the facts that it proves about itself.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum NativeProgramScope {
     WholeProgram,
     ApplicationArchive,
+    LibraryModule,
     ObjectConstituent,
 }
 
@@ -84,6 +84,20 @@ pub struct CompileOutput {
     /// The terminal TIR these bytes were emitted from, also on a store hit;
     /// `None` for a worker's terminal object.
     pub late_tir: Option<crate::tir::pipeline_cache::LateTirFacts>,
+    /// `None` for a worker's terminal object.
+    pub phases: Option<EmitPhases>,
+}
+
+/// Where the time from an admitted program to its object goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmitPhases {
+    /// The local functions that enter the passes.
+    pub functions: usize,
+    pub function_passes: std::time::Duration,
+    pub module_passes: std::time::Duration,
+    /// The digest of the final program, and its file if one was asked for.
+    pub final_tir: std::time::Duration,
+    pub machine_code: std::time::Duration,
 }
 
 #[cfg(feature = "native-backend")]
@@ -131,14 +145,15 @@ pub struct SimpleBackend {
     /// Final dense slot bindings, defined only by the application metadata object.
     /// Other objects import stable slot symbols without carrying program IDs.
     pub code_slots: Option<molt_ir::code_slots::CodeSlotBindings>,
+    /// The library that the object is linked with, and the file that takes the
+    /// final TIR of the program.
+    pub final_program: molt_ir::tir::final_program::FinalOutput,
     module_context: Option<NativeBackendModuleContext>,
     /// Track which functions have been given a body (defined), so we can fail
     /// closed if any exported declaration is left without codegen.
     pub(crate) defined_func_names: std::collections::BTreeSet<String>,
-    /// Deferred Cranelift function definitions for parallel compilation.
-    /// Instead of compiling each function immediately in `define_function`,
-    /// we collect the finalized IR here and compile them all in parallel
-    /// via `flush_deferred_defines()`.
+    /// The Cranelift IR of each body that a test inspects.
+    #[cfg(test)]
     pub(crate) deferred_defines: Vec<DeferredDefine>,
     /// The machine the LLVM lane generates for; Cranelift ignores it.
     #[cfg(feature = "llvm")]

@@ -485,7 +485,7 @@ no rule covered, and an empty value stopped both arms of a branch.
 
 | The page says | The slice does |
 | --- | --- |
-| An `absent` bit for each cell | No bit. A read always goes on to the next place. |
+| An `absent` bit for each cell | No bit. A read always goes on to the next place. See [the failed type lookup](#a-failed-type-lookup-opens-the-image-hf-1445-2026-12-31). |
 | A handler filters `raised` by class | Every handler gets every raised value. |
 | A folding table for constants | Comparison, `is` and truth of constants. Other operators give an unknown constant. |
 | Constant tuples | A tuple is a container with one cell for all parts. |
@@ -1491,10 +1491,23 @@ answers and indexes writers and bodies. The dynamic namespace consumer
 cannot call those APIs. A future specializer must request those facts.
 
 The internal `--image` request reports `open_import_sites` and
-`native_import_sites` by default. Set `trace_imports` to `true` for
-the full `unlistable` array, including root and site provenance. A site
-can have multiple causes. Missing targets, anchors and exports always
-produce detailed refusals. Neither mode makes an open call pure.
+`native_import_sites` by default. Its `unlistable` array always holds
+each import whose target, anchor or export has no known name, with root
+and site provenance. Set `trace_imports` to `true` to add the open and
+native sites. A site can have multiple causes. Neither mode makes an
+open call pure.
+
+Set `progress` to `true`, here or in a `--build` request, to get one JSON
+line on stderr when each stage ends, and one when the solve starts again.
+A build that never ends gives no reply, so the last line names the stage
+before the one that still runs.
+
+A listed import refuses nothing (owner, 2026-12-18). Section 3.3 of the
+[import contract](../spec/areas/compat/contracts/import_system_contract.md)
+gives the rule: the unknown part adds no module, and the run time
+resolves the name among the modules of the image. A miss raises
+`ModuleNotFoundError`. The measurements below that count these imports
+as refusals predate this rule in the image.
 
 On 2026-12-27, randomized paired local runs on Apple Silicon compared
 `011f7552b7` and this change in `dev-fast` with the pinned 3.15.2 library.
@@ -1614,6 +1627,226 @@ both orders kept all loaded names and unresolved sites. They recorded
 251, 125 and 125 additional absent names respectively. Attribute
 spelling alone cannot establish a decorator's identity. The SQLGlot
 loader still needs its retained callable and computed argument.
+
+### Shared discovery work (HF-1445)
+
+A value has a full set of objects and a pending subset. A reader that
+arrives late receives the difference immediately and the queued additions
+later. Before the first delivery the entire set is pending. A reader
+that needs only the open marker can test the first word of each set.
+The receiver determines the selection rule. A separate spelling source
+can supply the actual history.
+
+#### Runtime dependencies and class lookup
+
+The selected provider supplies the runtime imports of that exact
+source revision. Queue them only on first installation. The solver
+processes them as runtime requests after publishing the provider
+answer. This lets a cycle reuse the original module and keeps an
+ordinary missing dependency observable. The source import site
+that triggered installation does not own these requests.
+
+Only a definite local class binding can defer a search through base
+classes. Keep its name in subscription storage until deletion, escape
+or a change of class order makes that search necessary. Consume the
+definite fact before subscribing. A nested lookup sees the remaining
+names in order. The lookup owns its destination throughout.
+
+On the reader candidate based on `256f66715ead`, before the provider
+change, six bounded runs covered JSON, SQLGlot and functools in both
+orders. The former history held 121,416 to 570,963 lookups per run.
+None needed a deferred queue in these runs. Peak requested heap fell
+by 3.8 to 16.0 MB. All 72 sampled work and graph counts matched.
+CPU time moved in both directions. Each large input remained unfinished.
+A private class can still defer names. One extra subscription at a
+block boundary can reserve 8 KiB, retained through the solve.
+
+#### Storage and delivery
+
+The solver stores ordered sparse words in separate index and bit columns.
+Large rows share immutable intervals. A change detaches the affected
+storage. A shared interval can prove that a destination already has an
+offered change. Equal contents alone cannot establish that two values
+will continue to grow together. A cycle needs a return path as well.
+When values merge, retain both delivery histories and replay only what
+each side missed.
+
+A registration has an immutable receiver and rule, with its own origin,
+progress and subscribers. For an open receiver, intersect the incoming
+word with the relevant object-kind column before enumerating members.
+Keep the original object order and cancellation boundaries. Binding
+partitions identities that copy directly from those that require method
+or descriptor dispatch. Readers share that partition for one delivery.
+Each still owns its receiver, destination and effects. A nested delivery
+has its own snapshot.
+
+Evaluate arguments and expansion protocols even when binding will fail.
+An impossible keyword cannot become valid after a default changes.
+Retry only a binding whose omission a later default could repair. Keep
+keyword forwarding live for later field writes.
+
+#### Diagnosing a large image
+
+Read `Solver::first_exposure` before consuming the solver. It records
+the first transfer that exposed the process heap, its charged work and
+the original destination. A missing location means no source line could
+be established. An open operation has no callable identity. Its label
+must never select a native implementation. The observation is specific
+to the work order and cannot justify a narrower transfer.
+
+The filesystem example reports this observation on stderr, including
+whether the solve finished. For a CPython library run, pass
+`--upstream-lib PATH` after the mode and before the entry names.
+The directory must already appear in the search roots. The example
+and backend install the same generated frozen aliases. A missing
+bootstrap source, conflicting alias or application package shadow
+cannot supply the required file. The backend owns release and file
+pin validation.
+
+#### Evidence and limits
+
+A bounded comparison of the shared interval representation against
+covered copies at matched JSON work counts reduced peak RSS by
+30.7–53.6% and child CPU by 4.2–15.7%. These are discovery measurements
+from an earlier stage. Later changes to scheduling, provider search
+and reader storage require a fresh comparison before attributing a
+product speedup.
+
+On the module-image integration branch, both JSON work orders first exposed
+the heap through an open comparison in `re._compiler` at line 18 after
+10,354 charged units. An absent provider had opened the receiver of
+a `MAGIC` read. A missing member in a partial native inventory cannot
+prove absence. Both runs with the selected library were unfinished at
+12 seconds. Without the library selection, Oldest refused a missing
+frozen bootstrap root. Newest reached the limit before reproducing
+that failure. These observations do not qualify the separate main
+checkout. Compare complete images, imports and live bodies in both
+orders on JSON and SQLGlot before claiming convergence. Measure cold
+and edited builds through the product entry point.
+
+#### Bound attribute experiments
+
+A bound method reads its function's attribute cells. A native method
+or descriptor can still observe the individual receiver. Once unseen
+code holds the process, the experiment shares a traversal only for
+attribute reads without a native entry on the method type. Each reader
+runs its own transfers and records its own effects. A nested reader
+that changes the completed read forces a return to scalar delivery
+at the next original member.
+
+A first trial copied retained positions. Its final pair used less CPU
+on JSON but more on SQLGlot. A second trial recorded only consecutive
+repeats during the second reader's ordinary pass. A single eligible
+reader needs no directory. The lookup retains the exact function ID,
+so a collision costs reuse. No range crosses a cancellation window.
+
+At a limit of 2²⁷ charged units, the second trial on `bb7768ce0539`
+used 43.239 CPU seconds against 43.141 for the cursor over twelve paired
+comparisons. Both orders covered JSON, SQLGlot and functools. The
+pairs agreed at 144 checkpoints on steps, joined words, deliveries,
+module and value counts and the number of registered readers. The
+follow-up on `1a32f1f8950a` widened the learning counter to usize and
+observed 7,301,163 skipped visits out of 13,208,718 replay inputs across six
+bounded runs. All these images were unfinished. Keep the cursor and
+leave both projections out of the proposed switch. The CPU measurements
+show no consistent improvement. Establish which process effects expand
+the graph before adding more reader state.
+
+#### First entry after process exposure
+
+The Rust value_flow example on `1a32f1f8950a` recorded each region's
+first activation and the active requesting region at module installation.
+These samples use the proposed cursor, a fixed provider inventory and
+the first sampled step at or beyond 2²² charges. The example has its
+own filesystem loader. Its results do not qualify the backend image.
+
+| Input | Queue | Modules | Installed after exposure | First path through a held function | Regions |
+| --- | --- | ---: | ---: | ---: | ---: |
+| pass | Newest | 4 | 0 | 0 | 216 |
+| pass | Oldest | 4 | 0 | 0 | 216 |
+| math | Newest | 6 | 1 | 0 | 248 |
+| math | Oldest | 6 | 1 | 0 | 248 |
+| json | Newest | 418 | 383 | 359 | 73,539 |
+| json | Oldest | 416 | 381 | 357 | 77,659 |
+| functools | Newest | 413 | 391 | 371 | 63,094 |
+| functools | Oldest | 416 | 394 | 374 | 77,413 |
+| sqlglot | Newest | 500 | 480 | 416 | 94,818 |
+| sqlglot | Oldest | 495 | 475 | 411 | 99,260 |
+
+Only pass and math sealed. The other six runs refused unfinished.
+In those six, no region first became live through the ordinary function
+call transfer. Calls can still use a body already activated by the
+held-value sink. The path column follows the active requester through
+first entries until it reaches the sink or runs out of recorded parents.
+It counts each module once. Another path could still require that module.
+
+Process exposure alone does not predict graph size. Both controls also
+entered held functions. Before narrowing a process effect, establish
+which values can actually escape and retain every possible subsequent
+call, registry observation and import. Any missing proof keeps the
+conservative transfer. Compare completed results in both orders.
+
+#### Later requests for held functions
+
+A successful source binding asks to enter its function body even if
+the body is already live. The first successful binding therefore
+identifies a distinct body and subsequent cached supplies cannot add
+a new one. In all six unfinished runs every such body was already
+live through the held-value sink. In the newest-first pass control
+one of ten bodies first entered through an ordinary call.
+
+The first three numeric columns track the same module installations
+recorded at 2²² charges. The first counts paths through a held
+function. The next two count those paths on which a held function
+also received a successful source binding by each checkpoint.
+The last two count distinct function bodies at the later checkpoint.
+
+| Input and queue | Paths | Bound by 2²² | Bound by 2²⁷ | Held bodies | Also bound |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Newest-json | 359 | 191 | 206 | 12,940 | 3,837 |
+| Newest-sqlglot | 416 | 198 | 215 | 15,534 | 4,316 |
+| Newest-functools | 371 | 193 | 212 | 12,362 | 3,756 |
+| Oldest-json | 357 | 208 | 208 | 12,377 | 3,833 |
+| Oldest-sqlglot | 411 | 180 | 209 | 15,623 | 4,420 |
+| Oldest-functools | 374 | 215 | 219 | 12,377 | 3,833 |
+
+All six traces matched the earlier first-entry and installation
+events through the first checkpoint. They matched the cursor's
+graph and work counters at 72 samples. The controls sealed and the
+large inputs still refused unfinished. A later binding can itself
+depend on the held function, so this overlap establishes neither
+independent reachability nor which bodies could be removed.
+An escape proof must account for alternatives as well as first entries.
+
+#### Memory at comparable reader counts
+
+In the release-fast filesystem example, stop at the first solver loop
+after 1,048,576 indexed registrations. Each row compares one run of
+`bb7768ce0539` with one run of the candidate on the same provider files.
+Both used 749 native members without selecting an upstream library.
+The candidate excludes temporary read snapshots from the index count.
+The allocator tracks all requested bytes including those snapshots.
+
+| Order | Import | Modules in each | Main peak MB | Candidate peak MB |
+| --- | --- | ---: | ---: | ---: |
+| Oldest | json | 422 | 665.7 | 468.6 |
+| Oldest | sqlglot | 506 | 771.7 | 592.4 |
+| Oldest | functools | 422 | 735.5 | 478.4 |
+| Newest | json | 422 | 681.9 | 475.0 |
+| Newest | sqlglot | 504 | 758.9 | 561.3 |
+| Newest | functools | 418 | 678.3 | 454.7 |
+
+Peak requested heap fell 23.2–35.0% at that threshold. The graphs still
+differ. For example, Newest JSON held 835,228 values on main and
+863,381 in the candidate. The work counter also changes when a
+projection discards objects before dispatch. It cannot match progress
+across these versions.
+
+In separate 6.5 second runs, Newest JSON peak process RSS increased
+from 1,013 to 1,189 MB. RSS fell in the other five pairs. All six pairs
+refused unfinished images. The empty program, math import and sqrt call
+sealed in both orders with matching reported discovery facts.
+The measurements leave both convergence and product latency open.
 
 ### Native calls through open values (HF-1445)
 
@@ -2970,8 +3203,9 @@ can still supply named parameters beyond that bound. The final check
 uses the same rules and can also prove a spread empty after convergence.
 
 Argument evaluation and expansion protocols survive a binding error.
-When a required slot is empty, wait for its first replacement default
-and resume binding there. Positional defaults align from the right.
+Wait for the first replacement default only when an omission can be
+repaired. Resolve explicit keywords first. A default cannot make an
+unexpected keyword legal. Positional defaults align from the right.
 Keyword-only defaults select their own key. Reading the original default
 dictionary exposes the same slots to writes through aliases. A projected return receives
 a default only if no actual definitely supplies that slot.
@@ -3293,52 +3527,28 @@ planning. The next measurement isolates that work on a whole object.
 
 ## Standalone object reuse (HF-908)
 
-The Rust image and one-shot native object owners now consume the
-same emission result. A successful emission always returns an artifact
-with its producer and late TIR facts. Only the request chooses whether
-to write an origin file.
+**Removed on 2026-12-30.** The native Cranelift object route keeps no whole
+object. Such an object answers only an equal program, and the
+[build record](build_early_cutoff.md) answers that before a compiler starts.
+One object per program also filled the store that holds the bodies, and a full
+store refuses new ones. The compiled bodies of local TIR, terminal TIR and
+machine code are the reuse of this route. LLVM still keeps its own objects.
+
+What it gave on 2026-12-27, arm64 macOS, dev-fast, against `ad5ed0a38a`: an
+equal program of one helper went from 450.04 to 126.44 ms and from 69.92 to
+36.09 MiB peak. A second one went from 440.42 to 124.60 ms. An edited program
+gained nothing.
+
+The admission that it required stays:
 
 1. Resolve the complete application before pruning. Reject duplicate
    targets on one call, out-of-document IDs and non-reference callees
-   before committing bindings. Projecting a typed call back to a name
-   must also reject a second spelling. Otherwise the projection overwrites
-   it and produces the key of a valid program.
+   before committing bindings.
 2. Admit the remaining program, declarations, slots and runtime symbols
-   before lookup. A failed runtime selection stays failed for that
+   before emission. A failed runtime selection stays failed for that
    request. A new request can admit repaired bytes.
-3. For a complete standalone Cranelift object, bind the loaded compiler,
-   target and semantic settings, callable digest, full ordered profile,
-   registry, slots and ordered resolved function contracts. Use the
-   existing managed backend store. A hit returns the object and its
-   late TIR facts before IR passes. Supervised emission, timing and
-   diagnostic requests still do the work. Archives and LLVM retain
-   their own policies.
-4. The image owner rechecks held sources and publishes exclusively,
-   including after a hit. Rows never claim an object producer.
-
-On 2026-12-27, arm64 macOS, dev-fast, against `ad5ed0a38a`, two
-independent empty stores per arm and program gave cold times from
-1.46 to 1.54 s. The second store then served seven alternating warm
-pairs in fresh processes. Wall time covers `--image` from process
-launch through object publication and exit. It excludes compiler
-build, link and guest execution. Peak memory is the backend process.
-
-| Input | Warm median ms before / after | Warm maximum ms before / after | Publication median ms before / after | Median peak MiB before / after |
-| --- | ---: | ---: | ---: | ---: |
-| Running module and local helper | 450.04 / 126.44 | 451.51 / 128.31 | 382.88 / 58.64 | 69.92 / 36.09 |
-| Local square function called with 7 | 440.42 / 124.60 | 446.48 / 131.64 | 375.03 / 58.04 | 69.03 / 36.03 |
-
-All 18 objects per program had identical bytes. Sixteen links and
-executions matched CPython 3.15.2. Editing the helper changed the object
-and output, reverting restored both, and a corrupted entry forced a
-rebuild. A separate rows-to-object run matched input, output and late
-TIR facts across cold, warm and supervised emission. The uncaptured
-run produced the same bytes. All four linked runs matched CPython.
-
-This saves unchanged object preparation. It still builds the admitted
-document and hashes its functions. The installed native executable
-uses archives. Output-changing application edits, cold build speed,
-Wasm and the installed frontend switch remain unqualified.
+3. The image owner rechecks held sources and publishes exclusively.
+   Rows never claim an object producer.
 
 ### Reuse before body decoding
 
@@ -3435,8 +3645,7 @@ another copy of every function.
 3. On missing evidence, a changed answer or unknown effects, replan the
    affected unit and its conservative dependency closure. Propagate further
    only when observable answers change. Preserve the full existing key
-   until the summary proves every omitted dependency. Never splice bytes
-   into the whole-object entry. Reuse parts only at existing independently
+   until the summary proves every omitted dependency. Reuse parts only at existing independently
    emitted boundaries.
 4. Restore code and late facts together. Recheck held inputs before
    publication. Rebinding a relocated symbol can invalidate linked evidence
@@ -3582,6 +3791,289 @@ computed-selector guests still fail on missing `copyreg`. Explicit
 `copyreg` and `functools` each reached 419 modules and 649 refusals in
 that run. The [December 28 replay](#import-cause-storage-and-order)
 measured 648 refusals in both after the keyword binding correction.
+
+### Large turns in the Flask solve (HF-1606, 2026-12-31)
+
+**Status: measured at `5c03d0aa9d` on ARM, 600 s limit, solve unfinished.
+The forms below are designs. None is built.** A turn is one value taken
+from the work list. The probe prints a turn that feeds 10 million objects
+or more. It printed 28.
+
+| Reader kind that leads | Turns | Objects fed | Time | Time for each object |
+| --- | ---: | ---: | ---: | ---: |
+| `Exported` | 7 | 726 M | 289.3 s | 398 ns |
+| `Bind` | 14 | 284 M | 1.0 s | 3.6 ns |
+| `Rebind` | 5 | 404 M | 1.3 s | 3.2 ns |
+| `Key` | 1 | 11 M | 0.5 s | 50 ns |
+
+The table has 27 rows of 28. **Objects fed is not time.** `Bind` has 57 %
+of all objects fed at 486 s, but it copies most of them as set words.
+`Exported` has 16 % and at least 68 % of the time: the seven turns, and
+41 s between 102 and 144 s when almost no other kind moved. The solve is
+in one more turn from 495 s to the limit. It costs the same for each
+object, but the probe prints a turn only at its end, so its kind is not
+known.
+
+#### `Exported`: requested names times modules times strings
+
+Almost all the work comes from one site. `doctest._normalize_module` calls
+`__import__(module, globals(), locals(), ["*"])` with an open name.
+
+1. The row of the open name holds the marker and many strings.
+   `ImportName` follows each string. This gives 9,490 requested names.
+2. `FromList` sees `"*"` and installs one `Exports` reader for each
+   requested name, on the registry cell of that name.
+3. An open store to `sys.modules` reaches every registry cell. So each cell
+   holds many modules, not only its own.
+4. For each requested name and each module, `Exports` installs one
+   `Exported` reader on the elements of that module's `__all__`.
+5. Unseen code can write `__all__` of a module that it holds. So the
+   elements are open too, with 10,927 inputs: 2,343 constants and the
+   marker, and 8,584 spellings from formatted strings.
+
+One turn is one module: 9,492 readers times 10,927 inputs is 103.7 million.
+Two of the readers are the star imports of `dis` and `tokenize`.
+
+**It is not one constraint that fires again.** The seven turns have seven
+different values, three IDs apart. Each is the element row of another
+module. The probe's `deliveries_again` misled us. A reader gets the
+constants in one delivery and each large group of spellings in another, so
+nine deliveries in the same turn count as eight repeats.
+
+**Nothing stores into the namespace of doctest.** The reader has the
+`Prepare` use, whose destination is void. The 9,430 new cells of a turn
+belong to the module that the turn reads. The read `M.name` makes a cell
+for each string. Each new cell then gets about four store edges from the
+open stores that already reach every module.
+
+**The product form.** `Exported` does two things. The attribute read needs
+the module and the string, not the requested name. The child import needs
+the requested name and the string, not the module. So the triple product
+is two pair products.
+
+- Install one read for each module and calling frame, without the
+  requested name. A turn falls from 103.7 million inputs to 32,781 with
+  the three frames here, about 3,164 times fewer.
+- Install one child reader for each requested name that is a package. Its
+  input is the union of the element rows of the modules in its registry
+  cell. The union costs set words. A name that is no package needs no
+  reader for a plain string, because `import_child` already returns early.
+  A dotted string still records its demand, so that case needs its own
+  check.
+
+This form keeps the meaning. It also serves a closed name and a listed
+`__all__`. Later work is one read for each new pair, not for each triple.
+
+**The held form.** If unseen code holds module `M`, it has every cell of
+`M`, its `__getattr__` and its type. A void read of an unknown name from
+`M` then adds no fact beyond the marker. The read needs the marker only,
+and a turn makes no cells. This needs proof that the child import and the
+native descriptors keep their demand.
+
+**No summary of exports is necessary.** With an open module name the
+result is a module of the registry. `unknown_import` already gives the
+registry to unseen code and opens the result. The star list has effects
+only.
+
+**What an open name lists.** An import whose name the compiler cannot list
+links nothing by itself (owner, 2026-12-18). The open part of a name asks
+for one thing: any module in the image. A string that the solver follows to
+the name is listed. A string that only unseen code can supply is not.
+
+The row keeps that difference already. By reading: unseen code gives a value
+the marker only. No edge leaves the set of held values, so a string that
+unseen code holds never enters the row of a name. `ImportName` reads the
+marker as `unknown_import`, which gives the registry to unseen code and
+installs no reader for a name. So each of the 9,490 names came along edges
+from code that the solver reads.
+
+An older solver did link the held strings, through a `held_names` set
+(`56247c403a`, on `lane/typed-image-admission-2` only). This solver has no
+such set. That commit is a donor for the child reader of form 1: it looks
+for children only when the name is a package.
+
+Not each of these edges is exact. Three kinds exist because an operand is
+unknown:
+
+- `x.name = s` with an unknown `x` stores `s` in that cell of each held
+  object (`Derived::Store`).
+- A store to the globals of an unknown frame reaches each module
+  (`broadcast`).
+- A store with an unknown name or key goes to the `rest` cell, which each
+  read of the object takes.
+
+The solver sees such a string, but not that it reaches the name. **The row
+cannot tell this case from an exact flow.** Nobody has measured how many of
+the 9,490 names come only this way. The rule does not say if they are
+listed, so that needs a ruling.
+
+Two ways can carry the fact:
+
+- One more bit for each member of each row. It doubles the set words of the
+  whole solve, and a member must be delivered again when its bit changes.
+- A second row, only for the values that can reach an import name. It has
+  the exact edges and leaves out the three kinds. Its cost is the size of
+  that backward slice, which nobody has counted. This is the better form.
+
+**The probe arm `6_unseen_strings_unlisted`, not written.** It runs on
+functools and on Flask with a limit of 300 s. It has two parts, because the
+marker rule alone changes nothing:
+
+- `6a`, a bound: a name with the marker lists no string. If the modules and
+  the `Exported` count stay, no provenance can help.
+- `6b`: a string is listed only if it is in the second row. It also prints
+  the size of the slice and the names that the arm drops.
+
+`6a` must wait until the work list is empty before it asks for a string of
+a row without the marker. Otherwise a string that arrives before the marker
+is asked for, and the result depends on the work order.
+
+#### `Bind`: one lookup result, many read sites
+
+The row that `Bind` watches is not `self`. It is what a lookup of one name
+in one class found. `self` is the `receiver` operand, and for an open
+receiver it is the marker already. The row is wide because unseen code can
+store any object into a class that it holds.
+
+`Bind` also has a projection already. For an open row it takes only
+callables, and it copies bound methods as set words. `Attribute`,
+`SetAttribute`, `Format`, `Defaults` and `Super` have none.
+
+The waste is repetition. In the 14 large turns 40,829 deliveries read
+4,649 distinct lookup results, 8.8 readers for each. All 40,829 are open.
+For the whole solve the file has 48.0 million `Bind` deliveries with a mean
+of 64 objects. It does not say how many of those are open. One counter in
+the probe would.
+
+**The form.** With the marker as receiver, the result depends on the lookup
+result and, for a native descriptor, on the calling frame. It does not
+depend on the class or the destination. So one derived value for each
+lookup result and frame does the dispatch once, and each site gets a copy
+edge. At the rate of the large turns all of `Bind` costs about 11 s of the
+486 s. Small deliveries cost more for each object, so this is not a bound.
+Price it again after `Exported` falls.
+
+#### `Rebind`: a reader that needs one object
+
+`Rebind` waits for a first default, then ignores all later objects. Yet it
+visits the whole row: 490.9 million objects at 486 s, about 1.6 s. The
+large turns are replays after merges. The form is a selection that takes
+one object and the marker, and nothing after that. The marker must stay,
+because it records an unlistable import.
+
+#### What each form touches, and the order
+
+| Order | Form | Files under `flow` | Needs |
+| ---: | --- | --- | --- |
+| 1 | `Exported` as two pair products | `solve.rs` for the variants, `solve/transfer.rs`, `solve/effects.rs`, a child entry in `solve/imports.rs` | A ruling for `solve.rs` and `imports.rs` |
+| 2 | A string that reaches a name only through an unknown operand is not listed | `solve.rs`, `solve/cells.rs`, `solve/unseen.rs`, `solve/transfer.rs` | Arm 6, then a ruling on meaning and for `solve.rs` |
+| 3 | A held module reads its marker only | `solve/transfer.rs` | The proof above |
+| 4 | `Rebind` takes one object | `solve/transfer.rs`, `solve/values.rs` | None beyond review |
+| 5 | `Bind` shared by lookup result | `solve.rs` for the derived key, `solve/transfer.rs` | A new profile and a ruling for `solve.rs` |
+
+The image width comes first. If the image shrinks, doctest can leave the
+Flask image and take its cost with it. The defect stays for a program that
+imports doctest, so form 1 is due in both cases.
+
+Each form must give the same image on the admission programs in both work
+orders. Form 2 can remove modules by design, so it needs its own list.
+For form 1 the acceptance number is the `Exported` count of a program that
+imports doctest: it must grow with modules plus packages, not with their
+product.
+
+### A failed type lookup opens the image (HF-1445, 2026-12-31)
+
+**Status: the mechanism is real, but it does not explain the image width.
+Refuted by measurement at `21e38516db` on ARM, 90 s limit.** Closing every
+failed lookup does not make functools small.
+
+| functools arm | Modules | Objects held | Openings | State |
+| --- | ---: | ---: | ---: | --- |
+| product | 419 | 84,670 of 87,240 | 1,282,931 | Sealed in 4.3 s |
+| rows | 553 | 121,407 of 129,516 | 6,059,959 | Unfinished |
+| 1a, order | 553 | 121,407 of 129,516 | 5,718,409 | Unfinished |
+| 1, order and completeness | 553 | 123,466 of 131,609 | 3,571,397 | Unfinished |
+| 2, operands only | 424 | 101,354 of 117,969 | 9,979,434 | Unfinished |
+| 3, arms 1 and 2 | 444 | 98,731 of 116,260 | 1,731,997 | Unfinished |
+
+An unfinished solve can only grow, so arm 3 is at 444 modules or more. The
+line was 305. The rows make the image wider because each of about 230 more
+natives has no body, so its result is open and it takes its operands.
+In the product 81,581 of the held objects come through an operation on a
+value that is open already. So the question is where each open value comes
+from, not which operation is first. The text below is the reading that led
+to the probe.
+
+`from m import n` and `m.n` reach `attribute()` in `solve/transfer.rs`.
+For a module, a function or a bound method it reads the object's cell and
+the module's `__getattr__` cell. It then always asks the native type for
+the same name, even when the cell exists. A name with no row becomes an
+`Unmodelled` open operation. That operation returns an unknown value and
+gives the receiver to unseen code, with the cells that it holds. The first
+one also exposes the registry, the frame locals and every object
+allocated so far. A store, `m.x = v`, has the same miss.
+
+The product gives the solver no attribute row of any type. `Startup::new`
+passes only the builtin callables. So `"".join` and `[].append` open too.
+`NativeEffects` has one variant, `All`, so each open native gets every
+effect.
+
+The recorded openings agree with this reading but do not prove it. For
+functools the probe kept its first 32 openings. All are `Unmodelled` and
+30 are on `from ... import` lines, such as `from builtins import abs`.
+I also counted reads in 96 of the 305 modules of the lower arm. Import
+time has 392 imported names and 305 `module.attribute` reads. One of those
+697 names is an attribute of `ModuleType`.
+
+Two separate facts would close these lookups.
+
+| Fact | What CPython does | What the solver needs |
+| --- | --- | --- |
+| Lookup order | An instance entry wins unless the type has a data descriptor of that name. | Ask the type only for data descriptors when the entry exists. |
+| Completeness | A builtin type is immutable. A name that no cell, type or `__getattr__` supplies raises `AttributeError`. | A mark that the rows of a type are all its rows. |
+
+The order fact alone is a measurement, not a sound rule. The probe uses
+"the module's own code binds the name". In an import cycle that name can
+still be unbound at the read. Then CPython asks the type, and the arm does
+not. Completeness needs no such guess: the solver asks the type and a
+missing row adds no value. It is a constant of the table, so the solve
+stays monotone. A partial inventory still cannot prove an attribute
+missing.
+
+**The probe.** Each arm runs on hello, functools, re with json, and an
+import of a missing module.
+
+| Arm | Change | Use |
+| --- | --- | --- |
+| product | None | Base |
+| rows | Type rows from the oracle | Effect of rows alone |
+| 1a | Rows and lookup order | Effect of order alone |
+| 1 | Rows, order and completeness | Effect of both facts |
+| 2 | Rows, and an open operation gets its operands only, not the registry, frames or heap | Bound only, unsound |
+| 3 | Arms 1 and 2 together | Bound only, unsound |
+
+A miss on an unknown constant or on a native object that is not a type
+stays open in every arm. **The mechanism is refuted if arm 3 keeps
+functools at 305 modules or more.** The base is 419. Arm 3 kept 444. The
+earlier arm of 305 modules is no floor, because it kept
+the unknown value from every miss.
+
+**Where the rows come from today.** No generated table gives the compiler
+type members or completeness.
+
+- `intrinsics/manifest.pyi` lists 2,335 runtime symbols and no type member.
+- `public_objects.toml` lists 302 callables and 30 types and no method.
+- The `native_method_table!` and `native_method_families!` macros in the
+  runtime's `builtins/methods` declare the methods. Other code publishes
+  descriptors and exception fields.
+- `ClassDeclaration::NativeNamespacePublished` marks a complete class, but
+  only at run time.
+
+If the product needs these rows, they have one authority: the runtime's own
+type definitions. One source then generates the runtime tables, the
+compiler rows and the completeness mark. The oracle's inventory serves the
+probe only. Nobody has sized this work, and these numbers do not ask for it
+on their own.
 
 ## Sources
 

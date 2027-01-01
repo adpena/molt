@@ -8,6 +8,7 @@ use ruff_python_parser::{Mode, ParseOptions, Parsed, parse_unchecked};
 use ruff_text_size::TextRange;
 
 use crate::admission::{AdmissionRefusal, first_refusal};
+use crate::catalog_generated::TargetProperty;
 
 /// A supported CPython target minor (Molt targets 3.12 through 3.15).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
@@ -56,6 +57,19 @@ impl TargetMinor {
             Self::Py313 => PythonVersion::PY313,
             Self::Py314 => PythonVersion::PY314,
             Self::Py315 => PythonVersion::PY315,
+        }
+    }
+}
+
+impl TargetProperty {
+    /// The text of this fact on the target that `sys.platform` names. The
+    /// version is no text.
+    pub fn text(self, sys_platform: &str) -> Option<&str> {
+        match self {
+            Self::SysPlatform => Some(sys_platform),
+            Self::OsName if sys_platform == "win32" => Some("nt"),
+            Self::OsName => Some("posix"),
+            Self::SysVersionInfo => None,
         }
     }
 }

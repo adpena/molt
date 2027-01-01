@@ -178,6 +178,8 @@ pub struct ModuleInitializer {
     /// Callable shapes issued by class and callable frames of this source.
     pub callable_declarations: ModuleCallableDeclarations,
     pub entry_origins: Option<EntryOrigins>,
+    /// The sites of each body of this source that lost a fact.
+    pub declines: Vec<super::DeclinedClassFact>,
 }
 
 /// Identity within a source revision. The annotation body and the callable
@@ -555,6 +557,8 @@ fn lower_initializer(
     emit.push(enter, None);
     emit.check(SOURCE_FAILURE);
 
+    emit.install_tuple_constants(input.module);
+
     // The runtime publishes the metadata of the registry row here.
     let publication_index = emit.ops.len();
     emit.emit_effect(OpKind::FrameLocalsSet, [globals.clone()], None);
@@ -615,6 +619,7 @@ fn lower_initializer(
         regions: class_regions,
         published: callable_declarations,
         entry: entry_origins,
+        declines,
         ..
     } = declarations;
     if callable_declarations
@@ -648,6 +653,7 @@ fn lower_initializer(
         failure_label: SOURCE_FAILURE,
         entry_origins,
         callable_declarations,
+        declines,
     })
 }
 
@@ -837,7 +843,6 @@ impl<'t> Emitter<'t> {
         }
         let names = self.keyword_operands(keywords, &mut values)?;
         if call.is_some()
-            && self.diagnose_class_facts
             && self.class_namespace.is_none()
             && let Node::Name { id, .. } = self.tree.node(func)
             && !self.guardable_builtin(func, id)
@@ -911,7 +916,7 @@ impl<'t> Emitter<'t> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use molt_discovery::TargetMinor;
+    use molt_discovery::{SourceKind, TargetMinor};
     use molt_ir::addressed_program::AddressedProgram;
     use molt_ir::code_slots::CodeSlotBindings;
     use molt_ir::ir::{BackendIrDocument, SimpleIR};
@@ -2002,8 +2007,8 @@ mod tests {
         use super::super::RefusalOrigin;
         let text = "class C:\n    if a:\n        x: int\n    def m(self):\n        class D:\n            if b:\n                y: int\n";
         let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
-        let error = script(text).err().unwrap();
-        assert_eq!(error.reason, BodyRefusal::ConditionalAnnotations);
+        let error = withhold_symbols(&source, &[SourceKind::ClassDef]);
+        assert_eq!(error.reason, BodyRefusal::MissingSymbol);
         assert_eq!(error.source.kind, molt_discovery::SourceKind::ClassDef);
         assert_eq!(error.source.line, 1);
         assert!(error.remaining.iter().any(|site| {
@@ -2011,15 +2016,15 @@ mod tests {
         }), "{error:?}");
     }
 
-    // Withhold only lambda reservations so each lambda is an independent
-    // lowering failure even when every expression form is supported.
-    fn missing_lambda_symbols(source: &ProgramSource) -> ModuleInitializerRefusal {
+    // Withhold the reservations of some definitions. Each one is then an
+    // independent lowering failure, even when every form is supported.
+    fn withhold_symbols(source: &ProgramSource, kinds: &[SourceKind]) -> ModuleInitializerRefusal {
         let reserved = super::super::reserve_code_symbols(source, "py.__main__.").unwrap();
         let symbols = reserved
             .iter()
-            .filter(|(site, _)| {
-                !matches!(site, CodeSite::Definition(key) if key.kind == molt_discovery::SourceKind::Lambda)
-            })
+            .filter(
+                |(site, _)| !matches!(site, CodeSite::Definition(key) if kinds.contains(&key.kind)),
+            )
             .map(|(site, symbol)| (*site, symbol.as_str()))
             .collect();
         script_with(source, &symbols).err().unwrap()
@@ -2031,33 +2036,25 @@ mod tests {
         let text =
             "def f(a=(x := lambda: 1)):\n    class C:\n        if flag:\n            z: int\n";
         let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
-        let error = missing_lambda_symbols(&source);
-        let roots = std::iter::once(error.reason)
+        let error = withhold_symbols(&source, &[SourceKind::Lambda, SourceKind::ClassDef]);
+        let roots = std::iter::once(error.source.kind)
             .chain(
                 error
                     .remaining
                     .iter()
                     .filter(|s| s.origin == RefusalOrigin::Root)
-                    .map(|s| s.cause),
+                    .map(|s| source.tree().source_key(s.node).kind),
             )
             .collect::<Vec<_>>();
-        assert!(
-            roots.contains(&BodyRefusal::ConditionalAnnotations),
-            "{error:?}"
-        );
-        assert!(
-            roots
-                .iter()
-                .any(|cause| matches!(cause, BodyRefusal::MissingSymbol)),
-            "{error:?}"
-        );
+        assert!(roots.contains(&SourceKind::ClassDef), "{error:?}");
+        assert!(roots.contains(&SourceKind::Lambda), "{error:?}");
     }
 
     #[test]
     fn independent_sibling_expressions_keep_both_roots() {
         let text = "f((a := lambda: 1), (b := lambda: 2))\n";
         let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
-        let error = missing_lambda_symbols(&source);
+        let error = withhold_symbols(&source, &[SourceKind::Lambda]);
         assert!(matches!(error.reason, BodyRefusal::MissingSymbol));
         let roots = error
             .remaining
@@ -2087,7 +2084,7 @@ mod tests {
             ("(x := lambda: 1)\ndef read():\n    return x\n", &[3]),
         ] {
             let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
-            let error = missing_lambda_symbols(&source);
+            let error = withhold_symbols(&source, &[SourceKind::Lambda]);
             assert!(
                 matches!(error.reason, BodyRefusal::MissingSymbol),
                 "{text} {error:?}"
@@ -2499,10 +2496,12 @@ mod tests {
             .filter(|op| op.kind == OpKind::ModuleSlot)
             .map(|op| op.s_value.as_deref().unwrap())
             .collect();
-        // The fromlist is a literal in the importing compilation unit.
+        // The module installs its tuple constants before it imports. The fromlist
+        // is a literal in the importing compilation unit.
         assert_eq!(
             slots,
             [
+                "__main__",
                 "package.leaf",
                 "package",
                 "other",

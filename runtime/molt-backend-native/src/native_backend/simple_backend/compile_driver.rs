@@ -1,6 +1,7 @@
 use super::backend_selection::{NativeCodegenBackend, select_native_codegen_backend};
 use super::machine_code_cache::MachineCodeCache;
 use super::*;
+use crate::ObjectStep;
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
 
@@ -74,32 +75,9 @@ impl SimpleBackend {
         (ids, rows)
     }
 
-    /// Give the shared walker a physical entry owned by the object or JIT module.
-    /// Every logical argument follows the hidden execution context. A failed
-    /// definition is dropped before it can enter the machine-code queue.
-    pub(super) fn build_walker_definition(
-        &mut self,
-        id: cranelift_module::FuncId,
-        definition: &NativeFinalFunction,
-        table: &molt_ir::FunctionTable,
-        linkage: &BTreeMap<String, NativeFunctionLinkageAbi>,
-        runtime: &molt_ir::runtime_callable_symbols::RuntimeFnSet,
-    ) -> Result<(), Vec<String>> {
-        let func = Self::lower_cranelift_definition(
-            &self.environment,
-            &mut self.module,
-            &mut self.import_ids,
-            id,
-            definition,
-            table,
-            linkage,
-            runtime,
-        )?;
-        Self::emit_walker_metadata(&mut self.module, &definition.tir);
-        self.queue_compiled_definition(id, &definition.tir.name, func);
-        Ok(())
-    }
-
+    /// Give the shared walker a physical entry owned by one body's view, or by
+    /// the JIT module. Every logical argument follows the hidden execution
+    /// context. A failed definition never reaches the machine-code compiler.
     pub(super) fn lower_cranelift_definition(
         environment: &BackendEnvironment,
         module: &mut dyn Module,
@@ -258,10 +236,7 @@ impl SimpleBackend {
         self.compile_selected(ir, backend)
     }
 
-    pub(super) fn resolve_and_admit(
-        &self,
-        ir: &mut SimpleIR,
-    ) -> Result<(), crate::NativeApplicationError> {
+    fn resolve_and_admit(&self, ir: &mut SimpleIR) -> Result<(), crate::NativeApplicationError> {
         // Single linked Wasm objects and source constituents can receive a
         // projected document with the complete program's frozen linkage.
         if !self.skip_shared_stdlib_partition || self.module_context.is_none() {
@@ -294,7 +269,7 @@ impl SimpleBackend {
         Ok(())
     }
 
-    pub(super) fn compile_selected(
+    fn compile_selected(
         mut self,
         ir: SimpleIR,
         backend: NativeCodegenBackend,
@@ -304,7 +279,7 @@ impl SimpleBackend {
         let mut ir = ir;
         let program =
             self.prepare_native_codegen(&mut ir, None, backend, true, timing, &compile_start)?;
-        Ok(self.emit_prepared_object(program, backend, timing, compile_start))
+        self.emit_prepared_object(program, backend, timing, compile_start)
     }
 
     pub(super) fn emit_prepared_object(
@@ -313,17 +288,25 @@ impl SimpleBackend {
         backend: NativeCodegenBackend,
         timing: bool,
         compile_start: std::time::Instant,
-    ) -> CompileOutput {
+    ) -> Result<CompileOutput, crate::NativeApplicationError> {
         #[cfg(not(feature = "llvm"))]
         let _ = backend;
         let late_tir = program.late_tir;
+        let started = std::time::Instant::now();
+        let phases = program.phases;
+        let phases = || {
+            phases.map(|phases| crate::EmitPhases {
+                machine_code: started.elapsed(),
+                ..phases
+            })
+        };
         //  LLVM backend dispatch
         // When MOLT_BACKEND=llvm and the llvm feature is compiled in, route
         // through the LLVM backend instead of Cranelift.  Each function is
         // lifted to TIR, lowered to LLVM IR, then the whole module is
         // optimized and emitted as a native object file.
         #[cfg(feature = "llvm")]
-        if backend.uses_llvm() {
+        if backend == NativeCodegenBackend::Llvm {
             use crate::llvm_backend::LlvmBackend;
 
             #[cfg(feature = "polly")]
@@ -379,6 +362,7 @@ impl SimpleBackend {
             for body in functions.bodies() {
                 crate::llvm_backend::lowering::declare_tir_function(body, &llvm);
             }
+            let mut faults = Vec::new();
             for (_, function) in functions.into_local_functions() {
                 let tir_func = &function.tir;
                 if env_setting(&self.environment, BackendEnv::MOLT_TIR_DUMP).as_deref() == Some("1")
@@ -389,12 +373,21 @@ impl SimpleBackend {
                         crate::tir::printer::print_function(tir_func)
                     );
                 }
-                crate::llvm_backend::lowering::lower_prepared_tir_to_llvm(
-                    tir_func,
-                    function.carriers(),
-                    &llvm,
-                )
-                .unwrap_or_else(|err| panic!("{err}"));
+                let lowered = super::BodyFault::isolate(&tir_func.name, || {
+                    crate::llvm_backend::lowering::lower_prepared_tir_to_llvm(
+                        tir_func,
+                        function.carriers(),
+                        &llvm,
+                    )
+                    .map_err(|error| super::BodyFault::Lowering {
+                        function: tir_func.name.clone(),
+                        causes: error.into_diagnostics(),
+                    })
+                });
+                faults.extend(lowered.err());
+            }
+            if !faults.is_empty() {
+                return Err(crate::NativeApplicationError::Bodies(faults));
             }
 
             //  Per-app callable resolver
@@ -453,12 +446,9 @@ impl SimpleBackend {
                     start.elapsed()
                 );
             }
-            llvm.module.verify().unwrap_or_else(|msg| {
-                panic!(
-                    "LLVM module verification failed before optimization:\n{}",
-                    msg.to_string()
-                )
-            });
+            // The verifier names each function that it refuses.
+            let verified = llvm.module.verify();
+            verified.map_err(|cause| ObjectStep::Verify.fault(cause))?;
 
             let cache_start = timing.then(std::time::Instant::now);
             // The archive owner already publishes partitioned worker objects
@@ -481,11 +471,12 @@ impl SimpleBackend {
                         bytes.len()
                     );
                 }
-                return CompileOutput {
+                return Ok(CompileOutput {
                     bytes,
                     reused_object_key: Some(key),
                     late_tir,
-                };
+                    phases: phases(),
+                });
             }
             if let Some(start) = cache_start
                 && object_artifact.is_some()
@@ -497,13 +488,10 @@ impl SimpleBackend {
             }
 
             let optimization_start = timing.then(std::time::Instant::now);
-            llvm.optimize().unwrap_or_else(|err| panic!("{err}"));
-            llvm.module.verify().unwrap_or_else(|msg| {
-                panic!(
-                    "LLVM module verification failed after optimization:\n{}",
-                    msg.to_string()
-                )
-            });
+            llvm.optimize()
+                .map_err(|error| ObjectStep::Optimize.fault(error))?;
+            let verified = llvm.module.verify();
+            verified.map_err(|cause| ObjectStep::VerifyOptimized.fault(cause))?;
 
             if dump_ir {
                 write_ir_dump("llvm/after_opt.ll");
@@ -517,7 +505,8 @@ impl SimpleBackend {
             }
 
             let emit_start = timing.then(std::time::Instant::now);
-            let bytes = llvm.emit_object().expect("LLVM object emission failed");
+            let emitted = llvm.emit_object();
+            let bytes = emitted.map_err(|cause| ObjectStep::Emit.fault(cause))?;
 
             if let Some(start) = emit_start {
                 eprintln!(
@@ -534,20 +523,23 @@ impl SimpleBackend {
             if let Some(artifact) = object_artifact.as_mut() {
                 artifact.publish(&bytes);
             }
-            return CompileOutput {
+            return Ok(CompileOutput {
                 bytes,
                 reused_object_key: None,
                 late_tir,
-            };
+                phases: phases(),
+            });
         }
         let (func_count, total_ops) = self
             .emit_cranelift_program(program, timing)
-            .unwrap_or_else(|errors| panic!("Cranelift lowering failed:\n{}", errors.join("\n")));
+            .map_err(crate::NativeApplicationError::Bodies)?;
 
         let emit_start = std::time::Instant::now();
         let SimpleBackend { module, .. } = self;
         let product = finalize_native_object(module.into_object().finish());
-        let bytes = product.emit().unwrap();
+        let bytes = product
+            .emit()
+            .map_err(|error| ObjectStep::Emit.fault(error))?;
         if timing {
             let emit_elapsed = emit_start.elapsed();
             let total_elapsed = compile_start.elapsed();
@@ -558,11 +550,12 @@ impl SimpleBackend {
                 bytes.len()
             );
         }
-        CompileOutput {
+        Ok(CompileOutput {
             bytes,
             reused_object_key: None,
             late_tir,
-        }
+            phases: phases(),
+        })
     }
 
     /// Preserve the full program's type flow at preparation time, then omit
@@ -624,7 +617,7 @@ impl SimpleBackend {
         owns_cell_layout: bool,
         timing: bool,
         compile_start: &std::time::Instant,
-    ) -> Result<NativeCodegenProgram, molt_ir::function_table::FunctionReferenceError> {
+    ) -> Result<NativeCodegenProgram, crate::NativeApplicationError> {
         let prepared = self.prepare_program_for_codegen(
             ir,
             source_facts,
@@ -659,12 +652,13 @@ impl SimpleBackend {
         &mut self,
         program: NativeCodegenProgram,
         timing: bool,
-    ) -> Result<(usize, usize), Vec<String>> {
+    ) -> Result<(usize, usize), Vec<super::BodyFault>> {
         let NativeCodegenProgram {
             emit_resolver_here,
             app_callable_manifest,
             final_functions,
             late_tir: _,
+            phases: _,
         } = program;
         let table = &molt_ir::FunctionTable::of(&final_functions.ir().functions);
         let (declarations, linkage) = self.declare_final_functions(&final_functions, table);
@@ -677,106 +671,29 @@ impl SimpleBackend {
             .map(crate::tir::TirFunction::operation_count)
             .sum();
         eprintln!("MOLT_BACKEND: compiling {func_count} functions ({total_ops} terminal ops)");
-        let codegen_start = std::time::Instant::now();
         let machine_cache = MachineCodeCache::open(
             &self.environment,
             &self.tir_cache,
             CodePlacement::Object,
             &self.product,
         );
-        let mut compiled = 0u32;
-        let mut slowest_func: Option<(String, std::time::Duration)> = None;
-        // Progress reporting: pick interval based on function count so the
-        // user sees roughly 20 updates during a long build, but at least
-        // every 50 functions.
-        let progress_interval = (func_count / 20).clamp(1, 50);
-        let mut last_progress = std::time::Instant::now();
-        let mut deferred_codegen_ops = 0usize;
-
-        for (id, function) in final_functions.into_local_functions() {
-            let func_name = table.symbol(id).to_owned();
-            let func_op_count = function.tir.operation_count();
-            debug_assert_eq!(
-                self.module
-                    .declarations()
-                    .get_function_decl(declarations[id.index()])
-                    .name
-                    .as_deref(),
-                Some(compiled_execution_symbol(&func_name).as_str())
-            );
-            let func_start = std::time::Instant::now();
-            self.build_walker_definition(
-                declarations[id.index()],
-                &function,
-                table,
-                &linkage,
-                &runtime,
-            )?;
-            let func_elapsed = func_start.elapsed();
-            if timing && func_elapsed.as_millis() > 500 {
-                eprintln!("MOLT_BACKEND_TIMING: function `{func_name}` took {func_elapsed:.2?}");
-            }
-            if slowest_func.as_ref().is_none_or(|(_, d)| func_elapsed > *d) {
-                slowest_func = Some((func_name, func_elapsed));
-            }
-            deferred_codegen_ops = deferred_codegen_ops.saturating_add(func_op_count);
-            if should_flush_deferred_codegen(self.deferred_defines.len(), deferred_codegen_ops) {
-                let deferred_count = self.deferred_defines.len();
-                let flush_start = std::time::Instant::now();
-                self.flush_deferred_defines(machine_cache.as_ref());
-                if timing {
-                    let flush_elapsed = flush_start.elapsed();
-                    eprintln!(
-                        "MOLT_BACKEND_TIMING: bounded Cranelift flush ({deferred_count} functions, {deferred_codegen_ops} terminal ops) took {flush_elapsed:.2?}"
-                    );
-                }
-                deferred_codegen_ops = 0;
-            }
-            compiled += 1;
-            // Print progress at regular intervals, or every 500ms for
-            // slow builds where individual functions take a long time.
-            if (compiled as usize).is_multiple_of(progress_interval)
-                || last_progress.elapsed().as_millis() >= 500
-            {
-                let pct = (compiled as f64 / func_count as f64 * 100.0) as u32;
-                let elapsed = codegen_start.elapsed();
-                eprintln!(
-                    "MOLT_BACKEND: [{pct:3}%] compiled {compiled}/{func_count} functions ({elapsed:.1?} elapsed)"
-                );
-                last_progress = std::time::Instant::now();
-            }
-        }
-        if timing {
-            let codegen_elapsed = codegen_start.elapsed();
-            eprintln!("MOLT_BACKEND_TIMING: Cranelift codegen took {codegen_elapsed:.2?}");
-            if let Some((name, dur)) = &slowest_func {
-                eprintln!("MOLT_BACKEND_TIMING: slowest function: `{name}` ({dur:.2?})");
-            }
-        }
-        //  Parallel Cranelift compilation
-        // All functions were IR-built sequentially above (declarations
-        // and Cranelift IR construction are not thread-safe), but actual
-        // machine-code compilation (register allocation, instruction
-        // selection, encoding) is deferred.  Flush them now in parallel.
-        {
-            let deferred_count = self.deferred_defines.len();
-            if deferred_count > 0 {
-                let deferred_ops = deferred_codegen_ops;
-                let flush_start = std::time::Instant::now();
-                self.flush_deferred_defines(machine_cache.as_ref());
-                if timing {
-                    let flush_elapsed = flush_start.elapsed();
-                    eprintln!(
-                        "MOLT_BACKEND_TIMING: final Cranelift flush ({deferred_count} functions, {deferred_ops} terminal ops) took {flush_elapsed:.2?}"
-                    );
-                }
-            }
-        }
+        let bodies = final_functions
+            .into_local_functions()
+            .map(|(id, function)| (declarations[id.index()], function))
+            .collect();
+        self.define_bodies(
+            bodies,
+            table,
+            &linkage,
+            &runtime,
+            machine_cache.as_ref(),
+            timing,
+        )?;
         if timing && let Some(cache) = &machine_cache {
             cache.report_counts();
         }
         //  Per-app callable resolver
-        // Emit `molt_app_resolve_callable` AFTER the main flush so every runtime
+        // Emit `molt_app_resolve_callable` AFTER the bodies so every runtime
         // callable FuncId created by a direct call already exists in the module
         // (reused via `get_name`); only manifest callables are address-taken
         // here. The main stub registers this resolver before `molt_runtime_init`,
@@ -871,6 +788,7 @@ pub(in crate::native_backend::simple_backend) struct NativeCodegenProgram {
     /// `None` for a worker's terminal object: the archive owner that
     /// partitioned the program reports its facts.
     pub(super) late_tir: Option<crate::tir::pipeline_cache::LateTirFacts>,
+    pub(super) phases: Option<crate::EmitPhases>,
 }
 
 /// `MOLT_BACKEND_TIMING` admission, shared by every code owner.

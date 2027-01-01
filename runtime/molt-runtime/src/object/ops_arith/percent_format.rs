@@ -161,7 +161,7 @@ impl PercentArgLabel<'_> {
     fn prefix(self, py: &PyToken<'_>) -> Vec<u8> {
         match self {
             Self::Key(key) => {
-                let repr = crate::object::ops_format::format_string_repr_bytes(
+                let repr = molt_obj_model::scalar_repr::repr_text(
                     crate::object::ops::unicode_data(py),
                     key,
                 );

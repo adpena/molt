@@ -117,21 +117,13 @@ struct CacheAdapter<'a>(&'a MachineCodeCache);
 
 impl CacheKvStore for CacheAdapter<'_> {
     fn get(&self, key: &[u8]) -> Option<Cow<'_, [u8]>> {
-        self.0
-            .artifacts
-            .lock()
-            .unwrap()
-            .get(&self.0.key(key))
+        CompilationCache::get_shared(&self.0.artifacts, &self.0.key(key))
             .map(|bytes| Cow::Owned(bytes.to_vec()))
     }
 
     fn insert(&mut self, key: &[u8], value: Vec<u8>) {
-        let stored = self
-            .0
-            .artifacts
-            .lock()
-            .unwrap()
-            .put(&self.0.key(key), &value);
+        let key = self.0.key(key);
+        let stored = CompilationCache::put_shared(&self.0.artifacts, &key, value);
         if let Err(CompilationCacheWriteError::Integrity(error)) = stored {
             panic!("Cranelift machine-code cache integrity failure: {error}");
         }

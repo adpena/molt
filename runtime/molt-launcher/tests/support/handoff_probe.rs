@@ -60,6 +60,7 @@ fn main() {
         output_token: stat_token(&output).expect("output token"),
         consumer: parent,
         result_json: None,
+        warnings: Vec::new(),
         late_tir: None,
         products: Vec::new(),
         files: Vec::new(),

@@ -401,7 +401,7 @@ fn installing_a_tag_never_replaces_one_already_there() {
     let tag = directory.join("CACHEDIR.TAG");
     let theirs = b"Signature: 8a477f597d28d172789f06886806bc55\n# theirs\n";
     std::fs::write(&tag, theirs).expect("their tag");
-    install_tag(&mut CacheStaging::default(), &staging, &tag).expect("install");
+    install_tag(&CacheStaging::default(), &staging, &tag).expect("install");
     assert_eq!(std::fs::read(&tag).expect("tag"), theirs);
     assert_eq!(std::fs::read_dir(&staging).expect("staging").count(), 0);
     let _ = std::fs::remove_dir_all(&directory);
@@ -1553,7 +1553,7 @@ fn a_new_namespace_ends_the_least_recently_used_idle_one() {
         layout,
         &later.cache_dir,
         later.max_entries,
-        &mut CacheStaging::default(),
+        &CacheStaging::default(),
         now + 7201 + ledger::IDLE.as_secs(),
     )
     .unwrap();
@@ -1673,7 +1673,7 @@ fn staged_namespace_cannot_replace_an_empty_foreign_directory() {
     );
     std::fs::create_dir_all(&cache.cache_dir).unwrap();
     publish_managed_namespace(
-        &mut CacheStaging::default(),
+        &CacheStaging::default(),
         cache.cache_dir.parent().unwrap(),
         &cache.cache_dir,
     )

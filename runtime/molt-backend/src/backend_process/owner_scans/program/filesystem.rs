@@ -31,7 +31,7 @@ use molt_ir::deterministic_hash::HashSet;
 use molt_passes::tir::pass_delta::{CompilerEvent, CompilerStage, Unit, WorkResult};
 use molt_source_capture::SourceCapture;
 
-use crate::backend_process::stdlib_members_generated::{Member, frozen_sources, inventory};
+use crate::backend_process::stdlib_members_generated::{Member, inventory};
 use crate::backend_process::syntax_facts::CapturedSource;
 use text_bodies::ProgramTextSources;
 
@@ -171,6 +171,7 @@ impl DiscoveredSources {
             let (diagnostic, codegen_refusal) = match provider.diagnostic.as_ref() {
                 SourceDiagnostic::Syntax(error) => (Some(error.into()), None),
                 SourceDiagnostic::Codegen(error) => (None, Some(error.into())),
+                SourceDiagnostic::Parser(error) => (None, Some(error.clone())),
             };
             rows.insert(
                 name.as_str(),
@@ -360,6 +361,9 @@ impl<I: SourceDemand> Observed<'_, I> {
                     ProviderSelection::Catalog(SourceAdmission::ObservedAbsent),
                     FilesystemProvider::Absent,
                 ) => true,
+                (ProviderSelection::Extension(before), FilesystemProvider::Extension(now)) => {
+                    *before == now
+                }
                 (
                     ProviderSelection::ExcludedSource {
                         file: selected,
@@ -591,6 +595,66 @@ struct RefusedProvider {
 pub(super) enum SourceDiagnostic {
     Syntax(SyntaxDiagnostic),
     Codegen(CodegenRefusal),
+    /// The compiler's own parser refused the source. An image has no other
+    /// authority, so its text is not that of CPython.
+    Parser(wire::SyntaxRefusal),
+}
+
+/// What the parser refused, and where.
+fn parser_refusal(cause: &ProgramSourceRefusal, text: &str) -> wire::SyntaxRefusal {
+    use molt_discovery::ParseRefusal;
+    use molt_discovery::admission::AdmissionRule;
+    let (range, message) = match cause {
+        ProgramSourceRefusal::Parse(
+            ParseRefusal::Syntax { range, message }
+            | ParseRefusal::UnsupportedForTarget { range, message },
+        ) => (*range, message.as_str()),
+        ProgramSourceRefusal::Parse(ParseRefusal::Rule(refusal)) => (
+            refusal.range,
+            match refusal.rule {
+                AdmissionRule::TryElseWithoutExcept => "a try with an else needs an except clause",
+                AdmissionRule::TypeParamDefaultBefore313 => {
+                    "a type parameter has a default only from Python 3.13"
+                }
+                AdmissionRule::UnknownFutureFeature => "the __future__ feature is not defined",
+                AdmissionRule::LazyFutureImport => "an import from __future__ cannot be lazy",
+                AdmissionRule::UnknownCharacterName => "unknown Unicode character name",
+                AdmissionRule::InvalidFormatSpecifierEscape(message) => message,
+            },
+        ),
+        ProgramSourceRefusal::SymbolTable(error) => return error.into(),
+        ProgramSourceRefusal::Codegen(refusal) => return refusal.into(),
+        ProgramSourceRefusal::UnknownSupportRoots(roots) => {
+            return unlocated_refusal(format!("unknown support roots: {}", roots.join(", ")));
+        }
+    };
+    let place = |offset: usize| {
+        let before = &text[..offset.min(text.len())];
+        let line = before.rfind('\n').map_or(0, |end| end + 1);
+        let count = before.bytes().filter(|byte| *byte == b'\n').count();
+        (count as u32 + 1, (before.len() - line) as u32)
+    };
+    let (lineno, col_offset) = place(range.start().to_usize());
+    let (end_lineno, end_col_offset) = place(range.end().to_usize());
+    wire::SyntaxRefusal {
+        lineno,
+        col_offset,
+        end_lineno,
+        end_col_offset,
+        ..unlocated_refusal(message.to_owned())
+    }
+}
+
+fn unlocated_refusal(message: String) -> wire::SyntaxRefusal {
+    wire::SyntaxRefusal {
+        kind: wire::SyntaxRefusalKind::Parse,
+        message,
+        lineno: 0,
+        col_offset: 0,
+        end_lineno: 0,
+        end_col_offset: 0,
+        encoding_error: None,
+    }
 }
 
 /// The driver names a refused generation by its physical file; the path its
@@ -603,6 +667,7 @@ fn refused_row(
     let (diagnostic, codegen_refusal) = match diagnostic {
         SourceDiagnostic::Syntax(diagnostic) => (Some(diagnostic.into()), None),
         SourceDiagnostic::Codegen(refusal) => (None, Some(refusal.into())),
+        SourceDiagnostic::Parser(refusal) => (None, Some(refusal.clone())),
     };
     Ok(wire::ProgramRefusedSource {
         module: module.to_owned(),
@@ -785,6 +850,41 @@ pub(super) enum SourceAssessment {
     Decoded(String),
 }
 
+/// Where the files of the toolchain are on this host.
+#[derive(Clone, Copy)]
+struct ToolchainPaths<'a> {
+    stdlib: Option<&'a Path>,
+    upstream: Option<&'a Path>,
+    /// The name of the package that has the SDK.
+    package: Option<&'a str>,
+}
+
+impl ToolchainPaths<'_> {
+    /// The path that the code of a toolchain module reports, on each host:
+    /// `docs/spec/areas/core/0025_REPRODUCIBLE_AND_DETERMINISTIC_MODE.md`, 2.3.
+    /// A module of the program has none and reports the file that it is from.
+    fn logical(&self, path: &Path) -> Option<PathBuf> {
+        let below = |root: Option<&Path>| path.strip_prefix(root?).ok();
+        let (place, relative) =
+            if let Some(relative) = below(self.upstream).or_else(|| below(self.stdlib)) {
+                ("/__molt__/stdlib", relative)
+            } else {
+                let package = self.stdlib?.parent()?;
+                if package.file_name()?.to_str() != self.package {
+                    return None;
+                }
+                ("/__molt__", path.strip_prefix(package).ok()?)
+            };
+        // The path has one spelling, whatever the separator of the host is.
+        let mut logical = place.to_owned();
+        for part in relative {
+            logical.push('/');
+            logical.push_str(part.to_str()?);
+        }
+        Some(logical.into())
+    }
+}
+
 /// Policy for a selected file. The resolver owns its identity, package
 /// status, physical path and resolver generation.
 pub(super) struct SourceBinding {
@@ -899,6 +999,8 @@ enum ProviderSelection {
         is_package: bool,
         external: bool,
     },
+    /// The search found only this compiled module. No source is admitted.
+    Extension(PathBuf),
 }
 
 /// Search determines the physical provider. Admission determines whether
@@ -962,15 +1064,9 @@ impl UpstreamStdlib {
             .collect();
         ordered.push(lib.to_owned());
         let exact = |name| (name, SearchExtent::Module);
-        // A frozen module runs the source of another Lib module. No Lib path
-        // spells its name.
-        let frozen = frozen_sources(target.minor());
-        for &(name, source) in frozen {
-            let source = lib.join(source.replace('.', "/"));
-            search
-                .alias_package(name, source)
-                .map_err(|error| error.to_string())?;
-        }
+        let frozen = search
+            .install_frozen_sources(target, lib)
+            .map_err(|error| error.to_string())?;
         search
             .restrict_packages(startup.into_iter().map(exact), vec![lib.to_owned()])
             .and_then(|()| search.restrict_packages(ordinary.into_iter().map(exact), ordered))
@@ -1137,6 +1233,9 @@ impl ProviderSelection {
         match self {
             Self::Catalog(admission) => *admission,
             Self::ExcludedSource { .. } => SourceAdmission::PolicyExcluded,
+            // The graph has no provider for the name. The image reads the
+            // selection itself and refuses it.
+            Self::Extension(_) => SourceAdmission::ObservedAbsent,
         }
     }
 }
@@ -1442,7 +1541,9 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
         let decoded = match CapturedSource::decode(&mut bytes, capture.sha256()) {
             Ok(source) => Ok((source, None)),
             Err(cause) => match (self.diagnose)(&capture) {
-                Some(SourceAssessment::Refused(diagnostic)) => Err(diagnostic),
+                Some(SourceAssessment::Refused(diagnostic)) => {
+                    Err(SourceDiagnostic::Syntax(diagnostic))
+                }
                 Some(SourceAssessment::Decoded(text))
                     if cause.kind() == std::io::ErrorKind::Unsupported =>
                 {
@@ -1457,7 +1558,12 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
                         path.display()
                     ));
                 }
-                None => return Err(format!("{}:1: {cause}", path.display())),
+                None if I::SETTLE_GRAPH => {
+                    return Err(format!("{}:1: {cause}", path.display()));
+                }
+                None => Err(SourceDiagnostic::Parser(unlocated_refusal(
+                    cause.to_string(),
+                ))),
             },
         };
         let diagnostic = match decoded {
@@ -1512,14 +1618,15 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
                                 path.display()
                             ));
                         }
-                        None => {
+                        None if I::SETTLE_GRAPH => {
                             return Err(SourceInputError::Refused(cause).into_message(&name));
                         }
+                        None => SourceDiagnostic::Parser(parser_refusal(&cause, &captured.text)),
                     },
                     Err(error) => return Err(error.into_message(&name)),
                 }
             }
-            Err(diagnostic) => SourceDiagnostic::Syntax(diagnostic),
+            Err(diagnostic) => diagnostic,
         };
         if !capture.is_current() {
             return Err(format!(
@@ -1687,6 +1794,7 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
                 FilesystemProvider::Absent => {
                     ProviderSelection::Catalog(SourceAdmission::ObservedAbsent)
                 }
+                FilesystemProvider::Extension(file) => ProviderSelection::Extension(file),
                 FilesystemProvider::Namespace(paths) => {
                     ProviderSelection::Catalog(SourceAdmission::Leaf(
                         self.admit_namespace(name, paths)?,
@@ -2285,6 +2393,67 @@ pub(in crate::backend_process::owner_scans) enum Admission<T> {
     Providers(Box<wire::ProgramFilesystemResult>),
     Rejected(Box<wire::ProgramRefusedSource>),
     NeedsAssessment(Vec<wire::ProgramUndiagnosedSource>),
+    NoEntry(EntryGap),
+}
+
+/// The entry module that a request names, and the module that stops it: the
+/// entry, or a package above it.
+#[derive(Debug, Eq, PartialEq, serde::Serialize)]
+pub(in crate::backend_process::owner_scans) struct EntryGap {
+    pub(in crate::backend_process::owner_scans) entry: String,
+    pub(in crate::backend_process::owner_scans) module: String,
+    pub(in crate::backend_process::owner_scans) cause: EntryGapCause,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::backend_process::owner_scans) enum EntryGapCause {
+    /// The search finds no source.
+    Absent,
+    /// The source policy of the request does not admit it.
+    Excluded,
+    /// The name is no dotted run of identifiers.
+    Name,
+    /// A package runs by its `__main__` module, and it has none.
+    Package,
+}
+
+impl EntryGap {
+    fn new(entry: impl ToString, module: impl ToString, cause: EntryGapCause) -> Self {
+        Self {
+            entry: entry.to_string(),
+            module: module.to_string(),
+            cause,
+        }
+    }
+
+    fn unprovided(entry: &ModuleName, package: &str, answer: SourceAdmission) -> Self {
+        let cause = match answer {
+            SourceAdmission::PolicyExcluded => EntryGapCause::Excluded,
+            _ => EntryGapCause::Absent,
+        };
+        Self::new(entry, package, cause)
+    }
+}
+
+impl std::fmt::Display for EntryGap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { entry, module, .. } = self;
+        match self.cause {
+            EntryGapCause::Absent if entry == module => {
+                write!(f, "Entry module not found: {entry}")
+            }
+            EntryGapCause::Absent => write!(f, "Entry module {entry} has no provider for {module}"),
+            EntryGapCause::Excluded => {
+                write!(
+                    f,
+                    "Entry module {entry} is excluded by the source policy: {module}"
+                )
+            }
+            EntryGapCause::Name => write!(f, "invalid filesystem module name: {entry}"),
+            EntryGapCause::Package => write!(f, "No module named {entry}.__main__"),
+        }
+    }
 }
 
 impl OwnerSession {
@@ -2579,6 +2748,7 @@ fn apply_sdk_search(
     target: TargetMinor,
     roots: &RootTable,
 ) -> Result<(), String> {
+    plan.find_extensions(policy.extension_suffixes.clone());
     let toolchain = module_name(&policy.toolchain_package)?;
     let tests = module_name(&policy.regression_package)?;
     let fixtures = module_name(&policy.regression_data)?;
@@ -2834,6 +3004,7 @@ pub(super) enum DiscoveryError {
         diagnostic: Arc<SourceDiagnostic>,
         capture: Arc<SourceCapture>,
     },
+    NoEntry(EntryGap),
 }
 
 impl From<String> for DiscoveryError {
@@ -2852,6 +3023,7 @@ impl std::fmt::Display for DiscoveryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Input(message) => f.write_str(message),
+            Self::NoEntry(gap) => gap.fmt(f),
             Self::RejectedEntry {
                 name,
                 filename,
@@ -3088,6 +3260,11 @@ where
             key.field(b"root", root.as_bytes());
         }
     }
+    // The same path can be an ordinary alias or a required frozen
+    // source. Only the latter closes lookup of ordinary descendants.
+    if let Some(upstream) = &admission.upstream {
+        key.field(b"upstream-release", upstream.release.as_bytes());
+    }
     for (name, root) in plan.package_aliases() {
         let root = root
             .to_str()
@@ -3186,10 +3363,9 @@ where
                             ));
                         }
                         SourceAdmission::ObservedAbsent | SourceAdmission::PolicyExcluded => {
-                            return Err(format!(
-                                "Entry module {request} has no provider for {parent}"
-                            )
-                            .into());
+                            return Err(DiscoveryError::NoEntry(EntryGap::unprovided(
+                                &request, parent, answer,
+                            )));
                         }
                         _ => parents.push((parent.to_owned(), answer)),
                     }
@@ -3197,7 +3373,10 @@ where
                 let admitted = search
                     .module_entry(&request)
                     .map_err(|error| error.to_string())?
-                    .ok_or_else(|| format!("Entry module not found: {request}"))?;
+                    .ok_or_else(|| {
+                        let cause = EntryGapCause::Absent;
+                        DiscoveryError::NoEntry(EntryGap::new(&request, &request, cause))
+                    })?;
                 let name = admitted.name.as_str();
                 if name != request.as_str() {
                     let parent = request.as_str();
@@ -3220,19 +3399,19 @@ where
                             ));
                         }
                         SourceAdmission::ObservedAbsent | SourceAdmission::PolicyExcluded => {
-                            return Err(format!(
-                                "Entry module {name} has no provider for {parent}"
-                            )
-                            .into());
+                            return Err(DiscoveryError::NoEntry(EntryGap::unprovided(
+                                &request, parent, answer,
+                            )));
                         }
                         _ => parents.push((parent.to_owned(), answer)),
                     }
                 }
                 let Some(binding) = source_policy(name, &admitted.file, admitted.is_package)?
                 else {
-                    return Err(
-                        format!("Entry module {request} is excluded by the source policy").into(),
-                    );
+                    let cause = EntryGapCause::Excluded;
+                    return Err(DiscoveryError::NoEntry(EntryGap::new(
+                        &request, name, cause,
+                    )));
                 };
                 let source = SelectedSource {
                     name: name.to_owned(),

@@ -93,6 +93,12 @@ impl SourceCapture {
             .is_ok_and(|generation| generation == self.generation)
     }
 
+    /// The generation of the handle that gave the bytes.
+    #[cfg(unix)]
+    pub fn generation(&self) -> &FileGeneration {
+        &self.generation
+    }
+
     pub fn size(&self) -> u64 {
         self.generation.size
     }

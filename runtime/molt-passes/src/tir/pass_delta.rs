@@ -523,15 +523,15 @@ macro_rules! compiler_stages {
 
 compiler_stages! {
     Read, Parse, Bind, Provider, Settle, Demand, Initializer, Lower, Lift, Verify,
-    ImageBind, Seal, Judge, Pass, Serialize,
+    Pass, Serialize,
 }
 
 impl CompilerStage {
-    /// Checkpoints of a settled module on the route to a judged image.
+    /// Checkpoints of a settled module on the route to a verified fragment.
     pub fn required(self) -> bool {
         use CompilerStage::*;
         match self {
-            Settle | Lower | Lift | Verify | ImageBind | Seal | Judge => true,
+            Settle | Lower | Lift | Verify => true,
             Read | Parse | Bind | Provider | Demand | Initializer | Pass | Serialize => false,
         }
     }

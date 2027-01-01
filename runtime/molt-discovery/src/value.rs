@@ -9,6 +9,9 @@
 use std::cmp::Ordering;
 use std::fmt;
 
+use molt_obj_model::float_repr::repr_float;
+use molt_obj_model::scalar_repr::{repr_bytes, repr_complex, repr_text};
+use molt_obj_model::unicode::UnicodeData;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 
@@ -252,6 +255,20 @@ impl Scalar {
             (Self::Str(left), Self::Str(right)) => Some(left.cmp(right)),
             (Self::Bytes(left), Self::Bytes(right)) => Some(left.as_ref().cmp(right.as_ref())),
             _ => self.real()?.cmp(&other.real()?),
+        }
+    }
+
+    /// `repr(value)`, as the target's tables print it.
+    pub fn repr(&self, unicode: &UnicodeData) -> String {
+        match self {
+            Self::None => "None".to_owned(),
+            Self::Bool(true) => "True".to_owned(),
+            Self::Bool(false) => "False".to_owned(),
+            Self::Int(value) => value.to_big().to_string(),
+            Self::Float(value) => repr_float(*value),
+            Self::Complex(real, imag) => repr_complex(*real, *imag),
+            Self::Str(value) => repr_text(unicode, value.as_surrogatepass_bytes()),
+            Self::Bytes(value) => repr_bytes(value),
         }
     }
 

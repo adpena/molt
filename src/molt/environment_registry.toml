@@ -5878,12 +5878,12 @@ summary = "Global RSS budget in GB across all Molt process groups for the scope;
 [[family]]
 suffix = "_MAX_PROCESS_RSS_GB"
 root_fallback = "MOLT_MAX_PROCESS_RSS_GB"
-audience = "developer"
+audience = "user"
 kind = "float"
 output_neutral = true
 default = ""
 owner = "tools/harness_memory_guard.py"
-summary = "Per-process RSS budget in GB for the scope; default is the adaptive live-memory budget, clamped below the tree budget."
+summary = "Memory in GB that one process of the scope may use, the compiler of molt build included; default is the adaptive live-memory budget, and the tree budget caps each value."
 
 [[family]]
 suffix = "_MAX_TOTAL_RSS_GB"

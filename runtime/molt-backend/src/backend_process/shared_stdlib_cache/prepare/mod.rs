@@ -170,5 +170,6 @@ fn prepare_native_application_recording<'a>(
         code_slots: request.code_slots,
         module_context,
         source_facts,
+        final_program: Default::default(),
     })
 }

@@ -731,9 +731,10 @@ mod documents {
 
 #[cfg(all(test, unix))]
 pub(crate) fn install_document(
-    document: &molt_ir::BackendIrDocument,
+    body: impl Fn(&str) -> Option<molt_ir::FunctionId>,
+    registry: Option<&molt_ir::ModuleRegistryIR>,
 ) -> Result<Vec<Option<molt_ir::FunctionId>>, String> {
-    let Some(input) = &document.module_registry else {
+    let Some(input) = registry else {
         documents::select(None)?;
         return Ok(Vec::new());
     };
@@ -744,7 +745,6 @@ pub(crate) fn install_document(
     if image.len() != input.rows.len() {
         return Err("unequal registry row counts".into());
     }
-    let symbols = molt_ir::function_table::function_ids_by_symbol(&document.ir.functions);
     let mut bodies = Vec::with_capacity(image.len());
     for (id, row) in input.rows_with_ids() {
         let index = u32::try_from(id.index()).map_err(|e| e.to_string())?;
@@ -758,11 +758,7 @@ pub(crate) fn install_document(
             return Err(format!("inconsistent unlinked module row {id:?}"));
         }
         // An unlinked external provider refuses only if requested.
-        bodies.push(
-            row.init_symbol
-                .as_deref()
-                .and_then(|symbol| symbols.get(symbol).copied()),
-        );
+        bodies.push(row.init_symbol.as_deref().and_then(&body));
     }
     documents::select(Some((&input.blob, image)))?;
     Ok(bodies)

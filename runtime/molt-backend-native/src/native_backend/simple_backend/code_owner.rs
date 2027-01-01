@@ -58,7 +58,8 @@ impl CodePlacement {
 /// The module that owns generated code. It is itself a
 /// `cranelift_module::Module`, so codegen never names the owner.
 pub(crate) enum CodeOwner {
-    Object(Box<ObjectModule>),
+    /// The module and its ISA, which bodies use while the module takes others.
+    Object(Box<ObjectModule>, isa::OwnedTargetIsa),
     #[cfg(feature = "jit")]
     ProcessMemory(Box<super::jit::JitCodeOwner>),
 }
@@ -67,7 +68,7 @@ impl CodeOwner {
     /// The object this compilation emits. Only the object driver calls it.
     pub(crate) fn into_object(self) -> ObjectModule {
         match self {
-            Self::Object(module) => *module,
+            Self::Object(module, _) => *module,
             #[cfg(feature = "jit")]
             Self::ProcessMemory(_) => {
                 panic!("native object emission requires an object code owner")
@@ -77,9 +78,19 @@ impl CodeOwner {
 }
 
 impl CodeOwner {
+    pub(super) fn object_parts(&mut self) -> (&mut ObjectModule, &dyn isa::TargetIsa) {
+        match self {
+            Self::Object(module, isa) => (module, &**isa),
+            #[cfg(feature = "jit")]
+            Self::ProcessMemory(_) => {
+                panic!("native object emission requires an object code owner")
+            }
+        }
+    }
+
     fn owner(&self) -> &dyn Module {
         match self {
-            Self::Object(module) => module.as_ref(),
+            Self::Object(module, _) => module.as_ref(),
             #[cfg(feature = "jit")]
             Self::ProcessMemory(owner) => &owner.module,
         }
@@ -87,11 +98,39 @@ impl CodeOwner {
 
     fn owner_mut(&mut self) -> &mut dyn Module {
         match self {
-            Self::Object(module) => module.as_mut(),
+            Self::Object(module, _) => module.as_mut(),
             #[cfg(feature = "jit")]
             Self::ProcessMemory(owner) => &mut owner.module,
         }
     }
+}
+
+/// Refer to `func` from a body of an object.
+///
+/// An object links statically beside the runtime (release executables keep
+/// static linkage), so every imported function is in the same link unit: a
+/// direct PC-relative call reaches it, and the system linker adds a stub only
+/// for a target in a shared library, as it does for C and Rust calls.
+/// cranelift_module's default marks an import non-colocated, which makes each
+/// runtime call a GOT load plus an indirect branch. This mirrors
+/// `CodePlacement::colocated_calls`.
+pub(super) fn import_object_function(
+    declarations: &cranelift_module::ModuleDeclarations,
+    func: cranelift_module::FuncId,
+    in_func: &mut Function,
+) -> FuncRef {
+    let declared = declarations.get_function_decl(func);
+    let signature = in_func.import_signature(declared.signature.clone());
+    let name = in_func.declare_imported_user_function(cranelift_codegen::ir::UserExternalName {
+        namespace: 0,
+        index: func.as_u32(),
+    });
+    in_func.import_function(cranelift_codegen::ir::ExtFuncData {
+        name: cranelift_codegen::ir::ExternalName::user(name),
+        signature,
+        colocated: CodePlacement::Object.colocated_calls(),
+        patchable: false,
+    })
 }
 
 // Forward every trait method, as cranelift_module's own `impl Module for
@@ -169,30 +208,7 @@ impl Module for CodeOwner {
         in_func: &mut Function,
     ) -> FuncRef {
         match self {
-            // An object links statically beside the runtime (release
-            // executables keep static linkage), so every imported function is
-            // in the same link unit: a direct PC-relative call reaches it, and
-            // the system linker adds a stub only for a target in a shared
-            // library, as it does for C and Rust calls. cranelift_module's
-            // default marks an import non-colocated, which makes each runtime
-            // call a GOT load plus an indirect branch. This mirrors
-            // `CodePlacement::colocated_calls`.
-            Self::Object(module) => {
-                let decl = &module.declarations().get_function_decl(func);
-                let signature = in_func.import_signature(decl.signature.clone());
-                let name = in_func.declare_imported_user_function(
-                    cranelift_codegen::ir::UserExternalName {
-                        namespace: 0,
-                        index: func.as_u32(),
-                    },
-                );
-                in_func.import_function(cranelift_codegen::ir::ExtFuncData {
-                    name: cranelift_codegen::ir::ExternalName::user(name),
-                    signature,
-                    colocated: CodePlacement::Object.colocated_calls(),
-                    patchable: false,
-                })
-            }
+            Self::Object(module, _) => import_object_function(module.declarations(), func, in_func),
             #[cfg(feature = "jit")]
             Self::ProcessMemory(_) => self.owner_mut().declare_func_in_func(func, in_func),
         }

@@ -566,7 +566,7 @@ discovery gets no new measurement.
 
 The Rust corpus entry takes one filesystem policy and ordered entry selectors
 on stdin with `--corpus`. It emits one JSON line per program, distinguishing
-partial and refused closures from failed checks and complete judgments.
+partial and refused closures from failed checks and verified closures.
 For each required stage, `not_examined` counts module occurrences that never
 entered it. Zero counts are omitted. A null map means no plan was available.
 Refused source leaves count as entering nothing. Stage counts use one occurrence
@@ -577,10 +577,10 @@ Unpublished programs remain in the selector total and have their own count,
 but contribute neither examined work nor refusal groups. A published selector
 without a plan counts as unknown. Source site counts remain independent. Reuse
 credits only the stages entered by that exact fragment. Only a
-complete closure with no diagnostics and no missing stage through image
-binding, sealing and judgment can contribute to `judged_complete`.
-The switch counts whole judged programs, currently zero because the route
-ends at verified fragments.
+complete closure with no diagnostics and no missing stage through fragment
+verification has the outcome `verified`. That is not a judgment. The image
+route reports the last stage that a program entered, and the reference run
+counts binding, sealing, publication, judgment and equal output from it.
 The frontend stop is after
 the first lift. Optimization also runs each admitted fragment through the
 module pipeline. Neither constitutes a linked differential result. Compiler
@@ -778,8 +778,8 @@ Compare the combined changes with `2bbfefff9e` on macOS arm64 using
 3.15.2 library and runtime callable inventory. Each process gets a fresh
 destination. Within each pair the helper starts with a fresh cache,
 runs unchanged and then changes a sibling's value from 42 to 47. A
-defining-scope closure then runs twice with that cache. Cache hits must
-report a cached object. Fresh compilations must identify the running
+defining-scope closure then runs twice with that cache. Equal requests
+reported a cached object from a store that ended on 2026-12-30. Fresh compilations must identify the running
 compiler process. Compare object bytes and all other answer fields except
 timing and memory. The edit must change the object.
 
@@ -1672,7 +1672,7 @@ states a different order, this section decides.
 **Contract.** In: a Python 3.15.2 program in the verified subset, the pinned
 stdlib sources and a target. Out: judged TIR for every unit, or the complete
 list of typed refusals. A panic is caught per unit and counted as
-`InternalFault`. That count must be zero. `InternalFault` is not built yet.
+`InternalFault`. That count must be zero.
 
 **One path.** Rust owns source to sealed, judged TIR. A refusal is one closed
 Rust type. It travels as a poison value, so later stages still run and report
@@ -3858,6 +3858,13 @@ The compiled body is open. It assumes nothing about the mapping, and it takes th
   rows to its log as `MOLT_BACKEND: text ...` when it seals a program. The daemon keeps that log. A compiler that runs without the daemon loses it. The Python driver also puts the rows in
   `closed_world_binding_fallbacks`, only when build diagnostics are on.
 - **Open gap (HF-1408 item 5):** a text that is not valid Python must raise `SyntaxError`, as in CPython. Today it gets no body, so it is a miss and raises `NotImplementedError`. The fix waits for the target's own parser (HF-1416).
+
+### The image route
+
+`image_program/texts.rs` compiles the texts of every module in the image and installs one table. A text is a literal at the call, or
+the evaluator's answer for a library function. `Solver::text_callers` gives the live calls that can run such a function, from the
+settled callee sets. The texts are in the reuse key of the image. The solve does not read texts, so a text gets a body only if the registry rows answer each of its imports: a module that
+only a text imports is a miss, not a false `ModuleNotFoundError`. The image report lists each miss as `text_misses`.
 
 ### What the solver must know
 

@@ -35,6 +35,7 @@ import sys
 import threading
 import time
 
+from molt import input_report
 from molt.default_paths import (
     _default_molt_cache,
     file_digest_cache_path,
@@ -218,8 +219,15 @@ def file_input(path: Path | str) -> FileInput:
     token of the file it resolves to, because the probe reads through it: an
     edit behind the link changes the answer (a dangling link keys as absent
     behind its text).
+
+    A probe that the host store answers runs no tool and opens none of these
+    files, so the build record takes them from here.
     """
     name = os.fspath(path)
+    if input_report.active():
+        observed = input_report.report_probe(name)
+        if observed is not None and observed[1] == stat.S_IFREG:
+            input_report.report_file(name)
     try:
         metadata = os.lstat(name)
     except (FileNotFoundError, NotADirectoryError):

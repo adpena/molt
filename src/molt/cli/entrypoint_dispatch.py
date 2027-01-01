@@ -55,6 +55,18 @@ def recording_command(
                 report_python_startup()
                 yield recorded_build
                 return
+    if args.command == "internal-build-toolchain":
+        from molt import build_record_handoff
+        from molt.build_record import report_python_startup
+        from molt.build_record_schema_generated import Handoff
+        from molt.cli.command_record import recording_command_inputs
+
+        handoff = build_record_handoff.current()
+        if isinstance(handoff, Handoff):
+            with recording_command_inputs(handoff) as args.recording:
+                report_python_startup()
+                yield build_fn
+            return
     if args.command == "run":
         from molt.cli.native_run import recording_native_run
 
@@ -103,6 +115,22 @@ def _dispatch_entrypoint_command(
             freestanding=args.freestanding,
             stdlib_profile=args.stdlib_profile,
             verbose=args.verbose,
+        )
+
+    if args.command == "internal-build-toolchain":
+        from molt.cli.build_toolchain import write_build_toolchain
+
+        return write_build_toolchain(
+            outputs=args.output,
+            build_profile=args.build_profile,
+            stdlib_profile=args.stdlib_profile,
+            capabilities=(
+                args.capabilities
+                if args.capability_input is None
+                else [args.capability_input]
+            ),
+            main_stub=args.main_stub if args.capability_input is None else None,
+            recording=vars(args).get("recording"),
         )
 
     if args.command == "internal-backend-build":

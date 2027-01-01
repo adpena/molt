@@ -20,6 +20,7 @@ pub(crate) use owner_scans::{run_corpus, run_image};
 pub(crate) mod prepare_jit;
 pub(crate) mod protocol;
 pub(crate) mod resources;
+mod schedule;
 #[cfg(feature = "native-backend")]
 mod shared_stdlib_cache;
 mod stdio;
@@ -52,6 +53,7 @@ pub(crate) use native_artifact::{NativeArtifactKind, shared_stdlib_archive_path_
 #[cfg(feature = "native-backend")]
 pub(crate) use native_batch::*;
 pub(crate) use resources::BackendResources;
+pub(crate) use schedule::{fail_build, run_build, run_library};
 #[cfg(all(feature = "native-backend", test))]
 pub(crate) use shared_stdlib_cache::*;
 pub(crate) use stdio::run_stdio;

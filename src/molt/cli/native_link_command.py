@@ -44,6 +44,7 @@ from molt.cli.native_link_plan import (
     native_artifact_link_arguments,
     native_link_output_flags,
     native_link_policy_flags,
+    native_link_debug_strip_flags,
     native_link_strip_flags,
     native_linker_name_from_driver_command,
     native_link_policy,
@@ -541,6 +542,8 @@ def _build_native_link_plan(
         link_cmd.append("-Wl,-sectalign,__TEXT,__stubs,4000")
     if policy.symbol_strip is NativeSymbolStrip.AT_LINK:
         link_cmd.extend(native_link_strip_flags(target))
+    elif policy.symbol_strip is NativeSymbolStrip.DEBUG_AT_LINK:
+        link_cmd.extend(native_link_debug_strip_flags(target))
     _append_darwin_runtime_frameworks(link_cmd, target=target)
     runtime_inputs = _collect_cargo_native_link_deps(
         runtime_lib,

@@ -8,6 +8,14 @@ use crate::lexical::AnnotationExecution;
 use crate::symtable::ClassCells;
 use crate::{Node, NodeId, TargetMinor, Tree};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeferredAnnotation<'a> {
+    pub name: &'a str,
+    /// The entry of the namespace's executed set that admits this annotation.
+    /// None: a class body that completes always reaches it.
+    pub ordinal: Option<u32>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct CodeNameLayout<'a> {
     pub frame: crate::symtable::FrameBindings,
@@ -19,9 +27,8 @@ pub struct CodeNameLayout<'a> {
     pub class_cells: ClassCells,
     pub setup_annotations: bool,
     pub shared_annotation_state: bool,
-    /// Expression identity keeps repeated bindings distinct. The index is
-    /// the source ordinal, including annotations in never-taken branches.
-    pub deferred_annotations: IndexMap<NodeId, &'a str>,
+    /// Expression identity keeps repeated bindings distinct.
+    pub deferred_annotations: IndexMap<NodeId, DeferredAnnotation<'a>>,
 }
 
 impl ScopeTree {
@@ -61,6 +68,7 @@ impl ScopeTree {
             names: IndexSet::new(),
             namespace_annotations: false,
             deferred_annotations: IndexMap::new(),
+            conditional_annotations: 0,
         };
         if scope.kind == ScopeKind::Comprehension {
             layout.variables.insert(crate::symtable::OUTER_ITERATOR);
@@ -167,7 +175,8 @@ struct Layout<'a> {
     variables: IndexSet<&'a str>,
     names: IndexSet<&'a str>,
     namespace_annotations: bool,
-    deferred_annotations: IndexMap<NodeId, &'a str>,
+    deferred_annotations: IndexMap<NodeId, DeferredAnnotation<'a>>,
+    conditional_annotations: u32,
 }
 
 impl<'a> Layout<'a> {
@@ -202,6 +211,17 @@ impl<'a> Layout<'a> {
             }
             Storage::Cell(_) | Storage::TypeParameterCell(_) | Storage::UnresolvedOwner => {}
         }
+    }
+
+    fn defer_annotation(&mut self, annotation: NodeId, name: &'a str) {
+        let next = &mut self.conditional_annotations;
+        let ordinal = self
+            .scopes
+            .symbols()
+            .conditional_annotation(annotation)
+            .then(|| std::mem::replace(next, *next + 1));
+        self.deferred_annotations
+            .insert(annotation, DeferredAnnotation { name, ordinal });
     }
 
     fn visit_all(&mut self, nodes: &[NodeId]) {
@@ -286,7 +306,7 @@ impl<'a> Layout<'a> {
                     }
                     if *simple && let Node::Name { id: name, .. } = tree.node(*target) {
                         if scopes.annotation_execution == AnnotationExecution::Deferred {
-                            self.deferred_annotations.insert(*annotation, name);
+                            self.defer_annotation(*annotation, name);
                         } else {
                             self.names.insert("__annotations__");
                         }

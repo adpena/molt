@@ -316,6 +316,60 @@ pub const CLASS_ANNOTATE: &str = "__annotate_func__";
 pub const CONDITIONAL_ANNOTATIONS: &str = "__conditional_annotations__";
 pub const CLASS_MAPPING_CELL: &str = "__classdict__";
 
+/// A name that the compiler itself loads or stores. Its scope can declare it
+/// `global` or `nonlocal`, as it can any name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImplicitName {
+    /// The only load: the value of `__module__`.
+    Name,
+    Module,
+    Qualname,
+    FirstLine,
+    TypeParameters,
+    Doc,
+    Annotate,
+    StaticAttributes,
+    ClassDictCell,
+    ClassCell,
+    /// `__class__`, which a zero-argument `super()` reads in its function.
+    Class,
+    /// `super`: a module that names it can replace it.
+    Super,
+}
+
+impl ImplicitName {
+    /// The stores of a class body.
+    pub const CLASS_STORES: [Self; 9] = [
+        Self::Module,
+        Self::Qualname,
+        Self::FirstLine,
+        Self::TypeParameters,
+        Self::Doc,
+        Self::Annotate,
+        Self::StaticAttributes,
+        Self::ClassDictCell,
+        Self::ClassCell,
+    ];
+
+    pub fn text(self) -> &'static str {
+        use molt_codegen_abi::NameId;
+        match self {
+            Self::Name => NameId::DunderName.as_str(),
+            Self::Module => NameId::DunderModule.as_str(),
+            Self::Qualname => NameId::DunderQualname.as_str(),
+            Self::FirstLine => NameId::DunderFirstlineno.as_str(),
+            Self::TypeParameters => crate::catalog_generated::TYPE_PARAMETERS,
+            Self::Doc => NameId::DunderDoc.as_str(),
+            Self::Annotate => CLASS_ANNOTATE,
+            Self::StaticAttributes => NameId::DunderStaticAttributes.as_str(),
+            Self::ClassDictCell => NameId::DunderClassdictcell.as_str(),
+            Self::ClassCell => NameId::DunderClasscell.as_str(),
+            Self::Class => NameId::DunderClass.as_str(),
+            Self::Super => "super",
+        }
+    }
+}
+
 /// A module symbol can be written by a nested explicit global import.
 /// Only module-level imports count for CPython stack-call selection, but
 /// every possible imported member contributes to acquisition requirements.
@@ -398,6 +452,7 @@ pub struct SymbolTable {
     entries: Vec<Entry>,
     functions: Vec<FunctionScope>,
     suspended_methods: BTreeSet<NodeId>,
+    conditional_annotations: BTreeSet<NodeId>,
     static_attributes: HashMap<usize, BTreeSet<Box<str>>>,
 }
 
@@ -480,6 +535,7 @@ pub struct FrameBindings {
     pub class_object: Option<BindingId>,
     pub type_tuple: Option<BindingId>,
     pub class_mapping: Option<BindingId>,
+    pub conditional_annotations: Option<BindingId>,
     pub format: Option<BindingId>,
 }
 
@@ -537,6 +593,12 @@ impl NameAccess {
 }
 
 impl SymbolTable {
+    /// The namespace records at run time that it reached this annotation
+    /// (`_PyCompile_AddDeferredAnnotation`).
+    pub(crate) fn conditional_annotation(&self, annotation: NodeId) -> bool {
+        self.conditional_annotations.contains(&annotation)
+    }
+
     pub(crate) fn block_for(&self, node: NodeId, annotation: bool) -> Option<usize> {
         if annotation {
             self.writes.annotations.get(&node).copied()
@@ -716,6 +778,20 @@ impl SymbolTable {
         Some(BindingId(self.entry(block).access(symbol)?.owner?, symbol))
     }
 
+    /// Where an implicit name of this scope lives, and its binding if a scope
+    /// owns it. None if the scope never names it. The namespace of a class
+    /// then holds it.
+    pub fn implicit(
+        &self,
+        scope: NodeId,
+        name: ImplicitName,
+    ) -> Option<(NameAccess, Option<BindingId>)> {
+        let block = self.block_for(scope, false)?;
+        let symbol = self.writes.names.find(name.text())?;
+        let access = self.entry(block).access(symbol)?;
+        Some((access, access.owner.map(|owner| BindingId(owner, symbol))))
+    }
+
     /// Bindings in the exact order of the PEP 709 save/restore region.
     pub fn inline_bindings(&self, node: NodeId) -> Option<Vec<(BindingId, &str, bool)>> {
         let &block = self.definitions.get(&node)?;
@@ -757,6 +833,7 @@ impl SymbolTable {
                 Some(BindingId(self.entry(block).access(symbol)?.owner?, symbol))
             }),
             class_mapping: key(CLASS_MAPPING_CELL),
+            conditional_annotations: key(CONDITIONAL_ANNOTATIONS),
             format: key(TYPE_FORMAT),
         })
     }
@@ -1116,6 +1193,7 @@ fn analyze(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
         classes: HashMap::new(),
         functions: Vec::new(),
         suspended_methods: BTreeSet::new(),
+        conditional_annotations: BTreeSet::new(),
         stack: Vec::new(),
         mangled: Vec::new(),
         static_attributes: HashMap::new(),
@@ -1209,6 +1287,7 @@ fn analyze(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
         entries,
         functions: builder.functions,
         suspended_methods: builder.suspended_methods,
+        conditional_annotations: builder.conditional_annotations,
         static_attributes: builder.static_attributes,
     })
 }
@@ -1223,6 +1302,7 @@ struct Builder<'a> {
     classes: HashMap<NodeId, usize>,
     functions: Vec<FunctionScope>,
     suspended_methods: BTreeSet<NodeId>,
+    conditional_annotations: BTreeSet<NodeId>,
     stack: Vec<usize>,
     mangled: Vec<HashSet<Box<str>>>,
     static_attributes: HashMap<usize, BTreeSet<Box<str>>>,
@@ -2193,6 +2273,9 @@ impl<'a> Builder<'a> {
         let conditional = (self.entries[cur].block == Block::Class
             && self.entries[cur].in_conditional_block)
             || self.entries[cur].block == Block::Module;
+        if conditional {
+            self.conditional_annotations.insert(annotation);
+        }
         if conditional && !self.entries[cur].has_conditional_annotations {
             self.entries[cur].has_conditional_annotations = true;
             self.add_def(CONDITIONAL_ANNOTATIONS, USE, line)?;

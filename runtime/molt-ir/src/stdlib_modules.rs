@@ -139,14 +139,7 @@ pub fn bind_stdlib_functions<'a>(
 /// the same owner and lands on the same side. The stdlib half keeps the first
 /// definition of each name: the shared stdlib object defines each symbol
 /// exactly once.
-pub fn partition_user_owned_functions(
-    ir: &mut crate::ir::SimpleIR,
-    stdlib: &crate::FunctionSet,
-) -> (Vec<crate::ir::FunctionIR>, Vec<crate::ir::FunctionIR>) {
-    let (user, stdlib, _) = partition_user_owned_functions_with(ir, stdlib, |_, _| {});
-    (user, stdlib)
-}
-
+///
 /// Report each retained row's source ID and ownership in projection order
 /// before remapping references and appending external declarations. The set
 /// holds the user half's extern rows that declare a stdlib-half body.
@@ -256,7 +249,7 @@ mod tests {
             "app",
             None,
         );
-        let (user, stdlib) = partition_user_owned_functions(&mut ir, &ownership);
+        let (user, stdlib, _) = partition_user_owned_functions_with(&mut ir, &ownership, |_, _| {});
 
         assert!(ir.functions.is_empty());
         let user: Vec<_> = user

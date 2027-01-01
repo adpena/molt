@@ -547,7 +547,7 @@ fn split_csv_lines(text: &str) -> Vec<String> {
 
 #[inline]
 fn render_float_field(value: f64) -> String {
-    molt_runtime_core::float_repr::repr_float(value)
+    molt_obj_model::float_repr::repr_float(value)
 }
 
 /// Convert a MoltObject to its CSV text representation.

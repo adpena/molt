@@ -3,8 +3,8 @@ use crate::backend_process::syntax_facts::{content_digest, write_record_bytes};
 use crate::backend_process::syntax_facts::{is_sha256, source_key, text_key};
 use molt_backend::source_bodies::ModuleImportPolicy;
 use molt_backend::source_bodies::{
-    BodyRefusal, CallableBodies, RefusedBody, SourceFrameBody, SourceOp, lower_callable_bodies,
-    valid_global_layout,
+    BodyRefusal, CallableBodies, MissingClassFact, RefusedBody, SourceFrameBody, SourceOp,
+    lower_callable_bodies, valid_global_layout,
 };
 use molt_discovery::TargetMinor;
 use molt_discovery::closed_world::program::ProgramSource;
@@ -15,7 +15,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 type Key = (u32, u32, u32, u32, &'static str);
-type EncodedDecline<'a> = (Option<u32>, &'static str, &'a str);
+type EncodedDecline<'a> = (Option<u32>, MissingClassFact, &'a str);
 type EncodedCapture<'a> = (Key, usize, &'a [(usize, usize)]);
 
 #[derive(Serialize)]
@@ -228,7 +228,7 @@ fn store_body_record(
                     declines: body
                         .declines
                         .iter()
-                        .map(|site| (site.line, site.missing.name(), site.name.as_str()))
+                        .map(|site| (site.line, site.missing, site.name.as_str()))
                         .collect(),
                     locals: &body.locals,
                     captures: body
@@ -360,7 +360,6 @@ pub(super) fn refusal_kind(cause: BodyRefusal) -> wire::BodyRefusalKind {
                 BodyRefusal::CellLayout => Kind::CellLayout,
                 BodyRefusal::ClassPlan => Kind::ClassPlan,
                 BodyRefusal::CodeEncoding => Kind::CodeEncoding,
-                BodyRefusal::ConditionalAnnotations => Kind::ConditionalAnnotations,
                 BodyRefusal::DuplicateDeclaration => Kind::DuplicateDeclaration,
                 BodyRefusal::EvaluatorPlan => Kind::EvaluatorPlan,
                 BodyRefusal::GlobalLayout => Kind::GlobalLayout,

@@ -33,3 +33,4 @@ pub use molt_ir::{
 /// re-exported at the crate root to mirror molt-backend's historical
 /// `crate::Repr` path.
 pub use molt_ir::repr::Repr;
+pub use molt_passes::memory_budget;

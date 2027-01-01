@@ -33,9 +33,9 @@ struct Input {
 mod filesystem;
 #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
 pub(in crate::backend_process) use filesystem::FilesystemState;
-pub(super) use filesystem::image::{ImageProvider, ImageSearch};
+pub(super) use filesystem::image::{ImageProvider, ImageSearch, ProviderGap, SearchFault};
 #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
-pub(super) use filesystem::{Admission, EntryRevision, FragmentInput};
+pub(super) use filesystem::{Admission, EntryGap, EntryGapCause, EntryRevision, FragmentInput};
 
 impl Input {
     /// The module name. A text has the file name CPython gives it, which is

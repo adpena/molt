@@ -1,0 +1,411 @@
+"""The reference run's guest: a program that the Rust compiler built.
+
+One program makes one build. It writes the rows that the TIR judge reads and
+links the executable that runs, both from one document. The reply is the
+compiler's own typed result, and the row of the program keeps it unchanged.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from collections import Counter
+from collections.abc import Callable, Generator, Iterable, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from enum import StrEnum
+from pathlib import Path
+from typing import Any, Literal, TypedDict
+
+import msgspec
+
+from molt.capability_policy import split_capability_tokens
+from tools.compat import backends
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# The entries that a program reaches choose its runtime.
+DEFAULT_STDLIB_PROFILE = "auto"
+
+Report = dict[str, Any]
+
+
+class ImageStage(StrEnum):
+    """The last stage that one program entered, in route order."""
+
+    NONE = "none"
+    ADMIT = "admit"
+    IMAGE_BIND = "image_bind"
+    SEAL = "seal"
+    PUBLISHED = "published"
+    JUDGED = "judged"
+    EQUAL = "equal"
+
+
+class Built(msgspec.Struct, tag="built", tag_field="status", frozen=True):
+    image: Report
+
+
+class Refused(msgspec.Struct, tag="refused", tag_field="status", frozen=True):
+    refusals: list[dict[str, Any]]
+    image: Report | None
+
+
+class Failed(msgspec.Struct, tag="failed", tag_field="status", frozen=True):
+    stage: Literal["toolchain", "sources", "image", "link"]
+    error: str
+    image: Report | None
+
+
+BuildReply = Built | Refused | Failed
+_EXIT = {Built: 0, Refused: 1, Failed: 2}
+
+
+class ImageRow(TypedDict):
+    args: list[str]
+    reached: str
+    error: str | None
+    build: dict[str, Any] | None
+
+
+@dataclass(frozen=True, slots=True)
+class ImageObservation:
+    """What the image route did with one program."""
+
+    reached: ImageStage
+    args: tuple[str, ...] = ()
+    error: str | None = None
+    build: BuildReply | None = None
+
+    def row(self) -> ImageRow:
+        return {
+            "args": list(self.args),
+            "reached": self.reached.value,
+            "error": self.error,
+            "build": msgspec.to_builtins(self.build),
+        }
+
+
+def stage_counts(rows: Iterable[ImageRow]) -> dict[str, dict[str, int]]:
+    """Programs, and the modules of their images, that entered each stage."""
+    order = list(ImageStage)
+    counts = {stage.value: {"programs": 0, "modules": 0} for stage in order[1:]}
+    for row in rows:
+        image = (row["build"] or {}).get("image") or {}
+        for stage in order[1 : order.index(ImageStage(row["reached"])) + 1]:
+            counts[stage.value]["programs"] += 1
+            counts[stage.value]["modules"] += image.get("modules", 0)
+    return counts
+
+
+@dataclass(frozen=True, slots=True, order=True)
+class ToolchainKey:
+    """The facts of one program that select a runtime and a C main."""
+
+    stdlib_profile: str
+    capabilities: str
+    tier: str
+
+    @classmethod
+    def select(cls, environment: Mapping[str, str], capabilities: str) -> ToolchainKey:
+        profile = backends.stdlib_profile_from_environment(environment)
+        return cls(
+            profile or DEFAULT_STDLIB_PROFILE,
+            # The order of the names selects nothing.
+            ",".join(sorted(set(split_capability_tokens(capabilities)))),
+            environment.get("MOLT_CAPABILITY_TIER", ""),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Toolchain:
+    receipt: Path
+    compiler: str
+    environment: Mapping[str, str]
+
+
+@contextmanager
+def toolchains(
+    keys: Iterable[ToolchainKey], python: str, env: Mapping[str, str]
+) -> Generator[dict[ToolchainKey, Toolchain], None, None]:
+    """One receipt for each key. The receipts live as long as the campaign.
+
+    The capabilities change no compiler or runtime, so one command writes the
+    receipts of all keys that differ only in them."""
+    from tools import harness_memory_guard
+
+    steps: dict[tuple[str, str], list[ToolchainKey]] = {}
+    for key in sorted(set(keys)):
+        steps.setdefault((key.stdlib_profile, key.tier), []).append(key)
+    with tempfile.TemporaryDirectory(prefix="molt-image-toolchain-") as directory:
+        root = Path(directory).resolve()
+        found: dict[ToolchainKey, Toolchain] = {}
+        for (profile, tier), group in steps.items():
+            receipts = [root / f"{len(found) + at}.json" for at in range(len(group))]
+            command = [python, "-m", "molt.cli", "internal-build-toolchain"]
+            command += ["--stdlib-profile", profile]
+            for key, receipt in zip(group, receipts, strict=True):
+                command += ["--output", str(receipt)]
+                command.append(f"--capabilities={key.capabilities}")
+            step = {**env, "MOLT_CAPABILITY_TIER": tier}
+            done = harness_memory_guard.guarded_completed_process(
+                command,
+                prefix="MOLT_DIFF",
+                cwd=_REPO_ROOT,
+                env=step,
+            )
+            if done.returncode or not all(map(Path.is_file, receipts)):
+                raise RuntimeError(
+                    f"no image toolchain for {group} ({done.returncode})\n{done.stderr}"
+                )
+            for key, receipt in zip(group, receipts, strict=True):
+                identity = json.loads(receipt.read_bytes())["identity"]
+                compiler = identity["compiler"]["path"]
+                found[key] = Toolchain(receipt, compiler, step)
+        yield found
+
+
+def _importable(roots: Iterable[Path]) -> set[str]:
+    """The first names that CPython can import from these directories."""
+    names = set()
+    for root in roots:
+        for entry in root.iterdir() if root.is_dir() else ():
+            name = entry.name if entry.is_dir() else entry.name.partition(".")[0]
+            if (entry.is_dir() or entry.suffix in {".py", ".so", ".pyd"}) and (
+                name.isidentifier() and name != "__pycache__"
+            ):
+                names.add(name)
+    return names
+
+
+def _request(
+    file_path: str, context: backends.BackendExecutionContext, toolchain: Toolchain
+) -> dict[str, Any]:
+    env = context.environment
+    script = Path(file_path).resolve()
+    # The SDK gives the compiler's own `src`. The script's directory is first.
+    given = {_REPO_ROOT / "src", script.parent}
+    paths = [_REPO_ROOT / path for path in env["PYTHONPATH"].split(os.pathsep) if path]
+    external = [path for path in paths if path not in given]
+    # CPython imports any package on its path, so the image admits each one.
+    packages = _importable(external)
+    packages.update(
+        env.get("MOLT_EXTERNAL_STATIC_PACKAGES", "").replace(",", " ").split()
+    )
+    return {
+        "toolchain": str(toolchain.receipt),
+        "cwd": str(_REPO_ROOT),
+        "entry": {"script": str(script)},
+        "project_root": None,
+        "module_roots": [
+            str(_REPO_ROOT / root)
+            for root in env.get("MOLT_MODULE_ROOTS", "").split(os.pathsep)
+            if root
+        ],
+        "lib_paths": [str(path) for path in external],
+        "external_packages": sorted(packages),
+        "stdlib_profile": context.stdlib_profile or DEFAULT_STDLIB_PROFILE,
+    }
+
+
+def _temporary(path: Path) -> dict[str, str]:
+    return dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(path))
+
+
+def _build(
+    request: dict[str, Any],
+    toolchain: Toolchain,
+    context: backends.BackendExecutionContext,
+    temporary: Path,
+) -> BuildReply | backends.BackendResult:
+    """One build command. A result without a reply is never a refusal.
+
+    The request holds every fact of the program. The compiler can call the
+    toolchain step again, so it runs in the environment of that step and never
+    in the environment that the program declares for its guest."""
+    env = {**toolchain.environment, **_temporary(temporary)}
+    done = backends._guarded_run(
+        [toolchain.compiler, "--build"],
+        prefix="MOLT_DIFF",
+        env=backends.compiler_environment(context, env),
+        budget=context.budget,
+        backend="native",
+        phase="build",
+        cwd=str(_REPO_ROOT),
+        stdin=json.dumps(request).encode(),
+    )
+    if (
+        done.timed_out
+        or done.infrastructure_failure
+        or done.resource_failure
+        or done.guard_signal
+    ):
+        return done.as_build_failure(
+            detail="the image build did not finish", fallback="no build reply"
+        )
+    try:
+        reply = msgspec.json.decode(done.stdout or "", type=BuildReply)
+        if done.returncode != _EXIT[type(reply)]:
+            raise ValueError(f"exit status {done.returncode} contradicts the reply")
+        output = request["output"]
+        for path in (output["executable"], *output["rows"].values()):
+            if isinstance(reply, Built) != os.path.isfile(path):
+                raise ValueError("the output contradicts the reply")
+        return reply
+    except (msgspec.DecodeError, ValueError) as error:
+        return done.as_build_failure(
+            detail=f"invalid build reply: {error}", fallback="no build reply"
+        )
+
+
+def _reached(reply: BuildReply | None) -> ImageStage:
+    if reply is None or reply.image is None:
+        return ImageStage.NONE
+    return ImageStage(reply.image["reached"])
+
+
+def _rejection(reply: Refused) -> str | None:
+    """The error that CPython prints, if the source is all that was refused."""
+    causes = (reply.image or {}).get("refusals", [])
+    if [cause["kind"] for cause in causes] != ["entry_source"]:
+        return None
+    source = causes[0]["detail"]
+    if (error := source["codegen_refusal"]) is None:
+        error = source["diagnostic"]
+        name = {"indentation": "IndentationError", "tab": "TabError"}.get(error["kind"])
+        return f"{name or 'SyntaxError'}: {error['message']}"
+    if (encoding := error["encoding_error"]) is None:
+        return f"SyntaxError: {error['message']}"
+    text = "".join(map(chr, encoding["object"]))
+    return "UnicodeEncodeError: " + str(
+        UnicodeEncodeError(
+            encoding["encoding"],
+            text,
+            encoding["start"],
+            encoding["end"],
+            encoding["reason"],
+        )
+    )
+
+
+def _explain(reply: Refused | Failed) -> str:
+    if isinstance(reply, Failed):
+        return f"image {reply.stage} failed: {reply.error}"
+    causes = [
+        f"{cause['kind']} {cause['detail']}"
+        for cause in reply.refusals
+        if cause["kind"] != "image"
+    ]
+    causes += [cause["kind"] for cause in (reply.image or {}).get("refusals", ())]
+    return "image refused: " + ", ".join(
+        f"{cause} x{count}" for cause, count in sorted(Counter(causes).items())
+    )
+
+
+def run(
+    file_path: str,
+    *,
+    context: backends.BackendExecutionContext,
+    toolchains: Mapping[ToolchainKey, Toolchain],
+    replay: Callable[
+        [Mapping[str, Any], backends.BackendResult, str], backends.TirObservation
+    ],
+) -> backends.BackendResult:
+    """Build one program, run it, and judge the TIR of the same image."""
+    return backends._with_adapter_scratch(
+        "image",
+        file_path,
+        lambda out_dir: _run_owned(file_path, context, toolchains, replay, out_dir),
+        environment=context.environment,
+    )
+
+
+def _run_owned(
+    file_path: str,
+    context: backends.BackendExecutionContext,
+    toolchains: Mapping[ToolchainKey, Toolchain],
+    replay: Callable[
+        [Mapping[str, Any], backends.BackendResult, str], backends.TirObservation
+    ],
+    out_dir: Path,
+) -> backends.BackendResult:
+    env = backends._cross_build_env(context)
+    temporary = out_dir / "tmp"
+    temporary.mkdir()
+    env.update(_temporary(temporary))
+    rows = out_dir / "image.rows"
+    executable = out_dir / f"{Path(file_path).stem}_molt"
+
+    def stop(
+        reason: str,
+        reply: BuildReply | None = None,
+        failed: backends.BackendResult | None = None,
+        rejection: str | None = None,
+    ) -> backends.BackendResult:
+        failed = failed or backends.BackendResult(
+            None, reason, 1, build_failed=True, child_stderr=rejection
+        )
+        return replace(
+            failed,
+            detail=reason,
+            tir=backends.TirObservation.refused(reason)
+            if rejection is None
+            else backends.TirObservation.rejected_source(),
+            image=ImageObservation(_reached(reply), context.args, reason, reply),
+        )
+
+    if context.include_modules:
+        # The build request names no module. Never drop the declaration.
+        return stop("the build request cannot include modules")
+    toolchain = toolchains[
+        ToolchainKey.select(context.environment, context.capabilities)
+    ]
+    request = _request(file_path, context, toolchain)
+    request["store"] = str(out_dir / "store")
+    # The passes run again only for the scope that looks after each one. The
+    # gates judge the TIR that the executable is made from.
+    final = context.reference is None or (
+        context.reference[0].policy.scope == backends.ReplayScope.FINAL
+    )
+    request["output"] = {
+        "rows": {"final" if final else "source": str(rows)},
+        "executable": str(executable),
+    }
+    reply = _build(request, toolchain, context, temporary)
+    if isinstance(reply, backends.BackendResult):
+        return stop(reply.detail, failed=reply)
+    if isinstance(reply, Refused):
+        return stop(_explain(reply), reply, rejection=_rejection(reply))
+    if isinstance(reply, Failed):
+        return stop(_explain(reply), reply)
+    stage = _reached(reply)
+    result = backends._guarded_run(
+        [str(executable), *context.args],
+        prefix="MOLT_DIFF",
+        env=env,
+        budget=context.budget,
+        backend="native",
+        phase="first_run",
+        cwd=str(_REPO_ROOT),
+    )
+    tir = None
+    if not (
+        result.timed_out
+        or result.infrastructure_failure
+        or result.resource_failure
+        or result.guard_signal
+    ):
+        subject: Mapping[str, Any] = {"source": str(rows)}
+        if final:
+            digest = reply.image["late_tir"]["digest"]
+            subject = {"final": {"path": str(rows), "digest": digest}}
+        tir = replay(subject, result, str(executable))
+        if tir.outcome in (
+            backends.TirOutcome.AGREED,
+            backends.TirOutcome.DIFFERENCE,
+        ):
+            stage = ImageStage.JUDGED
+    return replace(
+        result, tir=tir, image=ImageObservation(stage, context.args, None, reply)
+    )

@@ -2694,6 +2694,7 @@ dependencies = [
  "memmap2",
  "molt-artifact-publish",
  "molt-backend-native",
+ "molt-build-record",
  "molt-codegen-abi",
  "molt-discovery",
  "molt-host-process",
@@ -2711,6 +2712,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "tempfile",
+ "toml",
  "wasm-encoder 0.262.0",
  "wasmparser 0.262.0",
  "windows-sys 0.61.2",
@@ -2795,6 +2797,7 @@ dependencies = [
 name = "molt-discovery"
 version = "0.1.0"
 dependencies = [
+ "hashbrown 0.17.1",
  "indexmap",
  "molt-codegen-abi",
  "molt-lang-obj-model",
@@ -2811,6 +2814,7 @@ dependencies = [
  "ruff_text_size",
  "ruff_unicode_names2",
  "salsa",
+ "serde",
  "sha2 0.11.1",
  "tempfile",
  "ty_module_resolver",
@@ -2929,11 +2933,13 @@ dependencies = [
 name = "molt-lang-obj-model"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "criterion",
  "memchr",
  "molt-codegen-abi",
  "molt-text-storage",
  "proptest",
+ "ryu",
 ]
 
 [[package]]
@@ -2971,6 +2977,7 @@ dependencies = [
  "molt-codegen-abi",
  "molt-host-process",
  "molt-ir",
+ "rayon",
  "rmp-serde",
  "serde",
  "serde_json",
@@ -3007,6 +3014,7 @@ dependencies = [
  "libloading 0.9.0",
  "libm",
  "memchr",
+ "memmap2",
  "mimalloc",
  "mio",
  "molt-backend",
@@ -3123,7 +3131,6 @@ dependencies = [
  "num-bigint 0.5.1",
  "num-integer",
  "num-traits",
- "ryu",
 ]
 
 [[package]]

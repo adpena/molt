@@ -137,7 +137,6 @@ variants = [
   "cell_layout",
   "class_plan",
   "code_encoding",
-  "conditional_annotations",
   "duplicate_declaration",
   "evaluator_plan",
   "global_layout",
@@ -854,6 +853,8 @@ doc = "Source authorities from the selected SDK, target release, toolchain and r
 fields = [
   { name = "stdlib_modules", type = "[str]" },
   { name = "extension_modules", type = "[str]" },
+  # The target interpreter's own list and order. Empty: find sources only.
+  { name = "extension_suffixes", type = "[str]" },
   { name = "toolchain_package", type = "str" },
   # Fully qualified module or package roots shipped for guest use.
   { name = "guest_sources", type = "[str]" },

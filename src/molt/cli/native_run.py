@@ -49,10 +49,10 @@ def recording_native_run() -> Generator[None]:
     ):
         yield
         return
-    from molt.cli.build_command import _record_target
+    from molt.cli.command_record import record_target
 
     cache = _default_molt_cache()
-    target = _record_target(handoff, cache)
+    target = record_target(handoff, cache)
     if isinstance(target, str):
         yield
         return
@@ -84,10 +84,10 @@ def export_nested_certificate(env: ProcessEnvironment) -> ProcessEnvironment:
     recording = _RECORDING.get()
     if recording is None:
         return env
-    from molt.cli.build_command import _report_executed_code
+    from molt.cli.command_record import report_executed_code
 
     recording.inputs.close()
-    _report_executed_code(recording.ledger)
+    report_executed_code(recording.ledger)
     return env.updated(
         {build_record_handoff.PUBLICATION_VARIABLE: os.fspath(recording.nested_receipt)}
     )

@@ -349,7 +349,7 @@ impl ScopeTree {
         self.project(self.symbols.resolve(node).storage)
     }
 
-    pub(super) fn project(&self, binding: crate::symtable::Storage<usize>) -> Storage {
+    pub(crate) fn project(&self, binding: crate::symtable::Storage<usize>) -> Storage {
         use crate::symtable::Storage as Place;
         match binding {
             Place::Cell(owner) => self

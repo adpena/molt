@@ -112,7 +112,6 @@ type BodyRefusalKind = Literal[
     "cell_layout",
     "class_plan",
     "code_encoding",
-    "conditional_annotations",
     "duplicate_declaration",
     "evaluator_plan",
     "global_layout",
@@ -1033,6 +1032,7 @@ class ProgramSdkSearch(
 
     stdlib_modules: tuple[str, ...]
     extension_modules: tuple[str, ...]
+    extension_suffixes: tuple[str, ...]
     toolchain_package: str
     guest_sources: tuple[str, ...]
     regression_package: str

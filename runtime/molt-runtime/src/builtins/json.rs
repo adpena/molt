@@ -1302,7 +1302,7 @@ fn json_write_indent(out: &mut String, indent_text: Option<&str>, depth: usize) 
 
 fn json_float_token(value: f64, allow_nan: bool) -> Result<String, JsonEncodeError> {
     if value.is_finite() {
-        return Ok(molt_runtime_core::float_repr::repr_float(value));
+        return Ok(molt_obj_model::float_repr::repr_float(value));
     }
     if !allow_nan {
         return Err(JsonEncodeError::Value(

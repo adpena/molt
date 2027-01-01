@@ -15,9 +15,9 @@ use crate::closed_world::program::ProgramSource;
 use crate::closed_world::scan::CompilerImport;
 use crate::closed_world::scope::{ScopeId, ScopeTree, Storage};
 use crate::lexical;
-use crate::symtable::BindingId;
+use crate::symtable::{BindingId, ImplicitName, Lookup, NameAccess};
 use crate::tree::{Node, NodeId, Tree};
-use crate::value::Scalar;
+use crate::value::{PyInt, Scalar};
 
 /// How one argument binds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -437,7 +437,8 @@ impl Producer {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ResultKind {
     Object,
     Constant,
@@ -698,6 +699,7 @@ impl Extent {
 }
 
 struct Builder<'a> {
+    source: &'a ProgramSource,
     tree: &'a Tree,
     scopes: &'a ScopeTree,
     names: &'a mut Names,
@@ -806,6 +808,7 @@ pub const MODULE_ANNOTATIONS: u32 = 1;
 pub(super) fn build(source: &ProgramSource, names: &mut Names) -> Extent {
     let tree = source.tree();
     let mut builder = Builder {
+        source,
         tree,
         scopes: source.lexical_scopes(),
         names,
@@ -1026,15 +1029,18 @@ impl<'a> Builder<'a> {
 
     fn place(&mut self, site: NodeId, name: &str) -> Place {
         let id = self.names.id(name);
-        match self.scopes.resolve(site) {
+        let symbols = self.scopes.symbols();
+        self.located(symbols.resolve(site), symbols.binding_id(site), id)
+    }
+
+    fn located(&mut self, access: NameAccess, binding: Option<BindingId>, id: u32) -> Place {
+        match self.scopes.project(access.storage) {
             Storage::Fast | Storage::Cell(_) => {
                 // An inline read can address a fast binding outside its own scope.
-                let symbols = self.scopes.symbols();
-                let Some(binding) = symbols.binding_id(site) else {
+                let Some(binding) = binding else {
                     return Place::Open;
                 };
-                let Some(scope) = symbols
-                    .resolve(site)
+                let Some(scope) = access
                     .owner
                     .and_then(|owner| self.scopes.execution_scope(owner))
                 else {
@@ -1048,15 +1054,90 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn read(&mut self, site: NodeId, name: &str) -> u32 {
-        match self.place(site, name) {
-            Place::Local(value)
-                if self.class != NONE && matches!(self.scopes.resolve(site), Storage::Cell(_)) =>
+    /// The place of a name that the class body `node` itself uses.
+    fn implicit(&mut self, node: NodeId, name: ImplicitName) -> Place {
+        let id = self.names.id(name.text());
+        match self.scopes.symbols().implicit(node, name) {
+            // The class namespace holds a global that the body only reads.
+            Some((access, binding))
+                if access.lookup != Lookup::Class
+                    || matches!(access.storage, crate::symtable::Storage::Cell(_)) =>
             {
+                self.located(access, binding, id)
+            }
+            _ => Place::Class(self.class, id),
+        }
+    }
+
+    /// The implicit stores of a class body that leave its namespace. Without
+    /// them a later read of the global or the cell would find it unbound.
+    fn implicit_stores(&mut self, node: NodeId, body: &[NodeId]) {
+        for name in ImplicitName::CLASS_STORES {
+            let place = self.implicit(node, name);
+            if matches!(place, Place::Class(..)) {
+                continue;
+            }
+            let Some(plan) = self.source.class_statement(node) else {
+                return;
+            };
+            let source_keys = self.source.target().minor() >= 13;
+            let src = match name {
+                ImplicitName::Name | ImplicitName::Class | ImplicitName::Super => {
+                    unreachable!("a load")
+                }
+                ImplicitName::Module => {
+                    let place = self.implicit(node, ImplicitName::Name);
+                    let captured = matches!(place, Place::Local(_));
+                    let id = self.names.id(ImplicitName::Name.text());
+                    self.load(place, captured, id)
+                }
+                ImplicitName::Qualname => self.constant(Scalar::Str(plan.qualname.as_ref().into())),
+                ImplicitName::FirstLine if source_keys => {
+                    self.constant(Scalar::Int(PyInt::Small(plan.first_line.into())))
+                }
+                ImplicitName::Doc => {
+                    let Some(doc) = body
+                        .first()
+                        .and_then(|&first| self.tree.statement_docstring(first))
+                    else {
+                        continue;
+                    };
+                    self.literal(doc.scalar())
+                }
+                ImplicitName::StaticAttributes if source_keys => {
+                    let names: Vec<u32> = plan
+                        .static_attributes
+                        .iter()
+                        .map(|name| self.constant(Scalar::Str(name.as_ref().into())))
+                        .collect();
+                    self.container("tuple", &names)
+                }
+                // The solver has no value for a type parameter tuple of a
+                // class, an annotate function or a cell.
+                ImplicitName::TypeParameters if !plan.parameters.is_empty() => self.open(),
+                ImplicitName::Annotate if !plan.code.deferred_annotations.is_empty() => self.open(),
+                ImplicitName::ClassDictCell if plan.code.class_cells.namespace => self.open(),
+                ImplicitName::ClassCell if plan.code.class_cells.class => self.open(),
+                _ => continue,
+            };
+            self.store(place, src);
+        }
+    }
+
+    fn read(&mut self, site: NodeId, name: &str) -> u32 {
+        let place = self.place(site, name);
+        let captured = self.class != NONE && matches!(self.scopes.resolve(site), Storage::Cell(_));
+        let name = self.names.id(name);
+        self.load(place, captured, name)
+    }
+
+    /// `captured`: a class body reads a cell of an enclosing scope.
+    fn load(&mut self, place: Place, captured: bool, name: u32) -> u32 {
+        match place {
+            Place::Local(value) if captured => {
                 // LOAD_FROM_DICT_OR_DEREF consults the class mapping before
                 // falling through to the captured location.
                 let dst = self.value();
-                let name = self.names.id(name);
                 self.emit(Op::ClassName {
                     class: self.class,
                     name,
@@ -1083,7 +1164,12 @@ impl<'a> Builder<'a> {
     }
 
     fn write(&mut self, site: NodeId, name: &str, src: u32) {
-        match self.place(site, name) {
+        let place = self.place(site, name);
+        self.store(place, src);
+    }
+
+    fn store(&mut self, place: Place, src: u32) {
+        match place {
             Place::Open => {
                 self.unmodelled(&[src]);
             }
@@ -2048,7 +2134,10 @@ impl<'a> Builder<'a> {
         let function = self.function.take();
         let frame = self.push_frame(object, NONE);
         let outer_cell = std::mem::replace(&mut self.class_cell, cell);
-        self.scoped(node, |this| this.suite(body));
+        self.scoped(node, |this| {
+            this.implicit_stores(node, body);
+            this.suite(body)
+        });
         self.class_cell = outer_cell;
         self.annotations = annotations;
         self.frame = frame;
