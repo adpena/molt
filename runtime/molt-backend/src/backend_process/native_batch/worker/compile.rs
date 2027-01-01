@@ -106,7 +106,7 @@ fn compile_native_batch_object_job(
 
 /// Stream `job` to a worker: its length, then its bytes. The stream stays open
 /// after them, because its end tells the worker that its parent is gone.
-#[cfg_attr(test, allow(dead_code))]
+#[cfg(not(test))]
 pub(super) fn stream_native_batch_job(mut stream: impl io::Write, job: &[u8]) -> io::Result<()> {
     stream.write_all(&(job.len() as u64).to_le_bytes())?;
     stream.write_all(job)?;
