@@ -7,7 +7,7 @@
 //!   reference, not from the builder;
 //! - an independent reaching-definitions analysis (iterative set dataflow
 //!   at event granularity) over the same graphs, which every SSA form must
-//!   agree with, run over every scope of Molt's standard-library sources.
+//!   agree with, run over every scope of the basic differential programs.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -1166,35 +1166,45 @@ fn ssa_agrees_with_reaching_definitions_on_constructs() {
 
 #[test]
 fn ssa_agrees_with_reaching_definitions_on_the_python_tree() {
-    // Hand-written Python the repository owns: the C-glue providers and the
-    // compiler's analysis package.
-    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../src/molt");
-    let mut files = 0;
-    let mut reads = 0;
-    let mut stack = vec![src.join("stdlib"), src.join("compiler_analysis")];
+    // The differential programs of the language. They have each statement that
+    // binds, deletes or jumps.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/differential/basic");
+    let mut paths = Vec::new();
+    let mut stack = vec![root];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
+        for entry in std::fs::read_dir(&dir).expect("a directory").flatten() {
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
             } else if path.extension().is_some_and(|ext| ext == "py") {
-                let Ok(source) = std::fs::read_to_string(&path) else {
-                    continue;
-                };
-                let target = TargetMinor::from_minor(12).expect("3.12");
-                if parse_module(&source, target).is_err() {
-                    continue;
-                }
+                paths.push(path);
+            }
+        }
+    }
+    let check = |paths: &[PathBuf]| {
+        let target = TargetMinor::from_minor(12).expect("3.12");
+        let (mut files, mut reads) = (0, 0);
+        for path in paths {
+            let source = std::fs::read_to_string(path).expect("a source");
+            // Some programs need the syntax of a later version.
+            if parse_module(&source, target).is_ok() {
                 reads += assert_ssa_matches_dataflow(&source, 12, &path.display().to_string());
                 files += 1;
             }
         }
-    }
-    assert!(files > 100, "the corpus holds the Python tree ({files})");
-    assert!(reads > 10_000, "the corpus exercises many reads ({reads})");
+        (files, reads)
+    };
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    let (files, reads) = std::thread::scope(|scope| {
+        let parts = paths.chunks(paths.len().div_ceil(workers).max(1));
+        let runs: Vec<_> = parts.map(|part| scope.spawn(|| check(part))).collect();
+        runs.into_iter().fold((0, 0), |sum, run| {
+            let part = run.join().expect("each read agrees");
+            (sum.0 + part.0, sum.1 + part.1)
+        })
+    });
+    assert!(files > 1_000, "the corpus holds the programs ({files})");
+    assert!(reads > 100_000, "the corpus exercises many reads ({reads})");
 }
 
 /// Cost of part 1 over a corpus: `MOLT_TABLE_CORPUS=<dir> cargo test

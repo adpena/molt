@@ -4691,6 +4691,8 @@ globs = [
   # The closed-world core's recorded oracles (HF-938): a fixture-only
   # change still runs the crate's differentials.
   "tests/fixtures/molt_discovery/**",
+  # The corpus of the SSA oracle.
+  "tests/differential/basic/**/*.py",
 ]
 gates = [
   "cargo test --locked --profile dev-fast -p molt-discovery --features filesystem --lib",
