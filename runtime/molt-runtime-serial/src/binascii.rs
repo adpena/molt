@@ -126,13 +126,15 @@ fn simd_hex_decode(input: &[u8]) -> Option<Vec<u8>> {
             while i + 32 <= input.len() {
                 let lo_block = _mm_loadu_si128(input.as_ptr().add(i) as *const __m128i);
                 let hi_block = _mm_loadu_si128(input.as_ptr().add(i + 16) as *const __m128i);
-                // Deinterleave: separate hi-nibble and lo-nibble chars
-                let mask = _mm_set_epi8(14, 12, 10, 8, 6, 4, 2, 0, 15, 13, 11, 9, 7, 5, 3, 1);
-                let lo_shuffled = _mm_shuffle_epi8(lo_block, mask);
-                let hi_shuffled = _mm_shuffle_epi8(hi_block, mask);
-                // hi_nibble_chars = bytes at even positions from both blocks
-                let hi_nibble_chars = _mm_unpacklo_epi64(lo_shuffled, hi_shuffled);
-                let lo_nibble_chars = _mm_unpackhi_epi64(lo_shuffled, hi_shuffled);
+                // The first character of each pair is the low byte of its 16-bit
+                // lane. Every x86_64 processor has these SSE2 instructions.
+                let first = _mm_set1_epi16(0x00FF);
+                let hi_nibble_chars = _mm_packus_epi16(
+                    _mm_and_si128(lo_block, first),
+                    _mm_and_si128(hi_block, first),
+                );
+                let lo_nibble_chars =
+                    _mm_packus_epi16(_mm_srli_epi16(lo_block, 8), _mm_srli_epi16(hi_block, 8));
                 let hi_vals = hex_chars_to_nibbles_sse2(hi_nibble_chars);
                 let lo_vals = hex_chars_to_nibbles_sse2(lo_nibble_chars);
                 // Check for 0xFF sentinel
@@ -1236,7 +1238,35 @@ include!("attached_exports_generated/binascii.rs");
 
 #[cfg(test)]
 mod tests {
-    use super::uu_decode;
+    use super::{Ignored, hex_decode, simd_hex_decode, uu_decode};
+
+    /// Each processor has its own vector code, and only its own host runs it.
+    #[test]
+    fn vector_hex_decoding_gives_the_scalar_result() {
+        let none = Ignored::new(b"");
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        for digits in [b"0123456789abcdef", b"0123456789ABCDEF"] {
+            for length in 0..=130 {
+                let mut text: Vec<u8> = (0..length)
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 7;
+                        state ^= state << 17;
+                        digits[(state >> 60) as usize]
+                    })
+                    .collect();
+                assert_eq!(simd_hex_decode(&text), hex_decode(&text, &none).ok());
+                for at in 0..length {
+                    let digit = text[at];
+                    for other in *b"/:@G`g\x00\xB0" {
+                        text[at] = other;
+                        assert_eq!(simd_hex_decode(&text), None, "{other:#x} at {at}");
+                    }
+                    text[at] = digit;
+                }
+            }
+        }
+    }
 
     /// Expected values are CPython 3.12 `binascii.a2b_uu`.
     #[test]
