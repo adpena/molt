@@ -291,7 +291,6 @@ pub fn inc_ref_bits(_py: &CoreGilToken, bits: u64) {
 
 unsafe extern "C" {
     fn __molt_path_to_i64(bits: u64, out: *mut i64) -> i32;
-    fn __molt_path_to_f64(bits: u64, out: *mut f64) -> i32;
 }
 
 unsafe extern "C" {
@@ -350,12 +349,6 @@ pub fn index_off_t_from_obj(_py: &CoreGilToken, bits: u64) -> Option<i64> {
 pub fn to_i64(obj: MoltObject) -> Option<i64> {
     let mut out: i64 = 0;
     let ok = unsafe { __molt_path_to_i64(obj.bits(), &mut out) };
-    if ok != 0 { Some(out) } else { None }
-}
-
-pub fn to_f64(obj: MoltObject) -> Option<f64> {
-    let mut out: f64 = 0.0;
-    let ok = unsafe { __molt_path_to_f64(obj.bits(), &mut out) };
     if ok != 0 { Some(out) } else { None }
 }
 
