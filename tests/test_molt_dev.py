@@ -12413,8 +12413,8 @@ def test_a_red_main_stop_names_the_controller_bootstrap_only_for_controller_sour
 
 
 def test_land_fast_retests_when_main_moves_before_publication(
-    drv, origin_and_clone, tmp_path
-):
+    drv: ModuleType, origin_and_clone: tuple[Path, Path], tmp_path: Path
+) -> None:
     """Replay uses the merged sources and policy after a lane retires a test."""
     origin, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
