@@ -125,7 +125,7 @@ fn ordinary_dict_and_atomic_cache_edges_preserve_canonical_root_owners() {
             assert!(!dictionary.is_null());
             crate::inc_ref_bits(py, bits);
             let slot = AtomicU64::new(bits);
-            unsafe { crate::dict_clear_in_place_shutdown(py, dictionary) };
+            unsafe { crate::object::ops::dict_wipe_module_names(py, dictionary) };
             assert_canonical(bits);
             assert!(crate::state::cache::clear_atomic_bits(py, &slot));
             assert_eq!(slot.load(Ordering::Acquire), 0);

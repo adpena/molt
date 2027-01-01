@@ -3258,13 +3258,25 @@ pub(crate) unsafe fn dict_clear_in_place(_py: &PyToken<'_>, ptr: *mut u8) {
     drop(unsafe { dict_clear_deferred(_py, ptr) });
 }
 
-pub(crate) unsafe fn dict_clear_in_place_shutdown(_py: &PyToken<'_>, ptr: *mut u8) {
-    // Teardown bypasses mutation admission, not reference ownership: dictionary
-    // edges may not revoke a referent's canonical immortal lifetime.
-    drop(DetachedDictReferences {
-        py: _py,
-        bits: unsafe { dict_detach_contents(_py, ptr) },
-    });
+/// End the values of a module's names at exit, in row order: each becomes `None`.
+/// No row is removed, because a callback that still runs code of the module reads
+/// `None` and not a `NameError`. `__builtins__` stays, as in CPython. Teardown
+/// bypasses mutation admission, not reference ownership.
+pub(crate) unsafe fn dict_wipe_module_names(py: &PyToken<'_>, ptr: *mut u8) {
+    let none = MoltObject::none().bits();
+    // A release can run code that adds a name. That name ends with the dictionary.
+    for row in 0..unsafe { dict_entries(ptr) }.len() {
+        let rows = unsafe { dict_entries(ptr) };
+        let Some(entry) = rows.get(row) else {
+            break;
+        };
+        if entry.hash.is_some()
+            && entry.value != none
+            && unsafe { exact_string_bytes(py, entry.key) } != Some(b"__builtins__")
+        {
+            drop(unsafe { dict_replace_row(py, ptr, row, none) });
+        }
+    }
 }
 
 include!("../../attached_exports_generated/object/ops/dict_set_tables.rs");
