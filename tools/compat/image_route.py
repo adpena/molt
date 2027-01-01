@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import Any, TypedDict
 
 import msgspec
 
@@ -114,7 +114,8 @@ class Refused(msgspec.Struct, tag="refused", tag_field="status", frozen=True):
 
 
 class Failed(msgspec.Struct, tag="failed", tag_field="status", frozen=True):
-    stage: Literal["toolchain", "sources", "image", "link"]
+    # The compiler owns the list of stages.
+    stage: str
     error: str
     image: Report | None
 
@@ -171,17 +172,19 @@ class ImageObservation:
     ) -> ImageObservation:
         """The observation after the comparison with CPython, which rejected the
         source (``source_rejected``) or ran it."""
-        if equal:
-            end = ImageEnd.SOURCE_REJECTED if source_rejected else ImageEnd.EQUAL
-        elif (
-            source_rejected
-            and isinstance(self.build, Refused)
-            and _rejection(self.build) is not None
-        ):
-            # Both reject the source, and the errors differ.
-            end = ImageEnd.DIFFERENT
+        if source_rejected and self.end is ImageEnd.REFUSED:
+            if not isinstance(self.build, Refused) or _rejection(self.build) is None:
+                return self
+            # Both reject the source. Their errors agree or differ.
+            end = ImageEnd.SOURCE_REJECTED if equal else ImageEnd.DIFFERENT
         elif self.end is ImageEnd.NOT_COMPARED:
-            end = ImageEnd.GUEST_CRASH if crashed else ImageEnd.DIFFERENT
+            end = (
+                ImageEnd.EQUAL
+                if equal
+                else ImageEnd.GUEST_CRASH
+                if crashed
+                else ImageEnd.DIFFERENT
+            )
         else:
             # A program with no guest keeps the reason why it has none.
             return self

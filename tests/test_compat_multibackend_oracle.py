@@ -22,9 +22,11 @@ from __future__ import annotations
 
 import inspect
 import builtins
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import fields, replace
 import hashlib
+import json
 import multiprocessing
 import os
 import signal
@@ -33,6 +35,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal, NamedTuple
 
 import pytest
 from molt.target_python import TargetPythonVersion, _parse_target_python_version
@@ -2788,92 +2791,199 @@ def test_twins_with_the_pinned_status_but_other_output_fail(
     assert record["reason_tag"] == "pinned_outcome_mismatch"
 
 
-def _refused(message: str) -> image_route.Refused:
+def _reply(status: str, **facts: object) -> str:
+    image = {"reached": "published", "modules": 1, "late_tir": {"digest": ""}}
+    return json.dumps({"status": status, "image": image, **facts})
+
+
+def _rejects(message: str) -> str:
     """A reply that rejects the source with this SyntaxError."""
     source = {
         "codegen_refusal": None,
         "diagnostic": {"kind": "other", "message": message},
     }
-    return image_route.Refused(
-        [{"kind": "image", "detail": None}],
-        {
-            "reached": "admit",
-            "modules": 1,
-            "refusals": [{"kind": "entry_source", "detail": source}],
-        },
+    refusal = {"kind": "entry_source", "detail": source}
+    return _reply(
+        "refused",
+        refusals=[{"kind": "image", "detail": None}],
+        image={"reached": "admit", "modules": 1, "refusals": [refusal]},
     )
 
 
-def _rejected(message: str) -> compat_backends.BackendResult:
-    return compat_backends.BackendResult(
-        None,
-        message,
-        1,
-        build_failed=True,
-        child_stderr=f"SyntaxError: {message}",
-        image=image_route.ImageObservation(
-            image_route.ImageEnd.REFUSED,
-            image_route.ImageStage.ADMIT,
-            build=_refused(message),
-        ),
+_BUILT = _reply("built")
+_GAP = _reply("refused", refusals=[{"kind": "gap", "detail": "SyntaxError: bad"}])
+_FAULT = "no request\nSyntaxError: bad"
+_NO_MEMORY = "memory allocation of 8 bytes failed"
+_FAILED = _reply("failed", stage="request", error=_FAULT)
+_RAN = _outcome("42\n")
+_TIMED = replace(_RAN, returncode=124, timed_out=True)
+_KILLED = replace(_RAN, returncode=130, guard_signal=signal.SIGINT)
+_BIG = replace(_RAN, returncode=137, rss_limit_exceeded=True)
+_STOPPED = _infrastructure_outcome()
+_SYNTAX = replace(_RAN, stdout=None, stderr=_FAULT, returncode=1, build_failed=True)
+_SYNTAX = replace(_SYNTAX, child_stderr=_FAULT)
+
+
+class _ImageCase(NamedTuple):
+    """One program of an image run, its end and its status."""
+
+    end: str
+    status: str
+    compiler: compat_backends.BackendResult = _outcome(_BUILT)
+    guest: compat_backends.BackendResult = _RAN
+    cpython: compat_backends.BackendResult = _RAN
+    source: str = ""
+    # The judge runs, and it gives no answer.
+    judged: bool = False
+    # When the time of the program ran out.
+    spent: Literal["", "before CPython", "after CPython"] = ""
+    # The compiler writes the files of the request. None: if it built.
+    writes: bool | None = None
+
+
+_IMAGE_CASES = [
+    _ImageCase("equal", "pass"),
+    _ImageCase("different", "fail", guest=_outcome("41\n")),
+    _ImageCase("guest_crash", "fail", guest=_outcome("", -11)),
+    _ImageCase("guest_timeout", "fail", guest=_TIMED),
+    _ImageCase("memory", "oom", guest=_BIG),
+    _ImageCase("interrupted", "uncalibrated", guest=_KILLED),
+    _ImageCase("infrastructure", "uncalibrated", guest=_STOPPED),
+    _ImageCase("not_compared", "uncalibrated", judged=True),
+    # Both reject the source. Their errors agree, or differ.
+    _ImageCase(
+        "source_rejected", "pass", _outcome(_rejects("bad"), 1), cpython=_SYNTAX
+    ),
+    _ImageCase("different", "fail", _outcome(_rejects("worse"), 1), cpython=_SYNTAX),
+    _ImageCase("refused", "uncalibrated", _outcome(_rejects("bad"), 1)),
+    # Molt refuses a part of its own subset, and CPython the source.
+    _ImageCase("refused", "uncalibrated", _outcome(_GAP, 1), cpython=_SYNTAX),
+    # A fault is no rejection, whatever its text says.
+    _ImageCase("failed", "uncalibrated", _outcome(_FAILED, 2), cpython=_SYNTAX),
+    _ImageCase(
+        "invalid_reply", "uncalibrated", _outcome("", 2, _FAULT), cpython=_SYNTAX
+    ),
+    _ImageCase(
+        "build_crash", "uncalibrated", _outcome("", 101, _FAULT), cpython=_SYNTAX
+    ),
+    _ImageCase("build_timeout", "fail", _TIMED),
+    _ImageCase("memory", "oom", _outcome("", 101, _NO_MEMORY)),
+    _ImageCase("memory", "oom", _BIG),
+    _ImageCase("interrupted", "uncalibrated", _KILLED),
+    _ImageCase(
+        "unsupported", "uncalibrated", source="# MOLT_META: include_modules=json\n"
+    ),
+    _ImageCase("skipped", "skip", source="# MOLT_META: backends=wasm\n"),
+    _ImageCase("item_timeout", "fail", spent="before CPython"),
+    _ImageCase("item_timeout", "fail", spent="after CPython"),
+    # CPython gave no answer about the program, or the run around it failed.
+    _ImageCase("no_oracle", "uncalibrated", cpython=_outcome("", 1)),
+    _ImageCase("no_oracle", "uncalibrated", cpython=_TIMED),
+    _ImageCase("memory", "oom", cpython=_BIG),
+    _ImageCase("interrupted", "uncalibrated", cpython=_KILLED),
+    _ImageCase("infrastructure", "uncalibrated", cpython=_STOPPED),
+    _ImageCase(
+        "expected_failure", "pass", guest=_outcome("", -13), source=_PINNED_SIGPIPE
+    ),
+    # A marked program that agrees with CPython, which exits 3.
+    _ImageCase(
+        "unexpected_pass",
+        "fail",
+        guest=_outcome("42\n", 3),
+        cpython=_outcome("42\n", 3),
+        source=_PINNED_SIGPIPE,
+    ),
+    # The mark names another ending, and no mark covers a refusal.
+    _ImageCase("different", "fail", guest=_outcome("", 1), source=_PINNED_SIGPIPE),
+    _ImageCase(
+        "refused",
+        "uncalibrated",
+        _outcome(_rejects("bad"), 1),
+        source=_PINNED_SIGPIPE,
+    ),
+]
+
+# The exit status and the files of a build against its reply. The compiler
+# exits with 0, 1 and 2 only.
+_REPLY_CASES = [
+    _ImageCase("invalid_reply", "uncalibrated", _outcome(reply, code), writes=writes)
+    for reply, code, writes in (
+        (_BUILT, 0, False),
+        (_BUILT, 1, True),
+        (_rejects("bad"), 1, True),
+        (_rejects("bad"), 2, False),
+        (_FAILED, 1, False),
+        (_FAILED, 2, True),
+        ("no reply", 0, False),
     )
+]
+_REPLY_CASES.append(_ImageCase("build_crash", "uncalibrated", _outcome(_FAILED, 3)))
 
 
-def _ran(stdout: str, rc: int = 0, **facts: bool) -> compat_backends.BackendResult:
-    return compat_backends.BackendResult(
-        stdout,
-        "",
-        rc,
-        image=image_route.ImageObservation(
-            image_route.ImageEnd.NOT_COMPARED, image_route.ImageStage.PUBLISHED
-        ),
-        **facts,
-    )
+def _image_record(
+    path: Path, case: _ImageCase, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, object]:
+    """The record of one program from the real image route, with a compiler and
+    a guest that answer as the case says."""
+    path.write_text(case.source + "print(42)\n", encoding="utf-8")
+
+    def run(
+        command: list[str], *, phase: str, stdin: bytes = b"", **_: object
+    ) -> compat_backends.BackendResult:
+        if phase != "build":
+            return case.guest
+        output = json.loads(stdin)["output"]
+        writes = case.writes
+        if case.compiler.stdout == _BUILT if writes is None else writes:
+            for name in (output["executable"], *(output["rows"] or {}).values()):
+                Path(name).touch()
+        return case.compiler
+
+    monkeypatch.setattr(compat_backends, "_guarded_run", run)
+    toolchain = image_route.Toolchain(path, "molt-backend", {})
+    toolchains = defaultdict(lambda: toolchain)
+    corpus = compat_backends.ImageCorpus(toolchains)
+    if case.judged:
+        corpus = compat_backends.TirCorpus(toolchains, lambda request, limit: {})
+    if not case.spent:
+        return _diff(path, image_corpus=corpus)
+    clock = SimpleNamespace(now=10.0 if case.spent == "before CPython" else 0.0)
+
+    def run_cpython(*_: object, **__: object) -> compat_backends.BackendResult:
+        clock.now = 10.0
+        return case.cpython
+
+    monkeypatch.setattr(molt_diff, "run_cpython", run_cpython)
+    monotonic = SimpleNamespace(monotonic=lambda: clock.now)
+    monkeypatch.setattr(compat_backends, "time", monotonic)
+    policy = compat_backends.TimeoutPolicy.from_environment({})
+    budget = compat_backends.ItemBudget(policy, 10.0)
+    return _diff(path, image_corpus=corpus, item_budget=budget)
 
 
-_SOURCE_ERROR = compat_backends.BackendResult(
-    None, "SyntaxError: bad", 1, build_failed=True
-)
-
-
-@pytest.mark.parametrize(
-    "source, guest, cpython, end, status",
-    [
-        ("", _ran("42\n"), _outcome("42\n"), "equal", "pass"),
-        ("", _ran("41\n"), _outcome("42\n"), "different", "fail"),
-        ("", _ran("", -11), _outcome("42\n"), "guest_crash", "fail"),
-        ("", _ran("", 124, timed_out=True), _outcome("42\n"), "guest_timeout", "fail"),
-        ("", _rejected("bad"), _SOURCE_ERROR, "source_rejected", "pass"),
-        # Both reject the source, and the errors differ.
-        ("", _rejected("worse"), _SOURCE_ERROR, "different", "fail"),
-        ("", _rejected("bad"), _outcome("42\n"), "refused", "uncalibrated"),
-        # A marked program that agrees with CPython, which exits 3.
-        (
-            _PINNED_SIGPIPE,
-            _ran("x\n", 3),
-            _outcome("x\n", 3),
-            "unexpected_pass",
-            "fail",
-        ),
-        (_PINNED_SIGPIPE, _ran("", -13), _outcome("x\n"), "expected_failure", "pass"),
-        (_PINNED_SIGPIPE, _rejected("bad"), _outcome("x\n"), "refused", "uncalibrated"),
-        ("", _ran("42\n"), _outcome("", 1), "no_oracle", "uncalibrated"),
-    ],
-)
+@pytest.mark.parametrize("case", _IMAGE_CASES + _REPLY_CASES)
 def test_the_end_of_an_image_program_is_its_verdict(
-    source: str,
-    guest: compat_backends.BackendResult,
-    cpython: compat_backends.BackendResult,
-    end: str,
-    status: str,
+    case: _ImageCase,
     fake_test_file: Path,
     install_fake_registry: _InstallOracle,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake_test_file.write_text(source or "print(42)\n", encoding="utf-8")
-    install_fake_registry({"native": guest}, cpython)
-    monkeypatch.setattr(image_route, "run", lambda *_, **__: guest)
-    record = _diff(fake_test_file, image_corpus=compat_backends.ImageCorpus({}))
+    install_fake_registry({"native": _RAN}, case.cpython)
+    record = _image_record(fake_test_file, case, monkeypatch)
     observed = record["image"]
     assert isinstance(observed, image_route.ImageObservation)
-    assert (observed.end.value, record["resolved_status"]) == (end, status)
+    found = (observed.end.value, record["resolved_status"])
+    assert found == (case.end, case.status)
+    # The raw row feeds the honesty count. Only an answer can be a pass there.
+    assert record["raw_status"] != "pass" or observed.end in (
+        "equal",
+        "source_rejected",
+        "unexpected_pass",
+    )
+
+
+def test_each_image_end_has_a_case() -> None:
+    # Only a campaign that stops early gives the last one.
+    last = image_route.ImageEnd.NOT_RUN
+    assert last.status == "not_run"
+    assert {case.end for case in _IMAGE_CASES} == set(image_route.ImageEnd) - {last}

@@ -4173,8 +4173,8 @@ def _exit_signal(result: compat_backends.BackendResult) -> dict[str, object] | N
     return memory_guard.exit_signal_payload(returncode)
 
 
-def _error_line(outcome: compat_backends.BackendResult) -> str | None:
-    return compat_comparison.error_line(
+def _error_text(outcome: compat_backends.BackendResult) -> str | None:
+    return compat_comparison.error_text(
         outcome.child_stderr or "", root=str(_repo_root())
     )
 
@@ -4214,7 +4214,7 @@ def _record_backend_result(
             **dict(outcome.build_identity or ()),
         }
         stdout, stderr = outcome.stdout or "", outcome.child_stderr or ""
-        facts["error_line"] = _error_line(outcome)
+        facts["error_text"] = _error_text(outcome)
     else:
         facts = {
             "returncode": None,
@@ -4227,7 +4227,7 @@ def _record_backend_result(
             "rss_limit_exceeded": False,
             "guard_signal": None,
             "detail": outcome.reason,
-            "error_line": None,
+            "error_text": None,
         }
         stdout, stderr = "", outcome.reason
     row: dict[str, object] = {
@@ -4267,7 +4267,7 @@ def _ending_mismatch(
             else hashlib.sha256(
                 outcome.stdout.encode("utf-8", errors="surrogateescape")
             ).hexdigest(),
-            _error_line(outcome),
+            _error_text(outcome),
         )
         for name, outcome in sorted(per_backend.items())
     }
@@ -4504,6 +4504,7 @@ def diff_test(
             record["reason_tag"] = "no_oracle"
             return
         if cpython.resource_failure is not None:
+            unbuilt = image_route.ImageEnd.MEMORY
             print(f"[OOM] {file_path} (cpython)")
             print(cpython.stderr)
             record["raw_status"] = "oom"
@@ -4663,11 +4664,15 @@ def diff_test(
             if isinstance(image, image_route.ImageObservation) and not (
                 ok and unjudged
             ):
-                record["image"] = image.compared(
+                image = image.compared(
                     equal=ok and judge is not compat_backends.TirOutcome.DIFFERENCE,
                     source_rejected=cpython.build_failed,
                     crashed=_exit_signal(outcome) is not None,
                 )
+                record["image"] = image
+                if ok and cpython.build_failed and image.end.status != "pass":
+                    # A fault of the compiler can print the error of CPython.
+                    ok, detail = False, outcome.detail
             if ok:
                 _emit_backend_pass(file_path, backend, single=len(targets) == 1)
             else:

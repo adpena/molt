@@ -17,7 +17,7 @@ ran, stderr open". Any other ending, or two tiers that end differently, fails th
 case.
 """
 # MOLT_ENV: MOLT_CAPABILITIES=process.exec,env.read,fs.read
-# MOLT_META: backends=jit,native platforms=linux,macos expect_fail=molt expect_fail_reason=open_finding finding=HF-1379 expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 expect_molt_error=TypeError:%20too%20many%20positional%20arguments
+# MOLT_META: backends=jit,native platforms=linux,macos expect_fail=molt expect_fail_reason=open_finding finding=HF-1379 expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 expect_molt_error=at%20_execute_child%20in%20subprocess.py%0ATypeError:%20too%20many%20positional%20arguments
 
 import os
 import subprocess

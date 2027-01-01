@@ -138,7 +138,7 @@ class Ending:
     """How one program ended.
 
     ``stdout_sha256`` is None for a program that was not built, and ``error`` is
-    its ``comparison.error_line``, None for an empty stderr.
+    its ``comparison.error_text``, None for an empty stderr.
     """
 
     returncode: int
