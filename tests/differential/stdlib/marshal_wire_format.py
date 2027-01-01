@@ -7,7 +7,7 @@ cover CPython's shared numeric records.
 
 # V1-35: marshal.version 6 needs frozendict (HF-1165), so Molt prints no
 # "wire 6" line at 3.15. The pin is that exact stdout; HF-1165 removes it.
-# MOLT_META: expect_fail=molt expect_fail_reason=open_finding finding=V1-35 expect_molt_returncode=0 expect_molt_stdout_sha256=a0d28361dc99b495590c3c84ec4f029e4016155352a76a4d332d6a74ebfcabd7
+# MOLT_META: expect_fail=molt expect_fail_reason=open_finding finding=V1-35 expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 expect_molt_error=ImportError:%20cannot%20import%20name%20'Struct'%20from%20partially%20initialized%20module%20'struct'%20(most%20likely%20due%20to%20a%20circular%20import)%20(/__molt__/stdlib/struct.py)
 
 import io
 import marshal

@@ -1,4 +1,4 @@
-# MOLT_META: expect_fail=molt expect_fail_reason=open_finding finding=HF-383 expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+# MOLT_META: expect_fail=molt expect_fail_reason=open_finding finding=HF-383 expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 expect_molt_error=AttributeError:%20module%20'_opcode'%20has%20no%20attribute%20'has_arg'
 """Purpose: differential coverage for importlib.resources reads in subdirs."""
 
 from importlib import resources

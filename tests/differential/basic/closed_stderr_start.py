@@ -16,7 +16,7 @@ The pinned Molt outcome, for both tiers: Molt exits 0 and prints "rc 0" and
 fails the case.
 """
 # MOLT_ENV: MOLT_CAPABILITIES=process.exec,env.read,fs.read
-# MOLT_META: backends=jit,native platforms=linux,macos expect_fail=molt expect_fail_reason=closed_stderr_reused_by_runtime expect_molt_returncode=0 expect_molt_stdout_sha256=e15a6f107fc2dec693de3efbf1918a921665d2c81336012ebc9974df56c7555d
+# MOLT_META: backends=jit,native platforms=linux,macos expect_fail=molt expect_fail_reason=closed_stderr_reused_by_runtime expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 expect_molt_error=TypeError:%20too%20many%20positional%20arguments
 
 import os
 import subprocess

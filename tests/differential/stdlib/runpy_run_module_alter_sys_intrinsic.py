@@ -1,4 +1,4 @@
-# MOLT_META: include_modules=runpy_compiled_fixture expect_fail=molt expect_fail_reason=open_finding finding=HF-1645 expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+# MOLT_META: include_modules=runpy_compiled_fixture expect_fail=molt expect_fail_reason=open_finding finding=HF-1645 expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 expect_molt_error=ImportError:%20a%20compiled%20program%20has%20no%20code%20object%20for%20module%20'runpy_compiled_fixture'
 """Purpose: run_module alter_sys is transactional on success and exception."""
 
 import runpy

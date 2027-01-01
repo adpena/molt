@@ -1,6 +1,6 @@
 """Purpose: CPython 3.12+ builtins semantic probe for symbol `exec`."""
 
-# MOLT_META: verified_subset_scope=dynamic_execution_policy expect_fail=molt expect_fail_reason=too_dynamic_policy
+# MOLT_META: verified_subset_scope=dynamic_execution_policy expect_fail=molt expect_fail_reason=too_dynamic_policy expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 expect_molt_error=AttributeError:%20module%20'_opcode'%20has%20no%20attribute%20'has_arg'
 import builtins
 import contextlib
 import hashlib

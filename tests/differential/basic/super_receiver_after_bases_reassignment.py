@@ -1,6 +1,6 @@
 """super() resolves through a receiver class whose __bases__ changes mid-lookup."""
 
-# MOLT_META: verified_subset_scope=dynamic_execution_policy expect_fail=molt expect_fail_reason=too_dynamic_policy
+# MOLT_META: verified_subset_scope=dynamic_execution_policy expect_fail=molt expect_fail_reason=too_dynamic_policy expect_molt_returncode=0 expect_molt_stdout_sha256=247ee0fdefda1f58a8fcbebf4e188b113a31f1c3167c6398cf6d028979f52a8c expect_molt_error=none
 
 
 class Root:

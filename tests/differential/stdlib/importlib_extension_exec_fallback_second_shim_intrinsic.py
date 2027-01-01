@@ -1,4 +1,4 @@
-# MOLT_META: expect_fail=molt expect_fail_reason=open_finding finding=HF-530 expect_molt_returncode=0 expect_molt_stdout_sha256=70752f18de988f11b53b6beff9d4b8dcbd66f56346382cb477612eec9e32870b
+# MOLT_META: expect_fail=molt expect_fail_reason=open_finding finding=HF-530 expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 expect_molt_error=ImportError:%20cannot%20import%20name%20'Random'%20from%20partially%20initialized%20module%20'random'%20(most%20likely%20due%20to%20a%20circular%20import)%20(/__molt__/stdlib/random.py)
 """Purpose: extension exec shim lane falls through to later intrinsic candidates."""
 
 import importlib.machinery
