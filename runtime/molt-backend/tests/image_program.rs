@@ -183,18 +183,51 @@ fn a_source_that_gives_no_code_is_named_with_its_place() {
     assert!(message.contains("has no source of colorsys"), "{message}");
 }
 
-/// The manifest of an installed Molt pins each of its files. A file that is not
-/// the pinned one is a fault of the installation, and not of the program.
+/// The manifest of an installed Molt pins each of its files, and the pinned Lib
+/// has each frozen module. A file or a directory that breaks this is a fault of
+/// the installation, and not of the program.
 #[test]
 fn a_changed_file_of_molt_itself_is_a_fault() {
+    use sha2::{Digest, Sha256};
     let root = tempfile::tempdir().unwrap();
     let cwd = root.path().canonicalize().unwrap();
-    let mut req = with_lib(request(&cwd, "print('hello')\n"));
-    let member = |name| json!({"relative_path": name, "sha256": vec![0_u8; 32]});
-    req["filesystem"]["stdlib_members"] =
-        json!([member("_io.py"), member("builtins.py"), member("sys.py")]);
-    let output = refuse(&req);
-    let message = String::from_utf8_lossy(&output.stderr);
+    let mut req = with_lib(request(&cwd, ""));
+    req["output"] = json!({"rows": {"source": cwd.join("hello.rows")}});
+    let sdk = cwd.join("sdk");
+    let member = |name: &str| {
+        let digest: [u8; 32] = Sha256::digest(fs::read(sdk.join(name)).unwrap()).into();
+        json!({"relative_path": name, "sha256": digest.to_vec()})
+    };
+    fs::write(sdk.join("gone.py"), "").unwrap();
+    let members = ["_io.py", "builtins.py", "gone.py", "sys.py"].map(member);
+    req["filesystem"]["stdlib_members"] = json!(members);
+    fs::remove_file(sdk.join("gone.py")).unwrap();
+    fs::create_dir(sdk.join("unlisted")).unwrap();
+    let fault = |req: &Value, program: &str| {
+        fs::write(cwd.join("app.py"), program).unwrap();
+        String::from_utf8_lossy(&refuse(req).stderr).into_owned()
+    };
+    for (program, expected) in [
+        (
+            "import gone\n",
+            "the library of Molt gave no source of gone",
+        ),
+        (
+            "import unlisted\n",
+            "the library of Molt gave no source of unlisted",
+        ),
+        (
+            "import _frozen_importlib\n",
+            "the pinned CPython 3.15.2 has no source of _frozen_importlib",
+        ),
+    ] {
+        let message = fault(&req, program);
+        assert!(message.contains(expected), "{program}: {message}");
+    }
+    for row in req["filesystem"]["stdlib_members"].as_array_mut().unwrap() {
+        row["sha256"] = json!(vec![0_u8; 32]);
+    }
+    let message = fault(&req, "print('hello')\n");
     assert!(
         message.contains("the library of Molt gave no source of"),
         "{message}"
