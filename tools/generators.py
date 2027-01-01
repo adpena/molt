@@ -10,11 +10,9 @@ interpreter start for all generators instead of one per generator.
 ``write`` follows ``upstream_generators``, so a generator renders only after
 the generators it reads from have published. Targeted writes also include
 every declared downstream consumer; targeted checks examine only the named
-generators. The proof plan, which hashes every authority input, is last in the
-default full run. Generators with
-``ci_checkable = false`` read inputs a checkout cannot reproduce (gitignored
-corpora, external checkouts, live interpreters); they run only when named
-with ``--only``.
+generators. Generators with ``ci_checkable = false`` read inputs a checkout
+cannot reproduce (gitignored corpora, external checkouts, live interpreters);
+they run only when named with ``--only``.
 
 ``merge --only TOOL --output-list PATH`` is the post-source-merge publication
 boundary. It uses the selected pinned interpreter, refuses non-reproducible or
@@ -82,7 +80,6 @@ from tools.proof_plan import (  # noqa: E402
 )
 
 MANIFEST = ROOT / "tools" / "generator_manifest.toml"
-PROOF_PLAN = "tools/gen_proof_plan.py"
 
 
 @dataclass(frozen=True)
@@ -98,7 +95,7 @@ class Generator:
 
 
 def manifest_generators(manifest: Path = MANIFEST) -> list[Generator]:
-    """Check-mode generators in dependency order, the proof plan last."""
+    """Check-mode generators in dependency order."""
     with manifest.open("rb") as handle:
         rows = tomllib.load(handle).get("generator", ())
     generators = {
@@ -119,7 +116,7 @@ def manifest_generators(manifest: Path = MANIFEST) -> list[Generator]:
     }
     order: list[Generator] = []
     placed: set[str] = set()
-    pending = sorted(generators.values(), key=lambda g: (g.tool == PROOF_PLAN, g.tool))
+    pending = sorted(generators.values(), key=lambda g: g.tool)
     while pending:
         ready = next(
             (

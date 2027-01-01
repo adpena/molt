@@ -2112,7 +2112,7 @@ One runner owns main. Agents enqueue and continue.
   since every lane that opens or closes a row edits one, its name and cause
   merge cell by cell and its key list merges as a set; on 2026-10-29 one such
   edit on each side rejected the graph-selection lane. Generated projections
-  (`tests/findings/finding_ids.py`, `docs/agent/PROOF_PLAN.generated.md`) are
+  (`tests/findings/finding_ids.py`) are
   not merged here: the driver stays stdlib-only, and the generated-merge
   resolver below regenerates them after source paths merge. Prose
   that both sides changed falls back to `git merge-file`, as does a checkout
@@ -2792,7 +2792,6 @@ and `lane start` provisions it for every later lane.
 | `tools/check_changed_clippy.py` | Modify: `base_reader` shared with the crate-test gate |
 | `tools/subagent_contract.py`, `tools/check_subagent_contract.py` | Modify |
 | `docs/design/landing_queue.md`, `docs/ops/INTEGRATION.md` | Modify |
-| `docs/agent/PROOF_PLAN.generated.md` and other plan projections | Regenerate (`tools/generators.py write`) |
 | `tests/tools/test_check_changed_crate_tests.py`, `tests/tools/test_landing_receipt.py`, `tests/test_molt_dev.py`, `tests/tools/test_install_git_hooks.py`, `tests/tools/test_subagent_contract.py` | Create or modify |
 
 ### 7. Costs

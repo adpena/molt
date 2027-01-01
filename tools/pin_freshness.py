@@ -2263,10 +2263,7 @@ def update(
             )
         _apply_edits(edits, validate)
     reason = f", fixing {', '.join(target.fixes)}" if target.fixes else ""
-    return (
-        f"{name}: {pin.current} -> {latest} (every asset verified{reason}); "
-        "regenerate with `tools/gen_proof_plan.py --write`"
-    )
+    return f"{name}: {pin.current} -> {latest} (every asset verified{reason})"
 
 
 EXPECTED_ERRORS = (

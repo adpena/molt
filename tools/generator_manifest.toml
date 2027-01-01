@@ -148,20 +148,6 @@ discovery_only = false
 # ===========================================================================
 
 [[generator]]
-tool = "tools/gen_proof_plan.py"
-outputs = [
-  ".github/proof-plan.generated.json",
-  "docs/agent/PROOF_PLAN.generated.md",
-]
-source = "tools/proof_plan.toml + tools/generator_io.py"
-check_mode = true
-toolchains = []
-check_command = "tools/gen_proof_plan.py --check"
-idempotent = true
-sync_test = "tests/test_proof_plan.py"
-discovery_only = false
-
-[[generator]]
 tool = "tools/gen_claude_hooks.py"
 outputs = [".claude/settings.json"]
 source = "tools/hooks/wiring.py + tools/generator_io.py"
