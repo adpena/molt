@@ -1059,7 +1059,7 @@ def _toolchain_report_json_payload(
 
 def report_farm_tools(
     command: str,
-    kind: Literal["completion_shells", "cargo_tools"],
+    kind: Literal["completion_shells", "cargo_tools", "miri"],
     host: str,
     json_output: bool,
 ) -> int:
@@ -1070,11 +1070,11 @@ def report_farm_tools(
             raise ValueError("Farm provisioning requires a source checkout")
         from tools import trunk_loop
 
-        inspect = (
-            trunk_loop.completion_shells
-            if kind == "completion_shells"
-            else trunk_loop.cargo_tools
-        )
+        inspect = {
+            "completion_shells": trunk_loop.completion_shells,
+            "cargo_tools": trunk_loop.cargo_tools,
+            "miri": trunk_loop.miri,
+        }[kind]
         detail = inspect(host, install=command == "setup")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         return fail(str(exc), json_output=json_output, command=command)

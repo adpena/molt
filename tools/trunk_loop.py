@@ -891,6 +891,84 @@ def cargo_tools(name: str, *, install: bool) -> str:
     return f"{name}: {root}/bin\n{versions}"
 
 
+def miri(name: str, *, install: bool) -> str:
+    """Inspect or install Miri on a named farm host.
+
+    rustup installs the nightly of ``config/rust_nightly_toolchain.txt`` beside
+    the host's other toolchains and removes each other dated nightly, so a moved
+    pin leaves nothing behind. ``cargo miri setup`` then builds the standard
+    library that Miri interprets. rustup itself and the default stay as they are.
+    """
+    cross = authorities()
+    hosts = cross.parse_inventory(_REPO_ROOT / "tools/cross_hosts.toml")
+    host = next((item for item in hosts if item.name == name), None)
+    if host is None or not host.install_miri:
+        raise ValueError(f"{name}: expected a farm host approved for Miri")
+    pin = _REPO_ROOT / "config/rust_nightly_toolchain.txt"
+    nightly = pin.read_text(encoding="utf-8").strip()
+    dated = r"nightly-\d{4}-\d{2}-\d{2}"
+    if re.fullmatch(dated, nightly) is None:
+        raise ValueError(f"{pin}: expected one dated nightly, found {nightly!r}")
+    transport = cross.SSHTransport(host)
+    components = ("miri", "rust-src")
+    listing = remote_argv(
+        host, ["rustup", "component", "list", "--toolchain", nightly, "--installed"]
+    )
+
+    def rustup(*argv: str) -> str:
+        return transport.shell_command(remote_argv(host, ["rustup", *argv])).strip()
+
+    def missing() -> list[str]:
+        # rustup exits 1 when the toolchain itself is absent.
+        installed = transport.shell_command(f"{listing} 2>/dev/null || test $? = 1")
+        names = installed.split()
+        return [
+            component
+            for component in components
+            if not any(
+                item == component or item.startswith(component + "-") for item in names
+            )
+        ]
+
+    def stale() -> list[str]:
+        return [
+            toolchain
+            for line in rustup("toolchain", "list").splitlines()
+            if re.match(dated, toolchain := line.split()[0])
+            and not toolchain.startswith(nightly + "-")
+        ]
+
+    state = (rustup("--version").splitlines()[0], rustup("default"))
+    needed, old = missing(), stale()
+    if install:
+        steps = [["rustup", "toolchain", "uninstall", toolchain] for toolchain in old]
+        if needed:
+            fetch = ["rustup", "toolchain", "install", nightly, "--no-self-update"]
+            fetch += ["--profile", "minimal"]
+            for component in components:
+                fetch += ["--component", component]
+            steps.append(fetch)
+        steps.append(["cargo", f"+{nightly}", "miri", "setup"])
+        for step in steps:
+            print(f"{name}: {shlex.join(step)}", file=sys.stderr, flush=True)
+            build = remote_argv(host, step, cwd=host.checkout)
+            transport.shell_command(
+                worker_slots_idle_script(host, command=("sh", "-c", build)),
+                timeout=3600,
+            )
+        needed, old = missing(), stale()
+        after = (rustup("--version").splitlines()[0], rustup("default"))
+        if after != state:
+            raise ValueError(f"{name}: rustup changed from {state} to {after}")
+    if needed or old:
+        raise ValueError(
+            f"{name}: {nightly} lacks {', '.join(needed) or 'nothing'}; "
+            f"stale nightlies: {', '.join(old) or 'none'}"
+        )
+    version = rustup("run", nightly, "cargo", "miri", "--version")
+    return f"{name}: {nightly}\n{version}\n{state[0]}\ndefault: {state[1]}"
+
+
 def wsl_packages_script() -> str:
     """Install only the missing declared guest packages; report what it installed."""
     packages = " ".join(shlex.quote(package) for package in WSL_GUEST_PACKAGES)
@@ -2227,6 +2305,10 @@ def start(
         snapshot = asdict(host)
         enforcement = snapshot.pop("memory_enforcement")
         batch_cpus = snapshot.pop("batch_cpus")
+        # Setup alone reads the provisioning approvals. A record without them
+        # stays readable by a controller that predates an approval.
+        for approval in ("cargo_tools", "install_miri"):
+            snapshot.pop(approval)
         record = {
             "schema": SCHEMA,
             "commit": subject,

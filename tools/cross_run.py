@@ -453,6 +453,8 @@ class Host:
     # Cargo tools the owner approved for this host, each with its pinned version.
     # An empty version is an approval without a pin: setup refuses it.
     cargo_tools: tuple[tuple[str, str], ...] = ()
+    # Owner approval for setup to install the pinned nightly with Miri.
+    install_miri: bool = False
     slot_image_bytes: int | None = None
     proof_build_gb: int = HOST_STORAGE.farm_proof_build.bytes // GIB
     # Eligible work. Placement uses the current resources of all candidates.
@@ -597,6 +599,7 @@ def parse_inventory(path: Path) -> list[Host]:
             wsl_engine_version=entry.get("wsl_engine_version"),
             install_system_packages=entry.get("install_system_packages", False),
             cargo_tools=_cargo_tools(name, entry.get("cargo_tools", {})),
+            install_miri=entry.get("install_miri", False),
             slot_image_bytes=entry.get("slot_image_bytes"),
             proof_build_gb=entry.get(
                 "proof_build_gb", HOST_STORAGE.farm_proof_build.bytes // GIB
@@ -663,6 +666,13 @@ def parse_inventory(path: Path) -> list[Host]:
             raise ValueError(
                 f"host {name!r}: cargo_tools needs a Linux host with a custody_root "
                 "and a checkout"
+            )
+        if type(host.install_miri) is not bool or (
+            host.install_miri and (host.os is not HostOS.LINUX or not host.checkout)
+        ):
+            raise ValueError(
+                f"host {name!r}: install_miri is a boolean approval for a Linux "
+                "host with a checkout"
             )
         if type(host.install_system_packages) is not bool or (
             host.install_system_packages and host.wsl_distribution is None
