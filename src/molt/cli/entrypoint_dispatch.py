@@ -789,9 +789,17 @@ def _dispatch_entrypoint_command(
 
         return _quality_commands.lint(args.json, args.verbose)
     if args.command in ("setup", "doctor") and args.completion_shells is not None:
-        from molt.cli.setup_readiness import report_completion_shells
+        from molt.cli.setup_readiness import report_farm_tools
 
-        return report_completion_shells(args.command, args.completion_shells, args.json)
+        return report_farm_tools(
+            args.command, "completion_shells", args.completion_shells, args.json
+        )
+    if args.command in ("setup", "doctor") and args.cargo_tools is not None:
+        from molt.cli.setup_readiness import report_farm_tools
+
+        return report_farm_tools(
+            args.command, "cargo_tools", args.cargo_tools, args.json
+        )
     if args.command == "setup":
         from molt.cli.setup_readiness import setup
 

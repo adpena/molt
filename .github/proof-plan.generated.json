@@ -5076,7 +5076,7 @@
         "python3",
         "tests/molt_diff.py",
         "--compiler-profile",
-        "dev",
+        "release",
         "--build-profile",
         "dev",
         "--stdlib-profile",
@@ -5105,7 +5105,11 @@
         ]
       },
       "cell": "linux-x86_64-py312-wasm-dev",
-      "dependencies": [],
+      "dependencies": [
+        "wasm.build.backend",
+        "wasm.build.native-backend",
+        "wasm.build.shared-runtime"
+      ],
       "env": {
         "MOLT_BACKEND_DAEMON": "0",
         "MOLT_COMPAT_WASM_RUN_TIMEOUT_SEC": "60",
@@ -6266,7 +6270,6 @@
         "tests/test_static_expression_result.py",
         "tests/test_statistics_private_module_surface.py",
         "tests/test_stdlib_badsyntax_data.py",
-        "tests/test_stdlib_base64.py",
         "tests/test_stdlib_binascii.py",
         "tests/test_stdlib_intrinsic_registry.py",
         "tests/test_stdlib_package_bootstrap_surface.py",
@@ -6504,7 +6507,6 @@
         "tests/test_static_expression_result.py",
         "tests/test_statistics_private_module_surface.py",
         "tests/test_stdlib_badsyntax_data.py",
-        "tests/test_stdlib_base64.py",
         "tests/test_stdlib_binascii.py",
         "tests/test_stdlib_intrinsic_registry.py",
         "tests/test_stdlib_package_bootstrap_surface.py",

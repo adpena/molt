@@ -20,20 +20,9 @@ from molt.llvm_toolchain import load_llvm_releases
 from molt.verified_subset import load_verified_subset_policy
 from tests.process_guard_common import run_guarded_test_process
 from tools import finding_status, pin_freshness
-from tools.pin_freshness import Pin, PinFreshnessError, Release
+from tools.pin_freshness import PIN_AUTHORITIES, Pin, PinFreshnessError, Release
 
 ROOT = Path(__file__).resolve().parents[2]
-PIN_AUTHORITIES = (
-    "config/tool_releases.toml",
-    "config/llvm_toolchain_releases.toml",
-    "config/binaryen_releases.toml",
-    "config/release_supply_chain.toml",
-    "formal/lean/lean-toolchain",
-    "rust-toolchain.toml",
-    "tools/proof_plan.toml",
-    ".python-version",
-    "config/verified_subset.toml",
-)
 NOW = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
 WEEK = pin_freshness.MIN_RELEASE_AGE
 

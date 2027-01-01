@@ -18,7 +18,8 @@ Each resolver applies the rule itself:
                days: such a fix enters only through an exemption.
   this tool    the toolchain pins in config/ and rust-toolchain.toml, the
                CPython reference pins in config/verified_subset.toml (each on
-               its own patch line, never a new line), the Actions pinned under
+               its own patch line, never a new line), the Cargo tools of the
+               farm hosts (tools/cross_hosts.toml), the Actions pinned under
                .github, and npm (config/tool_releases.toml), which each npm
                project's `packageManager` names.
 
@@ -113,6 +114,7 @@ from molt.wasi_sdk_identity import (  # noqa: E402
     read_wasi_sdk_version_identity,
 )
 from tools import (  # noqa: E402
+    cross_run,
     finding_status,
     harness_memory_guard,
     provision_binaryen,
@@ -123,6 +125,24 @@ from tools.dependency_manifests import tracked_manifest_dirs  # noqa: E402
 PROOF_PLAN = Path("tools/proof_plan.toml")
 # The project interpreter pin; proof_plan.toml derives its python policy from it.
 PYTHON_VERSION_FILE = ".python-version"
+# The farm hosts, each with the Cargo tools that the owner approved for it.
+FARM_INVENTORY = "tools/cross_hosts.toml"
+# The single files that `collect_pins` reads. It also searches .github for
+# Actions, and the verified-subset policy must find each differential suite
+# directory that it names. Nothing here stops a read of another file: a tree
+# with only these inputs, as the update tests build, fails at such a read.
+PIN_AUTHORITIES = (
+    "config/tool_releases.toml",
+    "config/llvm_toolchain_releases.toml",
+    "config/binaryen_releases.toml",
+    "config/release_supply_chain.toml",
+    "formal/lean/lean-toolchain",
+    "rust-toolchain.toml",
+    str(PROOF_PLAN),
+    PYTHON_VERSION_FILE,
+    "config/verified_subset.toml",
+    FARM_INVENTORY,
+)
 USER_AGENT = "molt-pin-freshness"
 TIMEOUT_SECONDS = 60
 LOCK_TIMEOUT_SECONDS = 900
@@ -712,12 +732,23 @@ def collect_pins(
                 ],
             )
         )
-    for crate in ("cargo-deny", "cargo-audit"):
+    crates = [(crate, plan, policies[crate]) for crate in ("cargo-deny", "cargo-audit")]
+    crates += [
+        (crate, FARM_INVENTORY, version)
+        for crate, version in sorted(
+            {
+                pin
+                for host in cross_run.parse_inventory(root / FARM_INVENTORY)
+                for pin in host.cargo_tools
+            }
+        )
+    ]
+    for crate, authority, version in crates:
         pins.append(
             Pin(
                 crate,
-                plan,
-                policies[crate],
+                authority,
+                version,
                 lambda c=crate: crate_releases(c, fetch),
                 osv_version_advisories("crates.io", crate, fetchers),
             )
