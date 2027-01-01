@@ -41,8 +41,8 @@ fn edges() -> MutexGuard<'static, Edges> {
     EDGES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The bases in a bases tuple that `admits` accepts, in tuple order.
-unsafe fn bases_where(bases_bits: u64, admits: impl Fn(*mut u8) -> bool) -> Vec<usize> {
+/// The heap objects in a bases tuple, in tuple order.
+unsafe fn base_addresses(bases_bits: u64) -> Vec<usize> {
     let Some(tuple) = obj_from_bits(bases_bits).as_ptr() else {
         return Vec::new();
     };
@@ -54,7 +54,6 @@ unsafe fn bases_where(bases_bits: u64, admits: impl Fn(*mut u8) -> bool) -> Vec<
             bases
                 .iter()
                 .filter_map(|&base| obj_from_bits(base).as_ptr())
-                .filter(|&base| admits(base))
                 .map(|base| base as usize)
                 .collect()
         })
@@ -63,16 +62,23 @@ unsafe fn bases_where(bases_bits: u64, admits: impl Fn(*mut u8) -> bool) -> Vec<
 
 /// `class` replaced the bases tuple `old_bases_bits` with `new_bases_bits`.
 ///
+/// The old tuple names each edge to remove by address alone. The state of a
+/// base cannot select them: a cycle collection can clear the wrapper of a C
+/// base before it releases the class.
+///
 /// # Safety
 /// Both values are bases slot contents (a tuple, None or 0) that the caller
 /// keeps alive for the call.
 pub(crate) unsafe fn rebase(class: *mut u8, old_bases_bits: u64, new_bases_bits: u64) {
-    let heap =
-        |bits| unsafe { bases_where(bits, |base| super::class_storage::class_is_heap_type(base)) };
-    let native =
-        |bits| unsafe { bases_where(bits, |base| super::native_base::view(base).is_some()) };
-    let (old, new) = (heap(old_bases_bits), heap(new_bases_bits));
-    let (old_native, new_native) = (native(old_bases_bits), native(new_bases_bits));
+    let old = unsafe { base_addresses(old_bases_bits) };
+    let bases = unsafe { base_addresses(new_bases_bits) };
+    let select = |admits: &dyn Fn(*mut u8) -> bool| -> Vec<usize> {
+        (bases.iter().copied())
+            .filter(|&base| admits(base as *mut u8))
+            .collect()
+    };
+    let new = select(&|base| unsafe { super::class_storage::class_is_heap_type(base) });
+    let new_native = select(&|base| unsafe { super::native_base::view(base) }.is_some());
     // Set before the edge exists, so a mutation that sees the edge also sees
     // the bit. A C type can itself derive from a managed heap class.
     for &base in &new {
@@ -88,19 +94,19 @@ pub(crate) unsafe fn rebase(class: *mut u8, old_bases_bits: u64, new_bases_bits:
     }
     let mut edges = edges();
     let edges = &mut *edges;
-    replace(&mut edges.heap, class as usize, old, new);
-    replace(&mut edges.native, class as usize, old_native, new_native);
+    replace(&mut edges.heap, class as usize, &old, new);
+    replace(&mut edges.native, class as usize, &old, new_native);
 }
 
-fn replace(edges: &mut EdgeMap, class: usize, old: Vec<usize>, new: Vec<usize>) {
+fn replace(edges: &mut EdgeMap, class: usize, old: &[usize], new: Vec<usize>) {
     if old == new {
         return;
     }
     for base in old {
-        if let Some(subclasses) = edges.get_mut(&base) {
+        if let Some(subclasses) = edges.get_mut(base) {
             subclasses.remove(&class);
             if subclasses.is_empty() {
-                edges.remove(&base);
+                edges.remove(base);
             }
         }
     }
@@ -120,6 +126,12 @@ pub(crate) unsafe fn forget(class: *mut u8, bases_bits: u64) {
             edges().heap.remove(&(class as usize));
         }
     }
+}
+
+/// Whether a class is registered below the wrapper of a C base.
+#[cfg(test)]
+pub(crate) fn has_native_subclass(wrapper: *mut u8) -> bool {
+    edges().native.contains_key(&(wrapper as usize))
 }
 
 /// Apply `visit` to every class that inherits from `class`, transitively,

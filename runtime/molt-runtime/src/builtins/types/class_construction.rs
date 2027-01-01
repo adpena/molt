@@ -1700,6 +1700,36 @@ mod native_base_tests {
         });
     }
 
+    /// A collection can clear the wrapper of a C base before it releases the
+    /// class. The edge must leave then too, or a later walk reads freed memory.
+    #[test]
+    fn a_class_leaves_the_edges_of_a_c_base_that_a_collection_cleared() {
+        use crate::object::class_subclasses::has_native_subclass;
+        let _transaction = crate::test_support::RuntimeTestTransaction::new();
+        crate::with_gil_entry_nopanic!(py, {
+            unsafe {
+                let native = native_type(c"native.Cleared", std::ptr::null_mut());
+                assert!(!native.as_ptr().is_null());
+                let base = GLOBAL_BRIDGE.molt_value_for_pyobj(native.as_ptr()).unwrap();
+                let base_owner = owned(py, base);
+                let class = define(py, &[base], None);
+                let class_owner = owned(py, class);
+                assert!(!exception_pending(py));
+                let wrapper = obj_from_bits(base).as_ptr().unwrap();
+                assert!(has_native_subclass(wrapper));
+                crate::object::heap_lifecycle::clear_cycle_edges(py, wrapper);
+                let class_ptr = obj_from_bits(class).as_ptr().unwrap();
+                crate::object::class_subclasses::forget(
+                    class_ptr,
+                    crate::object::layout::class_bases_bits(class_ptr),
+                );
+                assert!(!has_native_subclass(wrapper));
+                drop((class_owner, base_owner));
+                assert!(!exception_pending(py));
+            }
+        });
+    }
+
     /// CPython 3.12 to 3.15 agree for a class over `_random.Random` on the slot
     /// bytes, the dictionary that adds no size, the cleared weak reference and
     /// the conflict text.
