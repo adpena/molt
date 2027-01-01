@@ -58,6 +58,9 @@ def is_audit_sink(value: object) -> TypeGuard[AuditSink]:
 # Size / duration parsing
 # ---------------------------------------------------------------------------
 
+# The grant that a source line of a traceback or a warning needs.
+SOURCE_LINE_CAPABILITY = "fs.read"
+
 _SIZE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|TB)\s*$", re.IGNORECASE)
 _SIZE_MULTIPLIERS: dict[str, int] = {
     "B": 1,
@@ -191,6 +194,12 @@ class ResolvedRuntimePolicy:
     audit_output: str
     io_mode: str
     mounts: tuple[ResolvedVirtualMount, ...]
+
+    @property
+    def denies_source_lines(self) -> bool:
+        """An explicit denial of ``fs.read`` also hides the program's own source
+        lines, which a traceback otherwise shows without a grant."""
+        return SOURCE_LINE_CAPABILITY in self.grants.denied
 
     def canonical_payload(self) -> dict[str, object]:
         return {
@@ -542,9 +551,12 @@ def validate_manifest(manifest: CapabilityManifest) -> list[str]:
     denied, _profiles = expand_capabilities(manifest.deny)
     denied_not_allowed = set(denied) - expanded
     for cap in sorted(denied_not_allowed):
-        warnings.append(
-            f"capability {cap!r} is in deny but not in allow -- has no effect"
+        effect = (
+            "its only effect is that a traceback shows no source line"
+            if cap == SOURCE_LINE_CAPABILITY
+            else "has no effect"
         )
+        warnings.append(f"capability {cap!r} is in deny but not in allow -- {effect}")
 
     # Resource limits sanity
     rl = manifest.resources

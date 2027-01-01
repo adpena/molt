@@ -10,19 +10,7 @@ from __future__ import annotations
 import ast
 from contextlib import contextmanager
 from dataclasses import replace
-from molt.compiler_analysis.python_identity_catalog_generated import (
-    TYPE_ALIAS_FACTORY,
-    TYPE_EVALUATORS,
-    TYPE_PARAMETER_FACTORY,
-    TYPING_MODULE,
-)
-from molt.compiler_analysis.python_lexical_scope import (
-    function_annotation_expressions,
-    type_parameter_expressions,
-)
 from molt.python_private_names import (
-    python_definition_name,
-    python_source_field,
     python_source_unparse,
 )
 from typing import Generator, Sequence
@@ -546,34 +534,6 @@ class TypeAnnotationMixin(GeneratorMixinBase):
             items.append(("return", node.returns))
         return items
 
-    def _type_parameter_capture_names(
-        self,
-        owner: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.TypeAlias,
-    ) -> frozenset[str]:
-        authority = self._lexical_dependencies()
-        required = set(
-            authority.project(type_parameter_expressions(owner.type_params)).lexical
-        )
-        if isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            required.update(authority.summary(owner).body.lexical)
-            if not self.future_annotations:
-                annotations = authority.project(function_annotation_expressions(owner))
-                required.update(
-                    annotations.nested
-                    if self.eager_annotations
-                    else annotations.lexical
-                )
-        elif isinstance(owner, ast.ClassDef):
-            required.update(authority.summary(owner).body_captures)
-            # Bases and keyword expressions execute in this frame; only their
-            # nested callables need cells. Bounds/defaults were included above.
-            required.update(
-                authority.project(authority.regions(owner).annotations).nested
-            )
-        else:
-            required.update(authority.project((owner.value,)).lexical)
-        return frozenset(required & authority.regions(owner).type_parameters)
-
     @contextmanager
     def _type_parameter_scope(
         self, bindings: dict[str, TypeParameterBinding]
@@ -607,215 +567,14 @@ class TypeAnnotationMixin(GeneratorMixinBase):
         type_params = owner.type_params
         if not type_params:
             return [], {}
-        type_param_func = self._emit_module_attr_get_on(
-            TYPING_MODULE, TYPE_PARAMETER_FACTORY
-        )
         values: list[MoltValue] = []
         mapping: dict[str, TypeParameterBinding] = {}
-        captured = self._type_parameter_capture_names(owner)
         for param in type_params:
-            if isinstance(param, (ast.TypeVar, ast.ParamSpec, ast.TypeVarTuple)):
-                name_val = MoltValue(self.next_var(), type_hint="str")
-                self.emit(
-                    MoltOp(
-                        kind="CONST_STR",
-                        args=[python_definition_name(param)],
-                        result=name_val,
-                    )
-                )
-                kind_val = MoltValue(self.next_var(), type_hint="str")
-                self.emit(
-                    MoltOp(
-                        kind="CONST_STR",
-                        args=[type(param).__name__],
-                        result=kind_val,
-                    )
-                )
-                res = MoltValue(self.next_var(), type_hint="Any")
-                self.emit(
-                    MoltOp(
-                        kind="CALL_FUNC",
-                        args=[type_param_func, name_val, kind_val],
-                        result=res,
-                    )
-                )
-                values.append(res)
-                mapping[param.name] = TypeParameterBinding(
-                    res, self._emit_cell_new(res) if param.name in captured else None
-                )
-                continue
             raise FrontendRejection(
                 Diagnostic.TYPE_FORM,
                 f"Unsupported type parameter: {type(param).__name__}",
             )
-        evaluator_setter = self._emit_module_attr_get_on(TYPING_MODULE, TYPE_EVALUATORS)
-        previous_type_params = self.type_parameter_bindings
-        merged = dict(previous_type_params)
-        merged.update(mapping)
-        self.type_parameter_bindings = merged
-        try:
-            for param, value in zip(type_params, values):
-                evaluator_name = python_definition_name(param)
-                bound_expr = getattr(param, "bound", None)
-                default_expr = getattr(param, "default_value", None)
-                if default_expr is not None and self.target_python < (3, 13):
-                    raise FrontendRejection(
-                        Diagnostic.TYPE_FORM,
-                        "Type parameter defaults require target Python 3.13+",
-                    )
-                if bound_expr is None and default_expr is None:
-                    continue
-                bound_evaluator: MoltValue | None = None
-                constraints_evaluator: MoltValue | None = None
-                default_evaluator: MoltValue | None = None
-                if isinstance(bound_expr, ast.Tuple):
-                    constraints_evaluator = self._emit_lazy_type_value_evaluator(
-                        bound_expr,
-                        name=evaluator_name,
-                        module_override=module_override,
-                    )
-                elif isinstance(bound_expr, ast.expr):
-                    bound_evaluator = self._emit_lazy_type_value_evaluator(
-                        bound_expr,
-                        name=evaluator_name,
-                        module_override=module_override,
-                    )
-                if isinstance(default_expr, ast.expr):
-                    default_evaluator = self._emit_lazy_type_value_evaluator(
-                        default_expr,
-                        name=evaluator_name,
-                        module_override=module_override,
-                    )
-                evaluators: list[MoltValue] = []
-                for evaluator in (
-                    bound_evaluator,
-                    constraints_evaluator,
-                    default_evaluator,
-                ):
-                    if evaluator is not None:
-                        evaluators.append(evaluator)
-                        continue
-                    none_value = MoltValue(self.next_var(), type_hint="None")
-                    self.emit(MoltOp(kind="CONST_NONE", args=[], result=none_value))
-                    evaluators.append(none_value)
-                configured = MoltValue(self.next_var(), type_hint="Any")
-                self.emit(
-                    MoltOp(
-                        kind="CALL_FUNC",
-                        args=[evaluator_setter, value, *evaluators],
-                        result=configured,
-                    )
-                )
-        finally:
-            self.type_parameter_bindings = previous_type_params
         return values, mapping
-
-    def _emit_lazy_type_value_evaluator(
-        self,
-        expression: ast.expr,
-        *,
-        name: str,
-        module_override: str | None = None,
-    ) -> MoltValue:
-        return self._emit_annotate_function_obj(
-            items=[(name, expression, 0)],
-            exec_map_name=None,
-            stringize=False,
-            module_override=module_override,
-            value_evaluator_name=name,
-        )
-
-    def _emit_type_alias_value(
-        self,
-        node: ast.TypeAlias,
-        *,
-        module_override: str | None = None,
-    ) -> MoltValue:
-        if not isinstance(node.name, ast.Name):
-            raise FrontendRejection(
-                Diagnostic.TYPE_FORM, "Unsupported type alias target"
-            )
-        alias_fn = self._emit_module_attr_get_on(TYPING_MODULE, TYPE_ALIAS_FACTORY)
-        name = python_source_field(node.name, "id")
-        type_param_values, type_param_map = self._emit_type_params_values(
-            node,
-            module_override=module_override,
-        )
-        previous_type_params = self.type_parameter_bindings
-        merged = dict(previous_type_params)
-        merged.update(type_param_map)
-        self.type_parameter_bindings = merged
-        try:
-            evaluator = self._emit_lazy_type_value_evaluator(
-                node.value,
-                name=name,
-                module_override=module_override,
-            )
-        finally:
-            self.type_parameter_bindings = previous_type_params
-        name_value = MoltValue(self.next_var(), type_hint="str")
-        self.emit(
-            MoltOp(
-                kind="CONST_STR",
-                args=[name],
-                result=name_value,
-            )
-        )
-        params_tuple = MoltValue(self.next_var(), type_hint="tuple")
-        self.emit(MoltOp(kind="TUPLE_NEW", args=type_param_values, result=params_tuple))
-        # CPython's alias carries its defining module's name and its compute
-        # function's co_qualname (`__qualname__` from 3.15).
-        module_value = MoltValue(self.next_var(), type_hint="str")
-        self.emit(
-            MoltOp(
-                kind="CONST_STR",
-                args=[
-                    module_override
-                    if module_override is not None
-                    else self._runtime_module_name()
-                ],
-                result=module_value,
-            )
-        )
-        qualname_value = MoltValue(self.next_var(), type_hint="str")
-        self.emit(
-            MoltOp(
-                kind="CONST_STR",
-                args=[self._qualname_for_def(name)],
-                result=qualname_value,
-            )
-        )
-        alias_value = MoltValue(self.next_var(), type_hint="Any")
-        self.emit(
-            MoltOp(
-                kind="CALL_FUNC",
-                args=[
-                    alias_fn,
-                    name_value,
-                    evaluator,
-                    params_tuple,
-                    module_value,
-                    qualname_value,
-                ],
-                result=alias_value,
-            )
-        )
-        return alias_value
-
-    def _emit_attach_type_params(
-        self, owner: MoltValue, type_params: Sequence[MoltValue]
-    ) -> None:
-        if not type_params:
-            return
-        tuple_val = MoltValue(self.next_var(), type_hint="tuple")
-        self.emit(MoltOp(kind="TUPLE_NEW", args=list(type_params), result=tuple_val))
-        self.emit(
-            MoltOp(
-                kind="SETATTR_GENERIC_OBJ",
-                args=[owner, "__type_params__", tuple_val],
-                result=MoltValue("none"),
-            )
-        )
 
     def _emit_annotate_function_obj(
         self,
@@ -1141,7 +900,6 @@ class TypeAnnotationMixin(GeneratorMixinBase):
     ) -> None:
         items = self._annotation_items_for_function(node)
         if not items:
-            self._emit_attach_type_params(func_val, type_param_vals)
             return
         annotated_items = [(name, expr, idx) for idx, (name, expr) in enumerate(items)]
         if not self.eager_annotations:
@@ -1180,4 +938,3 @@ class TypeAnnotationMixin(GeneratorMixinBase):
                     result=MoltValue("none"),
                 )
             )
-        self._emit_attach_type_params(func_val, type_param_vals)

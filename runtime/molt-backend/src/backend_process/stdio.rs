@@ -1,5 +1,6 @@
 //! The protocol's stdio carrier: one JSON request line on stdin, one JSON
-//! response line on stdout, until stdin closes.
+//! response line on stdout, until stdin closes. Stdin closing under an
+//! unanswered request ends the process (`client`).
 //!
 //! It speaks the daemon protocol (`protocol`: the same framing, request
 //! parser and response encoder) for the messages that need no resident
@@ -14,7 +15,6 @@ use super::owner_scans::OwnerSession;
 use super::protocol::schema_generated::SyntaxFactsRequest;
 use super::protocol::{
     DaemonHealthResponse, DaemonRequest, DaemonResponse, daemon_response_payload,
-    read_daemon_request_bytes,
 };
 use super::syntax_facts::PendingRecords;
 use super::{stdin_request_limit_bytes, syntax_facts};
@@ -298,7 +298,7 @@ fn handle_answer(
 
 /// Serve requests until stdin closes.
 pub(crate) fn run_stdio(resources: super::BackendResources) -> io::Result<()> {
-    let limit = stdin_request_limit_bytes();
+    let requests = super::client::ClientRequests::of_stdin(stdin_request_limit_bytes())?;
     let mut session = StdioSession {
         capture_destination: resources
             .environment
@@ -306,17 +306,12 @@ pub(crate) fn run_stdio(resources: super::BackendResources) -> io::Result<()> {
         resources,
         ..Default::default()
     };
-    let stdin = io::stdin();
-    let mut reader = stdin.lock();
     let mut out = io::stdout().lock();
-    loop {
-        let raw = read_daemon_request_bytes(&mut reader, limit)?;
-        if raw.is_empty() {
-            return Ok(());
-        }
+    while let Some(raw) = requests.next()? {
         let (answer, records) = handle_answer(&raw, &mut session);
         let mut payload = daemon_response_payload(&answer)?;
         payload.push(b'\n');
+        requests.answered();
         out.write_all(&payload)?;
         out.flush()?;
         // The CLI continues while the computed records are published.
@@ -324,6 +319,7 @@ pub(crate) fn run_stdio(resources: super::BackendResources) -> io::Result<()> {
             records.persist();
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -456,8 +452,7 @@ mod tests {
                 "native_support": [],
                 "assessments": [],
                 "canonical_imports": true,
-                "diagnostic_authority": vec![0_u8; 32],
-                "normal_none_intrinsics": [0, 0, 0, 0]
+                "diagnostic_authority": vec![0_u8; 32]
             }
         });
         let mut exchange = |revision: &serde_json::Value| {

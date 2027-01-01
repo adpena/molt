@@ -6,7 +6,9 @@ use crate::BuiltinExc;
 pub(crate) struct PickleDumpState {
     pub(crate) protocol: i64,
     pub(crate) out: Vec<u8>,
-    pub(crate) memo: HashMap<u64, u32>,
+    /// One strong reference to each key: a reduction makes temporary objects,
+    /// and a later object at the address of a dead one is not in the memo.
+    memo: HashMap<u64, u32>,
     pub(crate) next_memo: u32,
     pub(crate) depth: usize,
     pub(crate) persistent_id_bits: Option<u64>,
@@ -42,6 +44,14 @@ impl PickleDumpState {
             framing: false,
             frame_start: None,
         }
+    }
+
+    /// End the memo and return its output.
+    pub(crate) fn finish(mut self, py: &crate::PyToken<'_>) -> Vec<u8> {
+        for (bits, _) in self.memo.drain() {
+            dec_ref_bits(py, bits);
+        }
+        self.out
     }
 
     pub(crate) fn push(&mut self, op: u8) {
@@ -168,23 +178,32 @@ pub(crate) fn pickle_memo_lookup(state: &PickleDumpState, bits: u64) -> Option<u
     state.memo.get(&key).copied()
 }
 
-fn pickle_memo_store(state: &mut PickleDumpState, bits: u64) -> Option<u32> {
+fn pickle_memo_store(
+    py: &crate::PyToken<'_>,
+    state: &mut PickleDumpState,
+    bits: u64,
+) -> Option<u32> {
     let key = pickle_memo_key(bits)?;
     if let Some(found) = state.memo.get(&key).copied() {
         return Some(found);
     }
     let index = state.next_memo;
     state.next_memo = state.next_memo.saturating_add(1);
+    inc_ref_bits(py, key);
     state.memo.insert(key, index);
     pickle_emit_memo_put(state, index);
     Some(index)
 }
 
-pub(crate) fn pickle_memo_store_if_absent(state: &mut PickleDumpState, bits: u64) -> Option<u32> {
+pub(crate) fn pickle_memo_store_if_absent(
+    py: &crate::PyToken<'_>,
+    state: &mut PickleDumpState,
+    bits: u64,
+) -> Option<u32> {
     if let Some(found) = pickle_memo_lookup(state, bits) {
         return Some(found);
     }
-    pickle_memo_store(state, bits)
+    pickle_memo_store(py, state, bits)
 }
 
 pub(crate) fn pickle_emit_proto_header(state: &mut PickleDumpState) {

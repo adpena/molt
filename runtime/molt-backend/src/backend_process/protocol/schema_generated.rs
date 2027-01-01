@@ -120,8 +120,6 @@ pub(crate) enum BodyRefusalKind {
     CellLayout,
     ClassPlan,
     CodeEncoding,
-    ConditionalAnnotations,
-    DuplicateDeclaration,
     EvaluatorPlan,
     GlobalLayout,
     IndexOverflow,
@@ -322,13 +320,14 @@ pub(crate) enum ProgramInitializerMode {
     MainUnlessSpawning,
 }
 
-/// The authority for a provider without an admitted source body. The build's target policy fixes runtime_only, policy_excluded and native_artifact before lookup; discovery finds namespace and refused_source.
+/// The authority for a provider without an admitted source body. The build's target policy fixes runtime_only, policy_excluded, native_artifact and pinned_c before lookup; discovery finds namespace and refused_source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ProgramProviderKind {
     RuntimeOnly,
     PolicyExcluded,
     NativeArtifact,
+    PinnedC,
     RefusedNativeArtifact,
     Namespace,
     RefusedSource,
@@ -714,8 +713,6 @@ pub(crate) struct ImportInventoryPremise {
     pub(crate) noncanonical_imports: Vec<String>,
     pub(crate) member_writes: Vec<u64>,
     pub(crate) entry_member_writes: Vec<u64>,
-    /// Canonical identity-mask words for exact intrinsic callees whose normal return is None in the selected runtime.
-    pub(crate) normal_none_intrinsics: Vec<u64>,
     pub(crate) code_rebinding: bool,
     pub(crate) opaque_activation_sources: Option<Vec<SourceKey>>,
 }
@@ -1074,6 +1071,7 @@ pub(crate) struct ProgramEntrySelector {
 pub(crate) struct ProgramSdkSearch {
     pub(crate) stdlib_modules: Vec<String>,
     pub(crate) extension_modules: Vec<String>,
+    pub(crate) extension_suffixes: Vec<String>,
     pub(crate) toolchain_package: String,
     pub(crate) guest_sources: Vec<String>,
     pub(crate) regression_package: String,
@@ -1097,7 +1095,7 @@ pub(crate) struct ProgramSdkMember {
     pub(crate) sha256: Vec<u8>,
 }
 
-/// One provider the build's target policy selects before lookup: runtime_only, policy_excluded or native_artifact. A native artifact carries its admitted digest and the imports its manifest declares.
+/// One provider the build's target policy selects before lookup: runtime_only, policy_excluded, native_artifact or pinned_c. A native artifact carries its admitted digest and the imports its manifest declares. A pinned C module carries the digest of its pinned sources and the imports that its C text makes by name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramFixedProvider {
@@ -1211,8 +1209,6 @@ pub(crate) struct ProgramFilesystemInputs {
     pub(crate) core_roots: Vec<String>,
     pub(crate) spawn_root: Option<String>,
     pub(crate) providers: Vec<ProgramFixedProvider>,
-    /// Target runtime identity words. The program owns its initial namespace facts.
-    pub(crate) normal_none_intrinsics: Vec<u64>,
     pub(crate) canonical_imports: bool,
     pub(crate) diagnostic_authority: Vec<u8>,
     /// The import machinery's modules, admitted when reached code may invoke the import protocol or write import state. Empty when the target's registry serves every import.

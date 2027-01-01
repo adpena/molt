@@ -416,15 +416,15 @@ def test_composite_operations_preserve_branch_requirements_and_target_intersecti
     assert tuple(
         item.value
         for item in generated.capabilities_for_operation(
-            generated.OperationId.SHUTIL_MAKE_ARCHIVE_EXTERNAL
+            generated.OperationId.MULTIPROCESSING_SPAWN
         )
-    ) == ("fs.read", "fs.write", "process.exec")
+    ) == ("process.exec", "env.read")
     assert tuple(
         item.value
         for item in generated.capabilities_for_operation(
-            generated.OperationId.SHUTIL_MAKE_ARCHIVE
+            generated.OperationId.ENV_SNAPSHOT
         )
-    ) == ("fs.read", "fs.write")
+    ) == ("env.read",)
 
 
 def test_transitive_composition_deduplicates_grants_and_intersects_each_dimension(

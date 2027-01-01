@@ -45,6 +45,9 @@ Compare [LLVM lit](https://www.llvm.org/docs/CommandGuide/lit.html) (Apache-2.0 
   receives the same tuple. An import in a function that is never called
   cannot register a fixture for a loader transaction. Generated programs
   run under the fuzzer's explicit coordinate without test metadata.
+  `packages` names installed packages. CPython, the image build and the judge
+  search the directory that holds them. A registered application takes its
+  packages, data and arguments from `bench/corpus/registry.toml` instead.
 - **`# MOLT_ENV:` annotations**: per-file env overrides. Generated programs never emit these — the fuzzer uses a fixed deterministic env (PYTHONHASHSEED=0, MOLT_DETERMINISTIC=1).
 - **Target selection**: `_resolve_molt_target_python` derives the explicit
   `TargetPythonVersion` from the selected CPython oracle and rejects a

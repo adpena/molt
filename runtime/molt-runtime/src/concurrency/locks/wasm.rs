@@ -300,6 +300,11 @@ pub(crate) struct MoltRLock {
     count: Cell<u64>,
 }
 
+// The runtime state holds such a lock and crosses `catch_unwind`. No method can
+// unwind between its writes, so a caught panic never leaves one half done.
+#[cfg(target_arch = "wasm32")]
+impl std::panic::RefUnwindSafe for MoltRLock {}
+
 #[cfg(target_arch = "wasm32")]
 struct MoltEvent {
     flag: Cell<bool>,
@@ -321,6 +326,8 @@ struct MoltBarrier {
     broken: Cell<bool>,
 }
 
+/// A stand-in for one thread: WASM has no Python threads, so each access uses the
+/// constant thread id 1 and one dictionary.
 #[cfg(target_arch = "wasm32")]
 struct MoltLocal {
     storage: RefCell<HashMap<u64, u64>>,
@@ -1222,6 +1229,7 @@ pub(crate) unsafe fn molt_local_new_attached_body(_py: &crate::PyToken<'_>) -> u
 pub(crate) unsafe fn molt_local_get_dict_attached_body(
     _py: &crate::PyToken<'_>,
     handle_bits: u64,
+    create_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let Some(local) = local_from_bits(handle_bits) else {
@@ -1232,10 +1240,31 @@ pub(crate) unsafe fn molt_local_get_dict_attached_body(
             inc_ref_bits(_py, bits);
             return bits;
         }
+        if !crate::is_truthy(_py, obj_from_bits(create_bits)) {
+            return MoltObject::none().bits();
+        }
         let dict_bits = crate::molt_dict_new_attached_body(_py, 0);
         inc_ref_bits(_py, dict_bits);
         local.storage.borrow_mut().insert(tid, dict_bits);
         dict_bits
+    })
+}
+
+/// Drop the dictionary of the calling thread, so its next access makes one.
+#[cfg(target_arch = "wasm32")]
+pub(crate) unsafe fn molt_local_forget_dict_attached_body(
+    _py: &crate::PyToken<'_>,
+    handle_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let Some(local) = local_from_bits(handle_bits) else {
+            return raise_exception::<_>(_py, BuiltinExc::TypeError, "invalid local handle");
+        };
+        let removed = local.storage.borrow_mut().remove(&1u64);
+        if let Some(bits) = removed {
+            dec_ref_bits(_py, bits);
+        }
+        MoltObject::none().bits()
     })
 }
 

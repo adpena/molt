@@ -31,11 +31,11 @@ a bridge: retire it when the type enforces the same fact.
 | Runtime names | `runtime/molt-ir/src/tir/runtime_names.toml` | [`NameId`](../runtime_names.md) migrates complete runtime consumer families (HF-653) |
 | Op facts and attribute keys | op-kind registry | open (HF-202) |
 | Decorators | binding flow | open (HF-203) |
-| Findings | ledger, `tests/findings/finding_ids.py` | `OpenFindingId`, `FixedFindingId` landed |
+| Findings | ledger | keys read at import by `tests/findings`; collection refuses an unknown or closed key (HF-1626) |
 | Capability tiers | `runtime/host_capabilities.toml` | generated tier table landed |
 | Environment variables | `src/molt/environment_registry.toml` | registry landed |
 | Storage classes | storage authority | planned (HF-582) |
-| Optimization gates | gate names its owning `OpenFindingId` | proposed (family P) |
+| Optimization gates | gate names its owning open finding | proposed (family P) |
 
 Prior art: MLIR ODS generates op classes; Cranelift's meta crate generates
 `Opcode`; CPython generates `Include/internal/pycore_opcode_metadata.h` and
@@ -436,6 +436,21 @@ contents. The goal is to serialize each function by content and remap
 references at the destination. `TirNameId` already indexes the module's
 spelling table with a four-byte `NonZeroU32`. Names cross the artifact
 boundary by content.
+
+An ordered spelling table defines the meaning of every index. Its lookup
+index is derived. `TirNameInterner` therefore implements `Eq`, letting
+`Arc` compare shared tables by identity. A hit retains the shared table.
+Inlining and generator fusion can keep the longer of two prefix-compatible
+tables without rewriting any ID. Reordered names require relocation, even
+when the two tables contain exactly the same set.
+
+On the 20,182-body SQLGlot image, the median of three comparisons of all
+body table handles with the shared module handle fell from 6.17 s to
+13.2 µs (arm64, Rust 1.100, dev-fast libraries). Comparing every lowered
+function against its clone once took 6.57 s before and 111 ms after,
+excluding cloning. All 20,182 compared equal. These are isolated equality
+costs. The probes read the same addressed image, ran native preparation
+and lowering, and merged the module names before timing.
 
 The v50 writer still records the function's own block and value ids. Its
 canonical ordering removes dependence on insertion order. Two otherwise

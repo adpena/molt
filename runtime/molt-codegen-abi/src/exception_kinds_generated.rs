@@ -2,7 +2,8 @@
 // DO NOT EDIT. Regenerate with `python tools/gen_exception_kinds.py --write`.
 use crate::exception_layout::{
     BuiltinExceptionSpec, ExceptionBaseSpec, ExceptionFieldPolicy, ExceptionFieldStorage,
-    ExceptionMissingRead, ExceptionReprSlot, ExceptionStrSlot, exception_alias, exception_spec,
+    ExceptionMissingRead, ExceptionNewSlot, ExceptionNewStores, ExceptionReprSlot,
+    ExceptionStrSlot, exception_alias, exception_spec,
 };
 #[repr(C)]
 pub struct ExceptionPrefix {
@@ -912,6 +913,18 @@ pub(crate) const fn layout_field_policies(
     }
 }
 
+impl ExceptionNewSlot {
+    /// What the body leaves in a new instance.
+    pub const fn stores(self) -> ExceptionNewStores {
+        match self {
+            Self::Base => ExceptionNewStores::Args,
+            Self::MemoryError => ExceptionNewStores::ArgsOfSubclass,
+            Self::OSError => ExceptionNewStores::AllUnlessPythonInit,
+            Self::Group => ExceptionNewStores::All,
+        }
+    }
+}
+
 /// Exception classes the runtime constructs itself. The discriminant is the
 /// `ExcKind` code; code 0 is reserved so no valid kind is zero.
 #[repr(u16)]
@@ -1725,6 +1738,7 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 84] = [
         ExceptionBaseSpec::Root,
         None,
     )
+    .with_new_slot(ExceptionNewSlot::Base)
     .with_str_slot(ExceptionStrSlot::Base)
     .with_repr_slot(ExceptionReprSlot::Base),
     exception_spec(
@@ -1733,6 +1747,7 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 84] = [
         ExceptionBaseSpec::One(BuiltinExc::BaseException),
         Some(ExceptionLayoutRoot::BaseExceptionGroup),
     )
+    .with_new_slot(ExceptionNewSlot::Group)
     .with_str_slot(ExceptionStrSlot::Group)
     .with_repr_slot(ExceptionReprSlot::Group),
     exception_spec(
@@ -1740,7 +1755,8 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 84] = [
         BuiltinExc::Exception,
         ExceptionBaseSpec::One(BuiltinExc::BaseException),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "ExceptionGroup",
         BuiltinExc::ExceptionGroup,
@@ -1753,13 +1769,15 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 84] = [
         BuiltinExc::GeneratorExit,
         ExceptionBaseSpec::One(BuiltinExc::BaseException),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "KeyboardInterrupt",
         BuiltinExc::KeyboardInterrupt,
         ExceptionBaseSpec::One(BuiltinExc::BaseException),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "SystemExit",
         BuiltinExc::SystemExit,
@@ -1779,13 +1797,15 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 84] = [
         BuiltinExc::ArithmeticError,
         ExceptionBaseSpec::One(BuiltinExc::Exception),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "AssertionError",
         BuiltinExc::AssertionError,
         ExceptionBaseSpec::One(BuiltinExc::Exception),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "AttributeError",
         BuiltinExc::AttributeError,
@@ -1797,13 +1817,15 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 84] = [
         BuiltinExc::BufferError,
         ExceptionBaseSpec::One(BuiltinExc::Exception),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "EOFError",
         BuiltinExc::EOFError,
         ExceptionBaseSpec::One(BuiltinExc::Exception),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "PickleError",
         BuiltinExc::PickleError,
@@ -1840,13 +1862,15 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 84] = [
         BuiltinExc::LookupError,
         ExceptionBaseSpec::One(BuiltinExc::Exception),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "MemoryError",
         BuiltinExc::MemoryError,
         ExceptionBaseSpec::One(BuiltinExc::Exception),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::MemoryError),
     exception_spec(
         "NameError",
         BuiltinExc::NameError,
@@ -1859,6 +1883,7 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 84] = [
         ExceptionBaseSpec::One(BuiltinExc::Exception),
         Some(ExceptionLayoutRoot::OSError),
     )
+    .with_new_slot(ExceptionNewSlot::OSError)
     .with_str_slot(ExceptionStrSlot::OSError),
     exception_spec(
         "gaierror",
@@ -1881,13 +1906,15 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 84] = [
         BuiltinExc::ReferenceError,
         ExceptionBaseSpec::One(BuiltinExc::Exception),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "RuntimeError",
         BuiltinExc::RuntimeError,
         ExceptionBaseSpec::One(BuiltinExc::Exception),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "_DeadlockError",
         BuiltinExc::DeadlockError,
@@ -1907,7 +1934,8 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 84] = [
         BuiltinExc::StopAsyncIteration,
         ExceptionBaseSpec::One(BuiltinExc::Exception),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "SyntaxError",
         BuiltinExc::SyntaxError,
@@ -1920,19 +1948,22 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 84] = [
         BuiltinExc::SystemError,
         ExceptionBaseSpec::One(BuiltinExc::Exception),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "TypeError",
         BuiltinExc::TypeError,
         ExceptionBaseSpec::One(BuiltinExc::Exception),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "ValueError",
         BuiltinExc::ValueError,
         ExceptionBaseSpec::One(BuiltinExc::Exception),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "StatisticsError",
         BuiltinExc::StatisticsError,
@@ -1964,25 +1995,29 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 84] = [
         BuiltinExc::Warning,
         ExceptionBaseSpec::One(BuiltinExc::Exception),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "FloatingPointError",
         BuiltinExc::FloatingPointError,
         ExceptionBaseSpec::One(BuiltinExc::ArithmeticError),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "OverflowError",
         BuiltinExc::OverflowError,
         ExceptionBaseSpec::One(BuiltinExc::ArithmeticError),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "ZeroDivisionError",
         BuiltinExc::ZeroDivisionError,
         ExceptionBaseSpec::One(BuiltinExc::ArithmeticError),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "ModuleNotFoundError",
         BuiltinExc::ModuleNotFoundError,
@@ -1994,7 +2029,8 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 84] = [
         BuiltinExc::IndexError,
         ExceptionBaseSpec::One(BuiltinExc::LookupError),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "KeyError",
         BuiltinExc::KeyError,
@@ -2111,20 +2147,23 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 84] = [
         BuiltinExc::NotImplementedError,
         ExceptionBaseSpec::One(BuiltinExc::RuntimeError),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "PythonFinalizationError",
         BuiltinExc::PythonFinalizationError,
         ExceptionBaseSpec::One(BuiltinExc::RuntimeError),
         None,
     )
+    .with_new_slot(ExceptionNewSlot::Base)
     .since_python_minor(13),
     exception_spec(
         "RecursionError",
         BuiltinExc::RecursionError,
         ExceptionBaseSpec::One(BuiltinExc::RuntimeError),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "IndentationError",
         BuiltinExc::IndentationError,
@@ -2142,13 +2181,15 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 84] = [
         BuiltinExc::UnicodeError,
         ExceptionBaseSpec::One(BuiltinExc::ValueError),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "UnicodeDecodeError",
         BuiltinExc::UnicodeDecodeError,
         ExceptionBaseSpec::One(BuiltinExc::UnicodeError),
         Some(ExceptionLayoutRoot::UnicodeDecodeError),
     )
+    .with_new_slot(ExceptionNewSlot::Base)
     .with_str_slot(ExceptionStrSlot::UnicodeDecode),
     exception_spec(
         "UnicodeEncodeError",
@@ -2156,6 +2197,7 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 84] = [
         ExceptionBaseSpec::One(BuiltinExc::UnicodeError),
         Some(ExceptionLayoutRoot::UnicodeEncodeError),
     )
+    .with_new_slot(ExceptionNewSlot::Base)
     .with_str_slot(ExceptionStrSlot::UnicodeEncode),
     exception_spec(
         "UnicodeTranslateError",
@@ -2163,73 +2205,85 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 84] = [
         ExceptionBaseSpec::One(BuiltinExc::UnicodeError),
         Some(ExceptionLayoutRoot::UnicodeTranslateError),
     )
+    .with_new_slot(ExceptionNewSlot::Base)
     .with_str_slot(ExceptionStrSlot::UnicodeTranslate),
     exception_spec(
         "DeprecationWarning",
         BuiltinExc::DeprecationWarning,
         ExceptionBaseSpec::One(BuiltinExc::Warning),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "PendingDeprecationWarning",
         BuiltinExc::PendingDeprecationWarning,
         ExceptionBaseSpec::One(BuiltinExc::Warning),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "RuntimeWarning",
         BuiltinExc::RuntimeWarning,
         ExceptionBaseSpec::One(BuiltinExc::Warning),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "SyntaxWarning",
         BuiltinExc::SyntaxWarning,
         ExceptionBaseSpec::One(BuiltinExc::Warning),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "UserWarning",
         BuiltinExc::UserWarning,
         ExceptionBaseSpec::One(BuiltinExc::Warning),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "FutureWarning",
         BuiltinExc::FutureWarning,
         ExceptionBaseSpec::One(BuiltinExc::Warning),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "ImportWarning",
         BuiltinExc::ImportWarning,
         ExceptionBaseSpec::One(BuiltinExc::Warning),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "UnicodeWarning",
         BuiltinExc::UnicodeWarning,
         ExceptionBaseSpec::One(BuiltinExc::Warning),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "BytesWarning",
         BuiltinExc::BytesWarning,
         ExceptionBaseSpec::One(BuiltinExc::Warning),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "ResourceWarning",
         BuiltinExc::ResourceWarning,
         ExceptionBaseSpec::One(BuiltinExc::Warning),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "EncodingWarning",
         BuiltinExc::EncodingWarning,
         ExceptionBaseSpec::One(BuiltinExc::Warning),
         None,
-    ),
+    )
+    .with_new_slot(ExceptionNewSlot::Base),
     exception_spec(
         "ItimerError",
         BuiltinExc::SignalItimerError,

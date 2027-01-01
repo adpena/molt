@@ -58,7 +58,7 @@ def test_the_projections_name_every_declared_entry_in_order() -> None:
 def _stub(*, runtime_module_roots: tuple[Path, ...] = ()) -> str:
     return _render_native_main_stub(
         resolved_capability_policy=CapabilityManifest().resolve(),
-        compiled_source_paths=("/src/app.py",),
+        source_digests=bytes(20),
         runtime_module_roots=runtime_module_roots,
     )
 

@@ -432,8 +432,8 @@ fn tuple2_bits(_py: &PyToken, first_bits: u64, second_bits: u64) -> u64 {
 fn binary_type_error(_py: &PyToken, lhs_bits: u64, rhs_bits: u64, op: &str) -> u64 {
     let msg = format!(
         "unsupported operand type(s) for {op}: '{}' and '{}'",
-        type_name(_py, obj_from_bits(lhs_bits)),
-        type_name(_py, obj_from_bits(rhs_bits))
+        type_name(_py, TypeNameForm::TpName100, lhs_bits),
+        type_name(_py, TypeNameForm::TpName100, rhs_bits)
     );
     raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
 }
@@ -1120,11 +1120,11 @@ fn round_number(_py: &PyToken, bits: u64, mode: RoundMode, name: &'static [u8]) 
         }
     }
     if matches!(mode, RoundMode::Trunc) {
-        let label = class_name_for_error(type_of_bits(_py, bits));
+        let label = type_name(_py, TypeNameForm::TpName100, bits);
         return raise_exception::<u64>(
             _py,
             BuiltinExc::TypeError,
-            &format!("type {:.100} doesn't define __trunc__ method", label),
+            &format!("type {} doesn't define __trunc__ method", label),
         );
     }
     let Some(value) = float_as_double(_py, bits) else {
@@ -1231,7 +1231,19 @@ pub fn molt_math_ldexp_attached_body(
         let Some(f) = float_as_double(_py, val_bits) else {
             return MoltObject::none().bits();
         };
-        let exp = index_i64_from_obj(_py, exp_bits, "ldexp() second argument must be an integer");
+        let Some(exp) = to_bigint(obj_from_bits(exp_bits)) else {
+            return raise_exception::<_>(
+                _py,
+                BuiltinExc::TypeError,
+                "Expected an int as second argument to ldexp.",
+            );
+        };
+        // A value outside i64 is outside the range of every float too.
+        let exp = exp.to_i64().unwrap_or(if exp.is_negative() {
+            i64::MIN
+        } else {
+            i64::MAX
+        });
         if f.is_nan() || f.is_infinite() {
             return molt_runtime_core::rt_float_result_bits(_py, f);
         }
@@ -1398,11 +1410,7 @@ pub fn molt_math_gcd_attached_body(_py: &molt_runtime_core::PyToken, args_bits: 
             }
             let mut result = BigInt::zero();
             for &val_bits in elems.iter() {
-                let msg = format!(
-                    "gcd() argument must be an integer, not {}",
-                    type_name(_py, obj_from_bits(val_bits))
-                );
-                let Some(mut value) = index_bigint_from_obj(_py, val_bits, &msg) else {
+                let Some(mut value) = index_bigint_from_obj(_py, val_bits) else {
                     return MoltObject::none().bits();
                 };
                 if value.is_negative() {
@@ -1441,11 +1449,7 @@ pub fn molt_math_lcm_attached_body(_py: &molt_runtime_core::PyToken, args_bits: 
             }
             let mut result = BigInt::one();
             for &val_bits in elems.iter() {
-                let msg = format!(
-                    "lcm() argument must be an integer, not {}",
-                    type_name(_py, obj_from_bits(val_bits))
-                );
-                let Some(mut value) = index_bigint_from_obj(_py, val_bits, &msg) else {
+                let Some(mut value) = index_bigint_from_obj(_py, val_bits) else {
                     return MoltObject::none().bits();
                 };
                 if value.is_negative() {
@@ -1464,11 +1468,7 @@ pub fn molt_math_lcm_attached_body(_py: &molt_runtime_core::PyToken, args_bits: 
 
 pub fn molt_math_factorial_attached_body(_py: &molt_runtime_core::PyToken, val_bits: u64) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let msg = format!(
-            "factorial() argument must be an integer, not {}",
-            type_name(_py, obj_from_bits(val_bits))
-        );
-        let Some(n_val) = index_bigint_from_obj(_py, val_bits, &msg) else {
+        let Some(n_val) = index_bigint_from_obj(_py, val_bits) else {
             return MoltObject::none().bits();
         };
         if n_val.is_negative() {
@@ -1503,18 +1503,10 @@ pub fn molt_math_comb_attached_body(
     k_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let n_msg = format!(
-            "comb() argument must be an integer, not {}",
-            type_name(_py, obj_from_bits(n_bits))
-        );
-        let k_msg = format!(
-            "comb() argument must be an integer, not {}",
-            type_name(_py, obj_from_bits(k_bits))
-        );
-        let Some(n_val) = index_bigint_from_obj(_py, n_bits, &n_msg) else {
+        let Some(n_val) = index_bigint_from_obj(_py, n_bits) else {
             return MoltObject::none().bits();
         };
-        let Some(k_val) = index_bigint_from_obj(_py, k_bits, &k_msg) else {
+        let Some(k_val) = index_bigint_from_obj(_py, k_bits) else {
             return MoltObject::none().bits();
         };
         if n_val.is_negative() {
@@ -1566,21 +1558,13 @@ pub fn molt_math_perm_attached_body(
     k_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let n_msg = format!(
-            "perm() argument must be an integer, not {}",
-            type_name(_py, obj_from_bits(n_bits))
-        );
-        let Some(n_val) = index_bigint_from_obj(_py, n_bits, &n_msg) else {
+        let Some(n_val) = index_bigint_from_obj(_py, n_bits) else {
             return MoltObject::none().bits();
         };
         let k_val = if obj_from_bits(k_bits).is_none() {
             n_val.clone()
         } else {
-            let k_msg = format!(
-                "perm() argument must be an integer, not {}",
-                type_name(_py, obj_from_bits(k_bits))
-            );
-            let Some(val) = index_bigint_from_obj(_py, k_bits, &k_msg) else {
+            let Some(val) = index_bigint_from_obj(_py, k_bits) else {
                 return MoltObject::none().bits();
             };
             val
@@ -1856,11 +1840,7 @@ pub fn molt_math_dist_attached_body(
 
 pub fn molt_math_isqrt_attached_body(_py: &molt_runtime_core::PyToken, val_bits: u64) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let msg = format!(
-            "isqrt() argument must be an integer, not {}",
-            type_name(_py, obj_from_bits(val_bits))
-        );
-        let Some(value) = index_bigint_from_obj(_py, val_bits, &msg) else {
+        let Some(value) = index_bigint_from_obj(_py, val_bits) else {
             return MoltObject::none().bits();
         };
         if value.is_negative() {

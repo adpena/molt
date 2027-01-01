@@ -118,10 +118,8 @@ An archive path imports `zipimport` through the ordinary import transaction
 (`src/molt/cli/module_graph.py`). The closure of an importing
 program keeps the same module set as today.
 
-**`file_hook`** is a native function (`__name__` `path_hook_for_FileFinder`). A call
-runs `FileFinder.path_hook(*_get_supported_file_loaders())(path)` of the pinned
-`_bootstrap_external`, as CPython's `_install` builds its hook, and loads that module
-when no import has (section 14).
+**`file_hook`** is a native function (`__name__` `path_hook_for_FileFinder`). It answers with
+the finder of the image, or else with the pinned `FileFinder` (15.5).
 
 ### 3.3 Method bodies
 
@@ -261,9 +259,9 @@ miss is a `ModuleNotFoundError`, by the rule of the import contract.
 
 1. `sys.meta_path` and `sys.path_hooks` hold their defaults from the moment
    `sys` exists. No later code appends, repairs or cancels them.
-2. A catalog hit of a module, a cached hit, a miss and any custom finder never
-   execute `importlib.machinery`. Only a filesystem hit or a namespace package
-   acquires it (section 3.4).
+2. An import of a compiled module, a cached import and any custom finder run no
+   line of the pinned `_bootstrap_external`. A file that the build did not see,
+   or a namespace package, runs it (15.5).
 3. One class identity per finder: the runtime class is the object in
    `sys.meta_path`, in `importlib.machinery` and in `_frozen_importlib_external`.
 4. Finder callbacks run under the same import lock and ordering as today. The one
@@ -277,7 +275,7 @@ miss is a `ModuleNotFoundError`, by the rule of the import contract.
 - Bootstrap: two class constructions (about ten native function objects), two
   hook functions, two more list entries. No script, no I/O.
 - Cached import: unchanged.
-- Catalog hit: unchanged walk minus the completion step.
+- Import of a compiled module: 15.6.
 - Catalog miss: one native `FrozenImporter.find_spec` call, then the native
   `PathFinder` walk. Per `sys.path` entry: one cache subscription; on the first
   visit, the hook calls and one admitted `stat`; then one `find_spec` call.
@@ -505,8 +503,8 @@ implementation of these rules also had seven differences from the first.
 | The extension check | The load (`importlib_require_extension_metadata`) and the boundary check of a spec whose origin is an extension |
 | Archives | `zipimport`, through `zip_hook` |
 
-**Still open here.** `importlib_find_in_path` has one caller left, the native resources payload, which
-no program is known to reach. It ends with that payload. The boundary check
+**Still open here.** The second search is gone: `importlib_find_in_path` ended with its last caller,
+the native resources payload. The boundary check
 finds an extension by its file name. The cost of a missed import is not measured.
 
 **Programs.** `importlib_filefinder_custom_loader_details`, `importlib_default_finders_identity`,
@@ -622,10 +620,18 @@ size check saves nothing. It also needs no size as a bound: it accepts only a re
 
 **The digests live in one small data object of their own.** The object holds the digest prefix of its
 registry, then one pair for each module that the build took from a source file of the program: the row
-number and the 32 bytes. That is 36 bytes for each module. Bundled library modules, and rows without a
+number, the 32 bytes and one byte for the encoding. That is 37 bytes for each module. Bundled library modules, and rows without a
 file, have no pair. A source that needed the codec authority has none either (`filesystem/image.rs`
 gives `capture: None`). `molt_module_registry_install` receives the object beside the blob and refuses
 one that names another registry.
+
+**The byte for the encoding** says that the build's decoder read the file as its own bytes in UTF-8. A
+file with the cookie `shift_jis` and only ASCII text is such a file. The runtime then shows a line of
+`Same` with no decoder. Else the runtime decodes by the cookie: with the shared source decoder first, and
+with the codec registry for a codec outside its table. A codec that the program does not have gives no
+line. Today those are the 24 East Asian codecs (HF-1542), for a file with other text and for a changed
+file. "ASCII bytes are ASCII text" is no rule for all codecs: `utf-7` reads `+AOk-` as one letter, and
+`shift_jis_2004` reads 0x5C as a yen sign. Only the build's decoder knows it.
 
 | After an edit that moves no code, such as another comment text of the same length | Today | Digest in the registry blob | Digest in its own object |
 | --- | --- | --- | --- |
@@ -644,7 +650,8 @@ one that names another registry.
 
 **One native reader** takes a path and gives a closed Rust type. It opens the file once, reads it once,
 and hashes the bytes that it returns. So the answer and the shown line come from one version of the
-file.
+file. The GIL is free from the open to the end of the hash, so a slow file system stops only the thread
+that prints. The reader holds no other lock then.
 
 | Result | When | What the printer shows |
 | --- | --- | --- |
@@ -708,7 +715,7 @@ frame, chained exceptions included.
 - **Who writes it.** The code that writes the text to `sys.stderr`: `display` in `main_exit.rs`,
   `show_warning` in `warnings_ext.rs`, and the default report in `unraisable.rs`. It puts the notice in
   front of its own text and hands both to one `write` call. The unraisable report makes two writes; the
-  notice goes in front of the first. A partial line that the program wrote before then stays before the
+  notice goes in front of the first that the stream takes. A partial line that the program wrote before then stays before the
   notice. A `StringIO` or a redirected stream gets both together. When `sys.stderr` is None, nothing is
   printed.
 - **Who does not.** A function that returns text (`molt_traceback_format_exception`), a function that
@@ -717,8 +724,9 @@ frame, chained exceptions included.
 - **`log_thread_exception`** (`isolates.rs`, line 455) gives none. It writes to descriptor 2, not to
   `sys.stderr`, and its text is Molt's own diagnostic with its own prefix.
 - **Once in each process.** One atomic flag in the runtime state. A printer swaps it only when it has a
-  "differs" and is about to write. The thread that loses the swap prints its text without the notice,
-  and its text can come first. A child of `fork` copies the flag as it is.
+  "differs" and is about to write. If the stream refuses the text, the printer puts the flag back, and
+  the next print gives the notice: CPython shows nothing of a refused text on that stream either. The
+  thread that loses the swap prints its text without the notice, and its text can come first. A child of `fork` copies the flag as it is.
 - **Only the first changed file** of that print is named.
 - **It stays in front.** `stderr_matches` (`tools/compat/comparison.py`; `tests/molt_diff.py` calls it)
   reads the last line of the form `Name: text` as the exception. The new text has that form too. I ran
@@ -1075,13 +1083,20 @@ one each time. It keeps an entry whose finder is the image finder. The test is
   admitted extension beside compiled modules still loads.
 - `iter_modules(prefix='')` gives the rows of the directory and the real files that `find_spec` would
   find, each name once. The order is CPython's, which is by file name. `pkgutil` calls this function
-  because the finder has it (probed with a hook of my own). `discover` exists on 3.15 only, and gives
-  the specs of the same names.
+  because the finder has it (probed with a hook of my own). `discover` exists on 3.15 only. It is
+  the generator of the pinned `FileFinder`, which asks this finder for the same names.
 - The two agree by construction: one native function gives the names of a directory, and `find_spec`
   asks it for one name. On a machine without the directory, both give the rows alone. A refused read
   gives the rows alone too, as `FileFinder` treats an unreadable directory.
+- The rows have the spelling of the build. An origin or a portion starts with the `path` of the finder,
+  as in CPython, so `d/.` gives `d/./plain.py`. The loader finds the body by the plain spelling.
 - A directory below `/__molt__` is on no disk. There the finder never looks at the disk.
-- `invalidate_caches()` forwards to the inner `FileFinder` when one exists.
+- The finder keeps `path` and the two caches of `FileFinder`: the change time of the directory and the
+  names in it. So a miss costs one `stat`, and a listing only after a change. `invalidate_caches()`
+  forgets the time. A name that the directory has makes a new `FileFinder`, which decides what it is.
+- **A row without a place.** A linked C extension and an alias have no file, and a few rows have a file
+  with another name. No directory holds them. `PathFinder` answers for such a submodule by its name,
+  whatever `path` is, until HF-569 gives an extension its file.
 
 **Package data (HF-383).** `importlib.resources.files(package)` asks the loader of the package for
 `get_resource_reader(name)` and then calls `files()` of that reader. The pinned `FileReader` returns the
@@ -1107,8 +1122,12 @@ function that lists the disk.
 `find_spec('mymodule', sys.path)` is None for a module of the program, and `pkgutil.iter_modules()`
 lists nothing.
 
-- **The writer** is the build. It knows the ordered search roots. It writes those that directly hold a
-  linked top-level module of the program. The runtime reads them as constant data.
+- **The writer** is the build, through the rows. A top-level row that is not of the stdlib has a file,
+  and the file has a directory. `ModuleRegistry::program_directories` reads them, the script first and
+  then in the order of the rows. The entry row gives only that first directory: the `__main__` row
+  of `-m a.b` adds none of its own. So no second list exists, and WASM gets the same entries. A program that
+  runs `-m a.b` starts with the directory of `a`. The rows have no order of the search roots. That order
+  matters only for a file that the build did not see.
 - **The approved words** (row 5 of 15.9) speak of the directories "as their `__file__` reports them". So
   one projection, `src/molt/logical_source_paths.py`, gives `__file__` and `sys.path`, and relocatable
   program objects move both.
@@ -1241,8 +1260,7 @@ Nothing here is measured yet.
 | `__loader__` of a script | `publish_script_metadata` |
 
 **Slice 1: the source loader. It needs no new row fact and can land before the Rust switch.** The
-directories of `sys.path` are a fact of the build, not of a row. The launch plan of the build carries
-them. It holds the native classes, the image finder and its hook, the narrow `BuiltinImporter`, the new
+directories of `sys.path` come from the origins of the rows (15.5). It holds the native classes, the image finder and its hook, the narrow `BuiltinImporter`, the new
 sources of its callers (15.1), the loader of `__main__`, `__loader__`, the direct calls of 15.6, and
 `sys.path`. Frozen names get `SourceFileLoader` in this slice. For all but three of them, that is
 CPython's own state under `-X frozen_modules=off` (probed). The three are wrong until slice 2.
@@ -1337,14 +1355,14 @@ slice, except where the table says green.
 | 2 | Each finder asked for each kind, and each finder removed in turn | the same program | `BuiltinImporter` answers for `json` |
 | 3 | `==`, `hash` and `in vars(p).values()` on a loader, with no `import importlib` | new `importlib_loader_equality` | the type and `hash` differ. A mutant with a pinned `__eq__` must raise |
 | 4 | An explicit `path` decides; `find_spec(name, sys.path)` finds the stdlib and a module of the program; `pkgutil.iter_modules()` lists both | program 1 | the catalog ignores `path`, and `sys.path` names no directory of the program |
-| 5 | `iter_modules`, `walk_packages`, `discover` on 3.15, an edited `__path__`, an emptied hook list | new `pkgutil_compiled_package`, run where the sources are absent. Run it again with an unseen file in the package: `iter_modules` and `find_spec` must both have it | the list is empty |
-| 6 | `__loader__` of `sys`, `builtins`, `_io` | donor `builtin_module_specs` (`loader_donor_builtin_module_specs.py`) | `__loader__` is None |
+| 5 | `iter_modules`, `walk_packages`, `discover` on 3.15, an edited `__path__`, an emptied hook list | new `pkgutil_compiled_package`. `test_native_compiled_package_lists_rows_without_sources_and_unseen_files` removes the sources, then adds an unseen file: `iter_modules` and `find_spec` must both have it | the list is empty |
+| 6 | `__loader__` of `sys`, `builtins`, `_io` | program 1 | `__loader__` is None |
 | 7 | A patched `get_code`, `get_data` or `source_to_code`, before and after the pinned module runs, and a class with its own `__getattribute__` | the program of HF-1541, extended | the compiled body runs |
 | 8 | The three modules of 15.4, the stand-ins for `zipimport` and `math`, and the finished globals of both bootstrap modules. | new `importlib_frozen_modules`, slice 2 | `zipimport.__loader__` is not `FrozenImporter`. A mutant that calls `_setup` must raise |
 | 9 | The frozen names of each release | the same program, over the names that it imports | `_imp.is_frozen` is False |
 | 10 | `get_code` refuses alike with no file, a source file and a `.pyc` | a native test with a declared difference from CPython | three different errors |
-| 11 | No line of `_bootstrap_external` runs | a count of its initializer in the program of kill line 1 | green today; a mutant that keeps the read in `code_of_loader` must fail |
-| 12 | A static C extension that starts without a spec keeps its spec, and `load_module` of each importer to 3.14 | new `static_extension_spec`: a program with one linked static extension | green today; a mutant that asks the narrow `BuiltinImporter` must fail |
+| 11 | No line of `_bootstrap_external` runs | the test of row 5: the module trace of a run with only source imports does not name it, and the run that finds an unseen file does | green today; a mutant that keeps the read in `code_of_loader` must fail |
+| 12 | A static C extension that starts without a spec keeps its spec, and `load_module` of each importer to 3.14 | `test_native_external_static_package_import_uses_staged_runtime_root_after_source_root_removed`, with one linked static extension; `load_module` in new `importlib_builtin_module_bodies` | green today; a mutant that asks the narrow `BuiltinImporter` must fail |
 | 13 | The Windows spelling | `image_hook_asks_the_exact_spelling` | no image finder exists. A mutant that makes the path absolute first must fail |
 | 14 | After an edit of its source file, the uncaught traceback and a native warning print the line that CPython prints. The notice comes once, in front | `tests/cli/test_traceback_carets.py`, slice 3: it builds a temporary copy, edits it, then runs. The notice is a declared difference | no notice comes |
 | 14a | An edit of equal size, with the old time put back and with a caret on the changed line | the same file. It needs the caret lane for the last part | no notice comes. A mutant that keys a verdict by size and time must fail |
@@ -1382,8 +1400,9 @@ Donor program 6 waits for 34 of its 80 C modules (HF-1336). Its other imports re
 
 ### 15.9 Owner decisions
 
-**Approved contract sentences.** The owner approved each sentence below on 2026-12-29. No question is
-open. Row 6 is in the contract since 2026-12-29. Each other row lands with its slice. "Lines" are of
+**Approved contract sentences.** The owner approved each sentence below on 2026-12-29, and row 6a on
+2026-12-30. No question is open. Row 6 is in the contract since 2026-12-29. Each other row lands with
+its slice. "Lines" are of
 `docs/spec/areas/compat/contracts/import_system_contract.md` on this branch, then on `origin/main` at
 28d9b5ff19, unless the row names another file. `lane/native-typing-ast-3` has the text of this branch.
 0025 is `docs/spec/areas/core/0025_REPRODUCIBLE_AND_DETERMINISTIC_MODE.md`.
@@ -1396,6 +1415,7 @@ open. Row 6 is in the contract since 2026-12-29. Each other row lands with its s
 | 4 | 203-204; 183-184 | "`sys.path_hooks` is the archive hook followed by `FileFinder.path_hook()`" | "`sys.path_hooks` is the archive hook followed by the directory hook. For a directory that directly holds a compiled module, package or namespace portion, the directory hook returns the finder of the image. For another directory it returns a `FileFinder`." | 1 |
 | 5 with P3 | 451; 430 | "`sys.path` is deterministic for a given build." | The same sentence, then: "It holds the directories of the top-level modules of the program, as their `__file__` reports them, with the directory of the script first and then in the order of the build. Then come the runtime source roots. The last entry is `/__molt__/stdlib`, the logical directory of the stdlib." | 1 |
 | 6 | 207-212, 240-244, 396-397; 187-192, 220-224, 375-376 | "The file loader classes and `_NamespacePath` stay in the machinery body, which declares them to the runtime; a filesystem hit or a namespace result acquires them by running that admitted body, never through a public `sys.modules` spelling." and "`FileFinder` is a native physical lookup leaf over its explicit directory, with no hook reentry, hidden bootstrap path injection, or module-name authorization exception." and "Invalidating a stateless `FileFinder` preserves its identity;" and "The frozen-external facade still requires machinery for its file, source and extension loader classes." | "The other file loader classes, `FileFinder` and `_NamespacePath` are classes of the pinned `_bootstrap_external`. A file that the build did not see, or a namespace result, runs that body." The other three texts go. | 1 |
+| 6a | 204-206; 184-186 | "`PathFinder`, `FileFinder` and both hooks are runtime-owned (`_frozen_importlib_external` class origin); `importlib.machinery` re-exports them." | "`PathFinder` and both hooks are runtime-owned (`_frozen_importlib_external` class origin). `FileFinder` is a class of the pinned `_bootstrap_external`. `importlib.machinery` re-exports `PathFinder` and `FileFinder`." Approved on 2026-12-30. | 1 |
 | 7 | `docs/spec/areas/compat/surfaces/stdlib/stdlib_surface_matrix.md` 174; the same | "BuiltinImporter describes admitted compiled providers without execution. PathFinder owns path-hook selection and the public finder cache; native FileFinder performs exact-directory lookup." | "Each default finder describes its own kind of module without execution. PathFinder owns path-hook selection and the public finder cache; the finder of the image answers for a directory of compiled modules, and the pinned FileFinder for another directory." | 1 |
 | 8 | `dynamic_execution_policy_contract.md`, not here; 104-106 | "`marshal.dumps` of a code object raises `ValueError`, and so does `marshal.loads` of data that holds one." | The same sentence, then: "`get_code` of a source or frozen loader raises `ImportError`, whatever files the machine holds." | 1 |
 | 9 | 275-276 and 303-304; 255-256 and 283-284. Also 0025, 105-108; the same | "Molt has no frozen bytecode, so `FrozenImporter.find_spec` returns `None`." and "`__file__`, `__spec__.origin`, a package's `__path__` and every `co_filename` report the module's logical source path." and, in 0025, "One rule keeps `co_filename == __file__ == __spec__.origin`, as for CPython's non-frozen stdlib" | "Molt has no frozen bytecode. `FrozenImporter.find_spec` describes `_frozen_importlib`, `_frozen_importlib_external` and `zipimport`, which CPython always freezes, and the compiled body runs." The second sentence stays, then: "The origin of a built-in module is `built-in`, and that of a frozen module is `frozen`." 0025 gets the clause: "The origin of a frozen module is `frozen`." | 2 |

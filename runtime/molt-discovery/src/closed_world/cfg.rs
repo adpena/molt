@@ -17,6 +17,9 @@
 //! exception, `return`, `break`, `continue`) records its continuation, and the
 //! body's end dispatches to all of them. That merge is sound and loses only
 //! the correlation between entry path and continuation.
+//!
+//! `except E as e` deletes `e` on every path out of its handler. Each path has
+//! its own delete, so none of them loses its state to another.
 
 use std::collections::HashMap;
 
@@ -319,10 +322,24 @@ struct LoopTargets {
     after: BlockId,
 }
 
-/// An enclosing `finally` (or `with` exit) that a jump must pass through.
-struct FinallyFrame {
-    entry: BlockId,
-    continuations: Vec<BlockId>,
+/// Code that runs on each path out of an enclosing statement.
+enum Cleanup {
+    /// A `finally` body or a `with` exit: one body for all paths.
+    Finally {
+        entry: BlockId,
+        continuations: Vec<BlockId>,
+    },
+    /// The delete of an `except ... as` name: one for each path. An exception
+    /// of the delete goes to `outer`.
+    Unbind {
+        handler: NodeId,
+        outer: Option<BlockId>,
+    },
+}
+
+/// A cleanup that a jump must pass through.
+struct CleanupFrame {
+    cleanup: Cleanup,
     /// Loop depth when the frame was entered: a `break` or `continue` to a
     /// loop outside it passes through the frame.
     loop_depth: usize,
@@ -339,7 +356,7 @@ struct Builder<'t> {
     /// Innermost handler for raised exceptions, if inside a `try` body.
     handler: Option<BlockId>,
     loops: Vec<LoopTargets>,
-    finals: Vec<FinallyFrame>,
+    cleanups: Vec<CleanupFrame>,
     target_sources: HashMap<NodeId, WriteSource>,
     returns: Vec<(NodeId, BlockId)>,
     import_suites: Vec<ImportSuite>,
@@ -372,7 +389,8 @@ impl<'a> ModuleGraphs<'a> {
     /// Build the graph of one scope.
     ///
     /// Requires: `scope` is a scope of `scopes`, built from `tree`. Ensures:
-    /// every event of the scope's own code appears once, in evaluation order;
+    /// every event of the scope's own code appears once, in evaluation order,
+    /// but the delete of a handler's name appears on each path out of it;
     /// nested scopes contribute only their enclosing expressions and a
     /// [`Event::Define`]; list, set and dict comprehensions are built inline
     /// (PEP 709 semantics: targets isolated, walrus targets bound outside),
@@ -390,7 +408,7 @@ impl<'a> ModuleGraphs<'a> {
             current: BlockId(0),
             handler: None,
             loops: Vec::new(),
-            finals: Vec::new(),
+            cleanups: Vec::new(),
             target_sources: HashMap::new(),
             returns: Vec::new(),
             import_suites: Vec::new(),
@@ -609,6 +627,37 @@ impl Builder<'_> {
         self.event(Event::Delete { var, node });
     }
 
+    /// Delete the name of an `except ... as` handler. Python first stores None to
+    /// it, so the delete cannot fail. Only a class body can have a mapping of the
+    /// user, whose methods can raise.
+    fn unbind(&mut self, handler: NodeId) {
+        let Node::ExceptHandler {
+            name: Some(name), ..
+        } = self.tree.node(handler)
+        else {
+            return;
+        };
+        let var = self.occurrence(name, handler);
+        let event = Event::Delete { var, node: handler };
+        if var.storage == Storage::ClassNamespace {
+            self.event(event);
+            return;
+        }
+        let outer = self.handler.take();
+        self.event(event);
+        self.handler = outer;
+        if outer.is_some() {
+            let next = self.new_block();
+            self.goto(next);
+            self.start(next);
+        }
+    }
+
+    /// Can the code before this point continue here?
+    fn falls_through(&mut self) -> bool {
+        self.block().terminator == Terminator::Open && self.reaches(self.current)
+    }
+
     fn parameters(&mut self) {
         let node = self.scopes.scope(self.scope).node;
         let args = match self.tree.node(node) {
@@ -628,12 +677,15 @@ impl Builder<'_> {
         }
     }
 
-    /// Route a jump through every `finally` between here and its target.
+    /// Route a jump through every cleanup between here and its target.
     /// `loop_depth` is the depth of the loop a `break` or `continue` targets;
     /// `None` (return, raise) passes every enclosing frame.
     fn jump(&mut self, target: Terminator, loop_depth: Option<usize>) {
+        if self.block().terminator != Terminator::Open {
+            return;
+        }
         let passes: Vec<usize> = self
-            .finals
+            .cleanups
             .iter()
             .enumerate()
             .filter(|(_, frame)| loop_depth.is_none_or(|depth| frame.loop_depth >= depth))
@@ -654,8 +706,25 @@ impl Builder<'_> {
         // Outermost first: each frame continues to the next frame out, the
         // outermost to the target; the jump enters the innermost.
         for &index in &passes {
-            self.finals[index].continuations.push(continuation);
-            continuation = self.finals[index].entry;
+            let (handler, outer) = match &mut self.cleanups[index].cleanup {
+                Cleanup::Finally {
+                    entry,
+                    continuations,
+                } => {
+                    continuations.push(continuation);
+                    continuation = *entry;
+                    continue;
+                }
+                Cleanup::Unbind { handler, outer } => (*handler, *outer),
+            };
+            let (from, raised) = (self.current, self.handler);
+            let block = self.new_block();
+            self.start(block);
+            self.handler = outer;
+            self.unbind(handler);
+            self.goto(continuation);
+            (self.current, self.handler) = (from, raised);
+            continuation = block;
         }
         self.goto(continuation);
     }
@@ -909,7 +978,7 @@ impl Builder<'_> {
         }
     }
 
-    /// A raise goes to the innermost handler, else through any `finally`,
+    /// A raise goes to the innermost handler, else through any cleanup,
     /// else out of the scope.
     fn raise(&mut self) {
         match self.handler {
@@ -1141,11 +1210,6 @@ impl Builder<'_> {
             None
         } else {
             let entry = self.new_block();
-            self.finals.push(FinallyFrame {
-                entry,
-                continuations: Vec::new(),
-                loop_depth: self.loops.len(),
-            });
             Some(entry)
         };
         // Where an exception that no handler catches goes.
@@ -1156,9 +1220,13 @@ impl Builder<'_> {
                     Some(handler) => Terminator::Goto(handler),
                     None => Terminator::Raise,
                 };
-                if let Some(frame) = self.finals.last_mut() {
-                    frame.continuations.push(reraise);
-                }
+                self.cleanups.push(CleanupFrame {
+                    cleanup: Cleanup::Finally {
+                        entry,
+                        continuations: vec![reraise],
+                    },
+                    loop_depth: self.loops.len(),
+                });
                 entry
             }
             None => {
@@ -1228,7 +1296,7 @@ impl Builder<'_> {
         // The finally body falls through to `after` only if a normal
         // completion reaches it; its dispatch merges every entry, so an
         // unconditional edge would let a `return` fall through.
-        let mut completes = self.reaches(self.current);
+        let mut completes = self.falls_through();
         self.goto(normal_exit);
         // Handlers: tested in order; the last miss is unhandled.
         if !handlers.is_empty() {
@@ -1251,13 +1319,11 @@ impl Builder<'_> {
                 self.start(matched);
                 if let Some(name) = name {
                     self.write(name, handler, WriteSource::Exception(handler));
+                    self.handler_body(handler, body);
+                } else {
+                    self.statements(body);
                 }
-                self.statements(body);
-                if let Some(name) = name {
-                    // `except E as e:` deletes `e` at the handler's end.
-                    self.delete(name, handler);
-                }
-                completes |= self.reaches(self.current);
+                completes |= self.falls_through();
                 self.goto(normal_exit);
                 self.start(next);
             }
@@ -1266,17 +1332,47 @@ impl Builder<'_> {
         self.handler = outer_handler;
         // The finally body: built once, dispatching to every continuation.
         if let Some(entry) = finally_entry {
-            let mut frame = self.finals.pop().expect("the finally frame");
+            let mut continuations = self.finished();
             if completes {
-                frame.continuations.push(after);
+                continuations.push(after);
             }
             self.start(entry);
             self.statements(finalbody);
-            let mut continuations = frame.continuations;
             continuations.dedup();
             self.terminate(Terminator::Dispatch(continuations));
         }
         self.start(after);
+    }
+
+    /// The continuations of the innermost cleanup, a `finally` or a `with`.
+    fn finished(&mut self) -> Vec<BlockId> {
+        match self.cleanups.pop().map(|frame| frame.cleanup) {
+            Some(Cleanup::Finally { continuations, .. }) => continuations,
+            _ => unreachable!("each statement removes the frame that it made"),
+        }
+    }
+
+    /// The body of an `except ... as` handler, and the delete of its name on
+    /// each path out: the end, an exception and a jump.
+    fn handler_body(&mut self, handler: NodeId, body: &[NodeId]) {
+        let outer = self.handler;
+        let raised = self.new_block();
+        self.cleanups.push(CleanupFrame {
+            cleanup: Cleanup::Unbind { handler, outer },
+            loop_depth: self.loops.len(),
+        });
+        self.handler = Some(raised);
+        self.statements(body);
+        self.cleanups.pop();
+        self.handler = outer;
+        let end = self.current;
+        self.start(raised);
+        self.unbind(handler);
+        self.raise();
+        self.start(end);
+        if self.block().terminator == Terminator::Open {
+            self.unbind(handler);
+        }
     }
 
     fn with_items(&mut self, items: &[NodeId], body: &[NodeId]) {
@@ -1302,19 +1398,18 @@ impl Builder<'_> {
         let exit = self.new_block();
         let after = self.new_block();
         let outer_handler = self.handler;
-        self.finals.push(FinallyFrame {
-            entry: exit,
-            continuations: vec![after],
-            loop_depth: self.loops.len(),
-        });
         let reraise = self.new_block();
         self.blocks[reraise.index()].terminator = match outer_handler {
             Some(handler) => Terminator::Goto(handler),
             None => Terminator::Raise,
         };
-        if let Some(frame) = self.finals.last_mut() {
-            frame.continuations.push(reraise);
-        }
+        self.cleanups.push(CleanupFrame {
+            cleanup: Cleanup::Finally {
+                entry: exit,
+                continuations: vec![after, reraise],
+            },
+            loop_depth: self.loops.len(),
+        });
         let body_start = self.new_block();
         self.goto(body_start);
         self.start(body_start);
@@ -1326,10 +1421,9 @@ impl Builder<'_> {
         }
         self.handler = outer_handler;
         self.goto(exit);
-        let frame = self.finals.pop().expect("the with frame");
+        let mut continuations = self.finished();
         self.start(exit);
         self.effect(first, EffectKind::Context);
-        let mut continuations = frame.continuations;
         continuations.dedup();
         self.terminate(Terminator::Dispatch(continuations));
         self.start(after);

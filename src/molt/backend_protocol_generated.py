@@ -112,8 +112,6 @@ type BodyRefusalKind = Literal[
     "cell_layout",
     "class_plan",
     "code_encoding",
-    "conditional_annotations",
-    "duplicate_declaration",
     "evaluator_plan",
     "global_layout",
     "index_overflow",
@@ -263,11 +261,12 @@ type ProgramImportHook = Literal["canonical", "observe_frame"]
 # How the admitted module enters the program.
 type ProgramInitializerMode = Literal["imported", "main", "main_unless_spawning"]
 
-# The authority for a provider without an admitted source body. The build's target policy fixes runtime_only, policy_excluded and native_artifact before lookup; discovery finds namespace and refused_source.
+# The authority for a provider without an admitted source body. The build's target policy fixes runtime_only, policy_excluded, native_artifact and pinned_c before lookup; discovery finds namespace and refused_source.
 type ProgramProviderKind = Literal[
     "runtime_only",
     "policy_excluded",
     "native_artifact",
+    "pinned_c",
     "refused_native_artifact",
     "namespace",
     "refused_source",
@@ -631,8 +630,6 @@ class ImportInventoryPremise(
     noncanonical_imports: tuple[str, ...]
     member_writes: tuple[int, ...]
     entry_member_writes: tuple[int, ...]
-    # Canonical identity-mask words for exact intrinsic callees whose normal return is None in the selected runtime.
-    normal_none_intrinsics: tuple[int, ...]
     code_rebinding: bool
     opaque_activation_sources: tuple[SourceKey, ...] | None
 
@@ -1033,6 +1030,7 @@ class ProgramSdkSearch(
 
     stdlib_modules: tuple[str, ...]
     extension_modules: tuple[str, ...]
+    extension_suffixes: tuple[str, ...]
     toolchain_package: str
     guest_sources: tuple[str, ...]
     regression_package: str
@@ -1061,7 +1059,7 @@ class ProgramSdkMember(
 class ProgramFixedProvider(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """One provider the build's target policy selects before lookup: runtime_only, policy_excluded or native_artifact. A native artifact carries its admitted digest and the imports its manifest declares."""
+    """One provider the build's target policy selects before lookup: runtime_only, policy_excluded, native_artifact or pinned_c. A native artifact carries its admitted digest and the imports its manifest declares. A pinned C module carries the digest of its pinned sources and the imports that its C text makes by name."""
 
     name: str
     kind: ProgramProviderKind
@@ -1182,8 +1180,6 @@ class ProgramFilesystemInputs(
     core_roots: tuple[str, ...]
     spawn_root: str | None
     providers: tuple[ProgramFixedProvider, ...]
-    # Target runtime identity words. The program owns its initial namespace facts.
-    normal_none_intrinsics: tuple[int, ...]
     canonical_imports: bool
     diagnostic_authority: tuple[int, ...]
     # The import machinery's modules, admitted when reached code may invoke the import protocol or write import state. Empty when the target's registry serves every import.

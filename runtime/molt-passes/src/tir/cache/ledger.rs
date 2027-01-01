@@ -105,7 +105,7 @@ pub(super) fn insert(
     root: &Path,
     directory: &Path,
     max_entries: usize,
-    staging: &mut CacheStaging,
+    staging: &CacheStaging,
     now: u64,
 ) -> io::Result<()> {
     let name = namespace_name(directory);

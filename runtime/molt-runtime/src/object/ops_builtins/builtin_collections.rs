@@ -676,7 +676,8 @@ fn molt_minmax_builtin(
             .flatten()
         });
     let Some((args_len, first_arg)) = args else {
-        let msg = format!("{name} expected at least 1 argument, got 0");
+        let msg = molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named(name)
+            .positional_range(1, usize::MAX, 0);
         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
     };
     let has_default = default_bits != missing;

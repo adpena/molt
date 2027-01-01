@@ -92,7 +92,7 @@ role = "host source file generation and rooted capture shared by records and dis
 name = "molt-build-record"
 runtime_layer = "outside"
 layer = 0
-role = "build-record schema and host input admission over stable source generations"
+role = "build-record schema and host input admission over stable source generations, read by the launcher and written by the compiler that schedules the build"
 
 [[crate]]
 name = "molt-python-identity"
@@ -223,7 +223,7 @@ role = "object-model vocabulary (deps molt-codegen-abi); root of the runtime sta
 name = "molt-text-storage"
 runtime_layer = "outside"
 layer = 0
-role = "dependency-free operations on canonical text storage consumed by the object model and codecs"
+role = "dependency-free operations on canonical text storage consumed by the object model"
 
 [[crate]]
 name = "molt-python-codec"
@@ -327,6 +327,15 @@ runtime_layer = "stdlib"
 stdlib_domain = "crypto"
 layer = 5
 role = "stdlib satellite"
+
+[[crate]]
+name = "molt-stdlib-c"
+runtime_layer = "stdlib"
+stdlib_domain = "c_modules"
+layer = 0
+# No Rust dependency: build.rs compiles the pinned CPython C sources against
+# the C-API headers into one archive that the driver links.
+role = "stdlib modules compiled from the pinned CPython C sources"
 
 [[crate]]
 name = "molt-stdlib-graphlib"

@@ -1483,7 +1483,7 @@ def test_a_postsubmit_only_always_gate_still_runs_at_postsubmit() -> None:
     pre, _ = cfg.select([path], mode=LandingMode.PRESUBMIT)
     post, _ = cfg.select([path], mode=LandingMode.POSTSUBMIT)
     assert not moved & {gate.command for gate in pre}
-    assert set(cfg.always) <= {gate.command for gate in post}
+    assert moved <= {gate.command for gate in post}
 
 
 def test_a_postsubmit_only_rule_cannot_run_before_a_commit() -> None:

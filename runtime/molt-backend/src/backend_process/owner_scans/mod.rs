@@ -6,6 +6,11 @@ mod image_program;
 pub(super) use corpus::capture_request;
 pub(crate) use corpus::run_corpus;
 pub(crate) use image_program::run_image;
+pub(super) use image_program::{
+    ChosenRuntime, ImageDestination, Library, LibraryRequest, Report as ImageReport,
+    Request as ImageRequest, Rows, Runtime as ImageRuntime, Stage as StageEnd, compile_request,
+    ended, panic_message, write_library,
+};
 mod builtin_bindings;
 mod initializers;
 mod program;
@@ -33,18 +38,6 @@ use molt_python_identity::Bits;
 
 use super::protocol::schema_generated as wire;
 use super::syntax_facts::{bind_declared_source, is_sha256, source_text, text_key};
-
-fn normal_none_intrinsics(words: &[u64]) -> Result<Bits<4>, String> {
-    let mask = Bits(
-        words
-            .try_into()
-            .map_err(|_| "normal intrinsic results need four identity words")?,
-    );
-    if !molt_discovery::catalog_generated::FEATURE_DEPENDENT_NONE_INTRINSICS.contains(mask) {
-        return Err("invalid intrinsic in normal return premise".into());
-    }
-    Ok(mask)
-}
 
 struct OwnerNamespace {
     own_writes: Option<Vec<Box<str>>>,

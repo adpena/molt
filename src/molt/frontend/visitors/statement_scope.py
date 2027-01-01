@@ -567,30 +567,6 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
         self.nonlocal_decls.update(node.names)
         return None
 
-    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
-        if not isinstance(node.name, ast.Name):
-            raise FrontendRejection(
-                Diagnostic.TYPE_FORM, "Unsupported type alias target"
-            )
-        class_scope = self._class_ns_stack[-1] if self._class_ns_stack else None
-        if class_scope is None:
-            alias_val = self._emit_type_alias_value(node)
-        else:
-            alias_val = self._emit_type_alias_value(
-                node,
-                module_override=class_scope.module_name,
-            )
-        self.locals[node.name.id] = alias_val
-        if class_scope is not None:
-            self._class_ns_store(class_scope, node.name.id, alias_val)
-            return None
-        if self.current_func_name == "molt_main":
-            self.globals[node.name.id] = alias_val
-            self._emit_module_attr_set(node.name.id, alias_val)
-        else:
-            self._store_local_value(node.name.id, alias_val)
-        return None
-
     def visit_Import(self, node: ast.Import) -> None:
         require_eager_python_syntax(node, self.target_python)
         for alias in node.names:

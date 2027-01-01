@@ -42,6 +42,7 @@ use super::analysis::{
     AnalysisManager, DefMap, DomChildren, ExecReachable, ImmediateDoms, LoopForest, PredMap,
     StrictReachable,
 };
+use super::exception_regions::ExceptionChecks;
 use super::function::TirFunction;
 use super::op_kinds_generated::SimpleIrRuntimeRequirements;
 use super::passes::{self, PassRun, PassStats};
@@ -291,10 +292,14 @@ impl PassManager {
         // fixed environment and target. Start with the rollback snapshot.
         // Keep only the last distinct body and its contract results.
         let mut checked = cfg!(debug_assertions).then(|| {
+            let checks = ExceptionChecks::new(func);
             let held = self
                 .contracts
                 .iter()
-                .map(|c| c.violation(environment, func, &self.target_info).is_none())
+                .map(|c| {
+                    c.violation(environment, &checks, &self.target_info)
+                        .is_none()
+                })
                 .collect::<Vec<_>>();
             (std::borrow::Cow::Borrowed(&snapshot), held)
         });
@@ -361,8 +366,9 @@ impl PassManager {
             if let Some((previous, held)) = checked.as_mut()
                 && previous.as_ref() != func
             {
+                let checks = ExceptionChecks::new(func);
                 for (contract, held) in self.contracts.iter().zip(held.iter_mut()) {
-                    match contract.violation(environment, func, &self.target_info) {
+                    match contract.violation(environment, &checks, &self.target_info) {
                         Some((phase, message)) if *held => {
                             if dump_tir {
                                 dump_tir_artifact(environment, func, phase, &stats);
@@ -1123,15 +1129,16 @@ impl Contract {
     fn violation(
         self,
         environment: &BackendEnvironment,
-        func: &TirFunction,
+        checks: &ExceptionChecks<'_>,
         tti: &TargetInfo,
     ) -> Option<(&'static str, String)> {
+        let func = checks.body();
         match self {
             Self::AsyncWorkCoverage => {
                 if !tti.supports_pending_call_eval_breaker_poll() {
                     return None;
                 }
-                super::passes::async_work_poll::check_coverage(environment, func)
+                super::passes::async_work_poll::verify_coverage(environment, checks)
                     .err()
                     .map(|site| {
                         (
@@ -1151,17 +1158,16 @@ impl Contract {
                         format!("broke verification of '{}': {errors:?}", func.name),
                     ));
                 }
-                super::exception_regions::verify_exception_regions(func)
-                    .err()
-                    .map(|diagnostics| {
-                        (
-                            "exception_region_error",
-                            format!(
-                                "broke exception-region verification of '{}': {diagnostics:?}",
-                                func.name
-                            ),
-                        )
-                    })
+                let diagnostics = &checks.regions().diagnostics;
+                (!diagnostics.is_empty()).then(|| {
+                    (
+                        "exception_region_error",
+                        format!(
+                            "broke exception-region verification of '{}': {diagnostics:?}",
+                            func.name
+                        ),
+                    )
+                })
             }
         }
     }
@@ -1657,11 +1663,10 @@ mod tests {
         let entry = func.entry_block;
         func.block_mut(entry).terminator = Terminator::Return { values: vec![] };
         let tti = TargetInfo::native_release_fast();
-        assert!(
-            Contract::ALL
-                .iter()
-                .all(|c| c.violation(&Default::default(), &func, &tti).is_none())
-        );
+        assert!(Contract::ALL.iter().all(|c| {
+            c.violation(&Default::default(), &ExceptionChecks::new(&func), &tti)
+                .is_none()
+        }));
         // Both mutation metadata and counters lie. The actual body must
         // still identify DCE after the unchanged GVN input.
         let breaks = pass(PassId::Dce, Mutates::ReadOnly, |_, func, _, _| {
@@ -1727,11 +1732,10 @@ mod tests {
         }
         let tti = TargetInfo::native_release_fast();
         assert!(tti.supports_pending_call_eval_breaker_poll());
-        assert!(
-            Contract::ALL
-                .iter()
-                .all(|c| c.violation(&Default::default(), &func, &tti).is_none())
-        );
+        assert!(Contract::ALL.iter().all(|c| {
+            c.violation(&Default::default(), &ExceptionChecks::new(&func), &tti)
+                .is_none()
+        }));
         let unpolls = pass(PassId::Licm, Mutates::OpsOnly, |_, func, _, _| {
             for op in func.blocks_mut().flat_map(|block| &mut block.ops) {
                 op.clear_async_work_poll();

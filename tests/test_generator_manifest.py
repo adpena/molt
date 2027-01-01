@@ -50,8 +50,7 @@ def test_repository_text_checkout_has_one_cross_platform_eol_authority() -> None
     representative_text_authorities = (
         "runtime/molt-runtime/src/object/heap_kinds_generated.rs",
         "src/molt/compiler_analysis/python_effects_generated.py",
-        ".github/proof-plan.generated.json",
-        "docs/agent/PROOF_PLAN.generated.md",
+        "docs/environment-variables.generated.md",
         "packaging/install.ps1",
     )
     attributes = check_output_guarded_test_process(
@@ -872,7 +871,7 @@ def test_generator_orphan_inventory_prunes_excluded_directories(
 
 
 def test_runner_renders_every_generator_after_its_upstreams() -> None:
-    """tools/generators.py owns generator order: upstreams first, proof plan last."""
+    """tools/generators.py owns generator order: upstreams first."""
     import tomllib
     from tools import generators
 
@@ -885,7 +884,6 @@ def test_runner_renders_every_generator_after_its_upstreams() -> None:
         if g.get("check_mode") and not g.get("discovery_only", False)
     }
     assert set(order) == expected
-    assert order[-1] == generators.PROOF_PLAN
     for g in manifest.generators:
         for upstream in g.get("upstream_generators", []):
             if g["tool"] in position and upstream in position:

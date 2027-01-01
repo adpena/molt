@@ -23,6 +23,7 @@ pub(crate) enum NativePayload {
     Frozenset,
     Frozendict,
     Complex,
+    GenericAlias,
     FileHandle,
 }
 
@@ -43,6 +44,7 @@ impl NativePayload {
             Self::Frozenset => classes.frozenset,
             Self::Frozendict => classes.frozendict,
             Self::Complex => classes.complex,
+            Self::GenericAlias => classes.generic_alias,
             Self::FileHandle => unreachable!(),
         })
     }
@@ -57,6 +59,7 @@ impl NativePayload {
             Self::Frozenset => TYPE_ID_FROZENSET,
             Self::Frozendict => TYPE_ID_FROZENDICT,
             Self::Complex => TYPE_ID_COMPLEX,
+            Self::GenericAlias => TYPE_ID_GENERIC_ALIAS,
             Self::FileHandle => TYPE_ID_FILE_HANDLE,
         }
     }
@@ -71,6 +74,7 @@ impl NativePayload {
             TYPE_ID_FROZENSET => Self::Frozenset,
             TYPE_ID_FROZENDICT => Self::Frozendict,
             TYPE_ID_COMPLEX => Self::Complex,
+            TYPE_ID_GENERIC_ALIAS => Self::GenericAlias,
             TYPE_ID_FILE_HANDLE => Self::FileHandle,
             _ => return None,
         })
@@ -88,6 +92,7 @@ impl NativePayload {
             Self::Bytearray => Some(size_of::<super::layout::ByteArrayPayload>()),
             Self::Set | Self::Frozenset => Some(size_of::<SetStorage>()),
             Self::Complex => Some(size_of::<molt_codegen_abi::ComplexParts>()),
+            Self::GenericAlias => Some(size_of::<molt_codegen_abi::GenericAliasPayload>()),
             Self::FileHandle => Some(size_of::<*mut MoltFileHandle>()),
         }
     }

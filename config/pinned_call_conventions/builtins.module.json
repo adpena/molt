@@ -1,0 +1,20 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.module",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/clinic/moduleobject.c.h": "861bcea62159504cc6850296c568028b5d99b66a", "Objects/moduleobject.c": "4daf1a929e054915b2b5bf81ceff4ac1095da800"},
+   "functions": {
+    "__dir__": [{"convention": "no_arguments"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/clinic/moduleobject.c.h": "455b883c52e31ab00a814cfc346b3e32b1c97cf4", "Objects/moduleobject.c": "7c842f3ed8b19655de1a0f3c87d8e81e2d6b28e1"},
+   "functions": {
+    "__dir__": [{"convention": "no_arguments"}]
+   }
+  }
+ }
+}

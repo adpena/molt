@@ -1,0 +1,27 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.complex",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/clinic/complexobject.c.h": "f0c841c12a3a9cd8152d64b31fb789e440d30b63", "Objects/complexobject.c": "eff173802984b6c298015d287891378cc575552d"},
+   "functions": {
+    "__complex__": [{"convention": "no_arguments"}],
+    "__format__": [{"convention": "one_object"}],
+    "__getnewargs__": [{"convention": "no_arguments"}],
+    "conjugate": [{"convention": "no_arguments"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/clinic/complexobject.c.h": "c7303380de55f4b5a2b435efa26090b37da1c684", "Objects/complexobject.c": "b0a8bf90c2eb24488af0ad845fa26651351baa56"},
+   "functions": {
+    "__complex__": [{"convention": "no_arguments"}],
+    "__format__": [{"convention": "one_object"}],
+    "__getnewargs__": [{"convention": "no_arguments"}],
+    "conjugate": [{"convention": "no_arguments"}],
+    "from_number": [{"convention": "one_object"}]
+   }
+  }
+ }
+}

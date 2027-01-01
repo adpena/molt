@@ -178,6 +178,13 @@ impl TokenTable {
             .iter()
             .map(|&(symbol, token)| (symbol, i64::from(self.codes[token as usize])))
     }
+    /// The kind of an operator. The rows are in the order of their spelling.
+    pub fn operator(&self, spelling: &[u8]) -> Option<TokenConstant> {
+        let found = self
+            .exact
+            .binary_search_by(|(symbol, _)| symbol.as_bytes().cmp(spelling));
+        found.ok().map(|index| self.exact[index].1)
+    }
     pub fn base_exports(&self) -> &'static [&'static str] {
         self.base_exports
     }

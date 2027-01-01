@@ -1060,7 +1060,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--run-flaky",
         action="store_true",
         default=False,
-        help="execute flaky(OpenFindingId) tests with normal pass/fail semantics",
+        help="execute flaky(FINDING_ID) tests with normal pass/fail semantics",
     )
     parser.addoption(
         "--skip-slow",

@@ -18,6 +18,7 @@ use crate::tir::cache::{CompilationCache, CompilationCacheWriteError};
 use crate::tir::pipeline_cache::CompileThreadPools;
 use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::ir::ResolvedFunctionIrContract;
+use std::sync::Mutex;
 
 const KEY_DOMAIN: &[u8] = b"molt-native-linkage-carriers-key-v2";
 const MAGIC: &[u8] = b"MOLT:NATIVE-LINKAGE-CARRIERS:v1\0";
@@ -101,12 +102,11 @@ pub(in crate::native_backend::simple_backend) fn linkage_carriers(
         .filter(|index| rows[*index].is_none())
         .collect();
     let reused = rows.len() - misses.len();
-    let computed = pools.map(environment, &misses, |index| {
-        LinkageCarriers::compute(environment, functions[*index])
-    });
-    for (index, row) in misses.into_iter().zip(computed) {
-        match cache.put(&keys[index], &row.encode()) {
-            Ok(()) => {}
+    let store = Mutex::new(cache);
+    let computed = pools.map(environment, &misses, |&index| {
+        let row = LinkageCarriers::compute(environment, functions[index]);
+        match CompilationCache::put_shared(&store, &keys[index], row.encode()) {
+            Ok(_) => {}
             Err(CompilationCacheWriteError::Integrity(error)) => panic!(
                 "persistent TIR cache rejected linkage carriers for '{}': {error}",
                 functions[index].name
@@ -116,6 +116,9 @@ pub(in crate::native_backend::simple_backend) fn linkage_carriers(
                 functions[index].name
             ),
         }
+        row
+    });
+    for (index, row) in misses.into_iter().zip(computed) {
         rows[index] = Some(row);
     }
     LinkageCarrierRows {

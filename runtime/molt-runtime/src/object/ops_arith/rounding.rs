@@ -4,15 +4,9 @@ use super::*;
 use crate::BuiltinExc;
 use crate::builtins::numbers::{
     index_bigint_integral_bits, index_integral_payload_bits, index_ssize_clamped_from_obj,
+    not_an_integer,
 };
-use crate::object::ops_convert::{float_value_or_descriptor_error, int_method_value_bits_or_error};
-
-fn index_error(py: &PyToken<'_>, bits: u64) -> String {
-    format!(
-        "'{}' object cannot be interpreted as an integer",
-        type_name(py, obj_from_bits(bits))
-    )
-}
+use crate::object::ops_convert::{float_receiver, int_receiver};
 
 pub(super) fn round(py: &PyToken<'_>, value: u64, digits: u64, supplied: bool) -> u64 {
     let no_digits = !supplied || obj_from_bits(digits).is_none();
@@ -54,9 +48,7 @@ pub(super) fn round(py: &PyToken<'_>, value: u64, digits: u64, supplied: bool) -
         dec_ref_bits(py, method);
         return result;
     }
-    let name = type_name(py, obj);
-    let name =
-        molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(name.as_bytes(), 100);
+    let name = object_type_name(py, TypeNameForm::TpName100, value);
     raise_exception(
         py,
         BuiltinExc::TypeError,
@@ -78,30 +70,22 @@ fn nearest_multiple(value: &BigInt, divisor: &BigInt, fractional_tail: bool) -> 
 }
 
 fn integer_round(py: &PyToken<'_>, value: u64, digits: u64) -> u64 {
-    let Some(payload) = int_method_value_bits_or_error(py, value, NameId::DunderRound) else {
+    // The exact receiver remains owned across digit-conversion callbacks.
+    // Returning an unchanged heap integer transfers this owner to the caller.
+    let Some(owner) = int_receiver(py, value) else {
         return MoltObject::none().bits();
     };
-    // The normalized payload remains owned across digit-conversion callbacks.
-    // Returning an unchanged heap integer transfers this owner to the caller.
-    inc_ref_bits(py, payload);
-    let mut owner = PtrDropGuard::preserving(
-        py,
-        obj_from_bits(payload)
-            .as_ptr()
-            .unwrap_or(std::ptr::null_mut()),
-    );
+    let payload = owner.bits();
     if digits == missing_bits(py)
         || (runtime_target_at_least(py, 3, 14) && obj_from_bits(digits).is_none())
     {
-        owner.release();
-        return payload;
+        return owner.into_bits();
     }
-    let Some(digits) = index_bigint_from_obj(py, digits, &index_error(py, digits)) else {
+    let Some(digits) = index_bigint_from_obj(py, digits, not_an_integer(py, digits)) else {
         return MoltObject::none().bits();
     };
     if !digits.is_negative() {
-        owner.release();
-        return payload;
+        return owner.into_bits();
     }
     // int.__round__ keeps the full index value, unlike float.__round__'s
     // ssize_t clipping. The existing integer-power authority owns admission,
@@ -132,7 +116,7 @@ fn integer_round(py: &PyToken<'_>, value: u64, digits: u64) -> u64 {
 }
 
 fn float_round(py: &PyToken<'_>, value: u64, digits: u64) -> u64 {
-    let Some(value) = float_value_or_descriptor_error(py, value, NameId::DunderRound) else {
+    let Some(value) = float_receiver(py, value) else {
         return MoltObject::none().bits();
     };
     if obj_from_bits(digits).is_none() {
@@ -153,7 +137,7 @@ fn float_round(py: &PyToken<'_>, value: u64, digits: u64) -> u64 {
         return int_bits_from_bigint(py, bigint_from_f64_trunc(round_half_even(value)));
     }
     // Even a NaN/infinity must first observe __index__ or its original error.
-    let Some(digits) = index_ssize_clamped_from_obj(py, digits, &index_error(py, digits)) else {
+    let Some(digits) = index_ssize_clamped_from_obj(py, digits, not_an_integer(py, digits)) else {
         return MoltObject::none().bits();
     };
     if !value.is_finite() || digits > 323 {

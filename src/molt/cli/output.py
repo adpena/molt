@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, TextIO
 
+from molt import input_report
 from molt.cli import progress
 
 
@@ -26,11 +27,14 @@ def success(message: str, *, file: TextIO | None = None) -> None:
         print(message, file=file, flush=True)
 
 
-def warn(message: str) -> None:
-    """Emit one human warning on stderr; quiet presentation keeps warnings."""
+def warn(message: str) -> str:
+    """Emit one human warning on stderr; quiet presentation keeps warnings.
+
+    Return the text as printed."""
     progress.finish()
     label = message if message.startswith("Warning:") else f"Warning: {message}"
     print(label, file=sys.stderr, flush=True)
+    return label
 
 
 @contextmanager
@@ -48,7 +52,7 @@ def reported_warnings(warnings: list[str], *, json_output: bool) -> Generator[No
         _COMMAND_WARNINGS.reset(token)
         if not json_output:
             for warning in warnings:
-                warn(warning)
+                input_report.report_printed_warning(warn(warning))
 
 
 def write_json_payload(payload: dict[str, Any]) -> str:

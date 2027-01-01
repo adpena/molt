@@ -8,6 +8,8 @@ use super::frame_binding::{DIRECT_ARGV_MAX, call_owned_function, function_requir
 use super::*;
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::object::layout::function_mutation_version;
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::{dynamic_attr_name_bits, molt_super_new_attached_body};
@@ -527,16 +529,11 @@ pub(super) unsafe fn call_bind_ic_entry_for_call(
                         return None;
                     }
                 }
-                // Only cacheable when __new__ is the default object.__new__.
-                let new_bits = crate::builtins::attr::class_namespace_lookup_mro_pure(
-                    _py,
-                    call_ptr,
-                    crate::NameId::DunderNew.bits(_py),
-                    None,
-                    crate::builtins::attr::NamespacePreparation::Unresolved,
-                )?;
-                trace_call_bind_ic_epoch_stage(type_version, "new_lookup");
-                if !resolved_new_is_default_object_new(new_bits) {
+                // Only cacheable when `object` makes the instances. A class with a
+                // cached layout size is sealed, so its constructor is set.
+                if crate::object::class_storage::ClassConstructor::of(call_ptr)
+                    != crate::object::class_storage::ClassConstructor::Object
+                {
                     trace_call_bind_ic_bypass("type_call", "custom_new");
                     return None;
                 }
@@ -567,8 +564,13 @@ pub(super) unsafe fn call_bind_ic_entry_for_call(
                 // Cache the allocation size so the IC fast path skips
                 // the entire class_layout_size computation (MRO walks,
                 // dict probes, name interning) on every instantiation.
+                // `object.__new__` itself makes any other native storage.
                 let total_alloc =
-                    layout_size.checked_add(std::mem::size_of::<crate::object::MoltHeader>())?;
+                    if crate::object::class_instance_type_id(call_ptr) == crate::TYPE_ID_OBJECT {
+                        layout_size.checked_add(std::mem::size_of::<crate::object::MoltHeader>())?
+                    } else {
+                        0
+                    };
                 if !type_resolution_epoch_is_stable(type_version) {
                     trace_call_bind_ic_bypass("type_call", "type_epoch_changed_during_resolution");
                     return None;
@@ -703,10 +705,11 @@ pub(super) unsafe fn try_call_bind_ic_fast(
             if object_type_id(call_ptr) != TYPE_ID_FUNCTION {
                 return None;
             }
-            if function_fn_ptr(call_ptr) != entry.fn_ptr {
-                return None;
-            }
-            if positional.len() != entry.arity as usize {
+            // The live function runs, and functions of different arities can
+            // share one entry. Its own arity admits the vector.
+            if function_arity(call_ptr) != u64::from(entry.arity)
+                || positional.len() != entry.arity as usize
+            {
                 return None;
             }
             if args.custody() == ArgumentCustody::Frame && function_bits_adopt_arguments(call_bits)
@@ -729,10 +732,10 @@ pub(super) unsafe fn try_call_bind_ic_fast(
             if object_type_id(func_ptr) != TYPE_ID_FUNCTION {
                 return None;
             }
-            if function_fn_ptr(func_ptr) != entry.fn_ptr {
-                return None;
-            }
-            if positional.len() != entry.arity as usize {
+            // As above; the receiver is the function's first argument.
+            if function_arity(func_ptr) != u64::from(entry.arity) + 1
+                || positional.len() != entry.arity as usize
+            {
                 return None;
             }
             let self_bits = bound_method_self_bits(call_ptr);
@@ -1417,7 +1420,7 @@ pub(super) unsafe fn call_with_dispatch_cache<'a, 'py>(
 
         profile_hit_unchecked(&CALL_BIND_IC_MISS_COUNT);
         if trace_call_bind_ic_enabled() {
-            let call_type = type_name(_py, obj_from_bits(call_bits));
+            let call_type = object_type_name(_py, TypeNameForm::TpName, call_bits);
             eprintln!(
                 "[molt call_bind_ic] miss site={} callee_type={} pos_len={} kw_len={}",
                 site,
@@ -1737,6 +1740,34 @@ mod super_cache_tests {
                     try_call_bind_ic_fast(py, refreshed, function, &mut args),
                     Some(MoltObject::from_int(1).bits())
                 );
+                // Two functions can share one entry and differ in arity.
+                let wider = crate::builtins::functions::alloc_runtime_function_obj(
+                    py,
+                    test_fn_ref!(base_value),
+                    2,
+                );
+                assert!(!wider.is_null());
+                let wider = MoltObject::from_ptr(wider).bits();
+                let same_version = CallBindIcEntry {
+                    function_version: 0,
+                    ..refreshed
+                };
+                assert!(try_call_bind_ic_fast(py, same_version, wider, &mut args).is_none());
+                let receiver = MoltObject::from_int(7).bits();
+                let [narrow_method, wide_method] = [function, wider].map(|target| {
+                    MoltObject::from_ptr(crate::alloc_bound_method_obj(py, target, receiver)).bits()
+                });
+                let bound = CallBindIcEntry {
+                    function_version: 0,
+                    ..call_bind_ic_entry_for_call(py, narrow_method).unwrap()
+                };
+                drop(args);
+                let mut args = CallArguments::retained(py, None, &[], &[], &[]).unwrap();
+                assert!(try_call_bind_ic_fast(py, bound, wide_method, &mut args).is_none());
+                assert!(!exception_pending(py));
+                for bits in [narrow_method, wide_method, wider] {
+                    dec_ref_bits(py, bits);
+                }
                 drop(args);
                 for bits in [name, function] {
                     dec_ref_bits(py, bits);

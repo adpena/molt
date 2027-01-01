@@ -1057,20 +1057,30 @@ def _toolchain_report_json_payload(
     )
 
 
-def report_completion_shells(command: str, host: str, json_output: bool) -> int:
+def report_farm_tools(
+    command: str,
+    kind: Literal["completion_shells", "cargo_tools", "miri"],
+    host: str,
+    json_output: bool,
+) -> int:
     from molt.cli.output import fail
 
     try:
         if installed_compiler(compiler_source_root()) is not None:
             raise ValueError("Farm provisioning requires a source checkout")
-        from tools.trunk_loop import completion_shells
+        from tools import trunk_loop
 
-        detail = completion_shells(host, install=command == "setup")
+        inspect = {
+            "completion_shells": trunk_loop.completion_shells,
+            "cargo_tools": trunk_loop.cargo_tools,
+            "miri": trunk_loop.miri,
+        }[kind]
+        detail = inspect(host, install=command == "setup")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         return fail(str(exc), json_output=json_output, command=command)
     if json_output:
         _emit_json(
-            _json_payload(command, "ok", data={"completion_shells": detail}),
+            _json_payload(command, "ok", data={kind: detail}),
             json_output=True,
         )
     else:

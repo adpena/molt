@@ -24,6 +24,9 @@ if TYPE_CHECKING:
     from molt.pytest_memory_guard_bootstrap import PytestTarget
 
 
+# The memory guard reads this module, and each WASM link hashes the sources of
+# the guard. An import of the proof plan here would make all of them its inputs.
+PYTEST_WORKER_MEMORY_OPTION = "--molt-worker-memory-gb"
 PYTEST_OPTION_ENVIRONMENT = (
     "PYTEST_ADDOPTS",
     "PYTEST_PLUGINS",
@@ -753,6 +756,12 @@ def pytest_run_selection(arguments: Sequence[str], *, root: Path) -> PytestRunSe
             ) from None
         selections[PytestTarget(relative, target.node)] = None
     return PytestRunSelection(tuple(selections), run.effective.filters_cases)
+
+
+def declares_worker_memory(argv: Sequence[str]) -> bool:
+    """Whether a pytest launch states its worker's memory itself."""
+    option = PYTEST_WORKER_MEMORY_OPTION
+    return any(word == option or word.startswith(f"{option}=") for word in argv)
 
 
 def pytest_allocation_request(

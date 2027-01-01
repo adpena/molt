@@ -67,7 +67,11 @@ from tools.molt_dev_try_run import (
     TryRunClock,
     ignore_phase,
 )
-from tools.proof_command_argv import pytest_timing_options, with_pytest_options
+from tools.proof_command_argv import (
+    declares_worker_memory,
+    pytest_timing_options,
+    with_pytest_options,
+)
 
 if TYPE_CHECKING:
     from _thread import LockType
@@ -141,6 +145,22 @@ class GateCancellation(DriverError):
 
 class GateDeadline(DriverError):
     """The gate timed out and its guard confirmed closure."""
+
+
+class _SharedBatchHeld(Exception):
+    """The admission gave a shared batch no lease on its first attempt.
+
+    Another job holds a part of the host, is ahead in the queue, or held the
+    class lock for that instant. ``serial`` is what runs instead.
+    """
+
+    def __init__(
+        self,
+        holder: str,
+        serial: list[tuple[list[tuple[int, SelectedGate]], Demand | None]],
+    ) -> None:
+        super().__init__(holder)
+        self.serial = serial
 
 
 class GateAdmissionDeadline(DriverError):
@@ -484,6 +504,18 @@ def gate_logs(gate: SelectedGate, stdout: Path) -> dict[str, Path]:
     return logs
 
 
+def programs_compared(gate: SelectedGate, stdout: Path) -> int | None:
+    """How many programs of ``gate`` ran, or None without its whole result log."""
+    from tools.compat import diff_results
+
+    try:
+        rows = diff_results.load_rows(gate_logs(gate, stdout)["results.jsonl"])
+        ended = diff_results.outcomes(rows).values()
+    except ValueError:
+        return None
+    return sum(outcome.status != "skipped" for outcome in ended)
+
+
 def programs_passed_at_one_job(gate: SelectedGate, stdout: Path) -> dict[str, str]:
     """The programs of ``gate`` that failed at more jobs and passed at one
     job, with what each did. The rows hold both results; the gate's exit does not."""
@@ -620,6 +652,8 @@ class GateRuntime:
     observation_commit: str | None = None
     base_controller: str | None = None
     inventories: dict[tuple[str, ...], str] = field(default_factory=dict)
+    # What the tests of a collection command could not collect, by command.
+    uncollected: dict[tuple[str, ...], frozenset[str]] = field(default_factory=dict)
     # What each base collection left to observe, by (collection command,
     # settled nodes, reported nodes). A replay with no entry runs whole.
     open_nodes: dict[
@@ -635,7 +669,14 @@ class GateRuntime:
     lease_cgroup: LeaseCgroup | None = None
     worker_cgroup: WorkerCgroup | None = None
     work_class: HostWorkClass | None = None
+    # The CPUs that this host's definition states for one batch of this work.
+    batch_cpus: int | None = None
     observations: Mapping[SelectedGate, GateObservation] = field(default_factory=dict)
+    # The least peak of each gate's recorded passes on this host. It sizes
+    # nothing: it says whether a memory stop is the product's or the class's.
+    passes: Mapping[SelectedGate, int] = field(default_factory=dict)
+    # Recorded worker-seconds (``recorded_gate_work``).
+    work: Mapping[SelectedGate, float] = field(default_factory=dict)
     try_run: TryRunClock | None = None
     # The host-queue place of a try that has more parts than this run. Its
     # owner closes it. ``arm_follows``: a base replay may run here next.
@@ -886,6 +927,42 @@ def gate_runs_pytest(gate: SelectedGate, *, repo: Path) -> bool:
     return gate.pytest or pytest_arguments(argv, root=repo) is not None
 
 
+def _compares(runtime: GateRuntime) -> bool:
+    """Whether this run is an arm of a comparison: a red main's landing trial or
+    the replay of its base. Each states every failure and runs all it can."""
+    return (
+        runtime.observation_commit is not None and runtime.mode is LandingMode.PRESUBMIT
+    )
+
+
+# pytest then runs every file that collects, and exits 1 for the others.
+_PAST_COLLECTION_ERRORS = "--continue-on-collection-errors"
+
+
+def _whole_collectors(
+    argv: tuple[str, ...], uncollected: Collection[str]
+) -> tuple[str, ...]:
+    """``argv`` with each uncollected file named whole.
+
+    pytest stops, and runs nothing, when a command names a test inside a file
+    that does not collect. It goes past a file named whole."""
+    kept: list[str] = []
+    for word in argv:
+        owner = next(
+            (
+                name
+                for name in uncollected
+                if word == name or word.startswith(f"{name}::")
+            ),
+            None,
+        )
+        if owner is None:
+            kept.append(word)
+        elif owner not in kept:
+            kept.append(owner)
+    return tuple(kept)
+
+
 def _pytest_report_command(
     command: str | tuple[str, ...],
     gate: SelectedGate,
@@ -909,6 +986,12 @@ def _pytest_report_command(
     import shlex
 
     argv = tuple(shlex.split(command)) if isinstance(command, str) else command
+    if _compares(runtime):
+        extra += (_PAST_COLLECTION_ERRORS,)
+        if gate.collection_command is not None:
+            argv = _whole_collectors(
+                argv, runtime.uncollected.get(gate.collection_command, ())
+            )
     if (selection := _open_nodes(gate, runtime)) is not None:
         # The stride is already taken. pytest reads the last value of an
         # option, and the digest names exactly the nodes that run.
@@ -1112,24 +1195,51 @@ def cell_work_demand(command: ProofCommand, repo: Path, worker_limit: int) -> De
     )
 
 
-def farm_worker_limit(cpus: int) -> int:
-    """The most CPUs that one batch asks for on a farm host with ``cpus``."""
-    return max(1, cpus // 2)
+def farm_worker_limit(cpus: int, stated: int | None = None) -> int:
+    """The most CPUs that one batch asks for on a farm host with ``cpus``.
+
+    ``stated`` is what the host's definition says (``Host.batch_cpus``).
+    """
+    return max(1, cpus // 2 if stated is None else min(stated, cpus))
 
 
-def widest_batch(demands: Sequence[Demand], worker_limit: int) -> Demand:
+def widest_batch(
+    demands: Sequence[Demand],
+    worker_limit: int,
+    budget: HostBudget,
+    shared: Demand | None = None,
+) -> Demand:
     """A demand that covers every batch the executor can make of ``demands``.
 
     A try's place exists before its executor forms the batches
-    (``_heavy_gate_batches``), so it states their bound.
+    (``_heavy_gate_batches``), so it states their bound on the host of
+    ``budget``: the most CPUs and the most memory that one batch gets there.
+    ``shared`` is what ``shared_batch`` asks for.
     """
     from molt.host_capacity import Demand
 
+    cpus = max(1, min(worker_limit, sum(demand.cpus for demand in demands)))
+    batches = [
+        Demand(
+            cpus,
+            demand.bytes_per_cpu,
+            memory_floor_bytes=demand.memory_floor_bytes,
+            declared_floor_bytes=demand.declared_floor_bytes,
+        )
+        for demand in demands
+    ]
+    if shared is not None:
+        batches.append(shared)
+    most = max((budget.most_cpus(batch) for batch in batches), default=1)
+    memory = max(
+        (batch.memory_for(budget.most_cpus(batch)) for batch in batches), default=1
+    )
     return Demand(
-        max(1, min(worker_limit, sum(demand.cpus for demand in demands))),
-        max((demand.bytes_per_cpu for demand in demands), default=1),
-        memory_floor_bytes=max(
-            (demand.memory_floor_bytes for demand in demands), default=0
+        most,
+        max(1, memory // most),
+        memory_floor_bytes=memory,
+        declared_floor_bytes=max(
+            (batch.declared_floor_bytes for batch in batches), default=0
         ),
     )
 
@@ -1142,8 +1252,14 @@ def _gate_work_demand(
     *,
     shard_bytes: int | None = None,
     starvation_read: bool | None = None,
+    class_bytes: int | None = None,
 ) -> Demand:
     """Use the command's own worker request inside its memory envelope.
+
+    ``class_bytes`` is all that the job's class holds. A measured peak asks for
+    no more than that: it can come from a larger grant, and only a run in the
+    class shows whether the gate fits there. A declared size is not capped, and
+    the demand carries it: no job starts with less.
 
     A Cargo tree shares one memory envelope across its jobs. A pytest session
     counts its xdist workers at their declared memory, Cargo access or not:
@@ -1157,11 +1273,15 @@ def _gate_work_demand(
     from tools.proof_command_argv import pytest_allocation_request
 
     uses_cargo = gate.cargo_target_access is not CargoTargetAccess.NONE
-    floor = LOCAL_CARGO_GATE_BYTES if uses_cargo else 0
-    if observation is not None:
-        floor = max(floor, observation.budget_bytes)
+    declared = LOCAL_CARGO_GATE_BYTES if uses_cargo else 0
     if gate.pytest_grant is not None:
-        floor = max(floor, gate.pytest_grant.memory_bytes)
+        declared = max(declared, gate.pytest_grant.memory_bytes)
+    floor = declared
+    if observation is not None:
+        measured = observation.budget_bytes
+        if class_bytes is not None:
+            measured = min(measured, class_bytes)
+        floor = max(floor, measured)
     if gate.differential and shard_bytes is None:
         # Each job owns a whole compiler tree. The grant is the pool: no
         # compile starts without its tree's memory in it.
@@ -1171,17 +1291,31 @@ def _gate_work_demand(
         )
     if shard_bytes is not None:
         return Demand(
-            worker_limit, shard_bytes, minimum_cpus=1, memory_floor_bytes=floor
+            worker_limit,
+            shard_bytes,
+            minimum_cpus=1,
+            memory_floor_bytes=floor,
+            declared_floor_bytes=max(declared, shard_bytes),
         )
     if not gate_runs_pytest(gate, repo=repo):
         if not uses_cargo:
-            return Demand(1, max(CONCURRENT_GATE_BYTES, floor))
+            return Demand(
+                1,
+                max(CONCURRENT_GATE_BYTES, floor),
+                declared_floor_bytes=max(CONCURRENT_GATE_BYTES, declared),
+            )
         cpus = (
             min(worker_limit, observation.cpus)
             if observation and observation.cpus
             else worker_limit
         )
-        return Demand(cpus, floor // cpus, minimum_cpus=1, memory_floor_bytes=floor)
+        return Demand(
+            cpus,
+            floor // cpus,
+            minimum_cpus=1,
+            memory_floor_bytes=floor,
+            declared_floor_bytes=declared,
+        )
     argv = shlex.split(gate.command) if isinstance(gate.command, str) else gate.command
     _arguments, worker_memory, requested = pytest_allocation_request(argv, root=repo)
     workers = (
@@ -1189,12 +1323,87 @@ def _gate_work_demand(
     )
     # A direct farm cell passes the lease to pytest via --cpu-grant. Only
     # automatic workers can shrink with live capacity, never an exact replay.
+    unit = max(CONCURRENT_GATE_BYTES, worker_memory)
     return Demand(
         workers,
-        max(CONCURRENT_GATE_BYTES, worker_memory),
+        unit,
         minimum_cpus=1 if requested is None and gate.pytest_grant is None else None,
         memory_floor_bytes=floor,
+        declared_floor_bytes=max(declared, unit),
     )
+
+
+def session_limit(limits: Mapping[str, int], gates: int) -> int:
+    """How many pytest sessions of ``gates`` gates run at once."""
+    return min(gates, limits.get(PYTEST_GATE_RESOURCE_CLASS, gates))
+
+
+def shared_batch(
+    entries: Sequence[tuple[int, SelectedGate, Demand]],
+    cpus: int,
+    *,
+    host_bytes: int | None,
+    sessions: int,
+    work: Mapping[SelectedGate, float],
+) -> tuple[list[tuple[int, SelectedGate]], Demand] | None:
+    """A comparison with the pytest gates that can run beside it, or ``None``.
+
+    A comparison is bound by memory and leaves CPUs idle. A pytest session
+    keeps its launch width for life, so only a light one joins: at all ``cpus``
+    its workers need less memory than comparison jobs would on the CPUs that
+    the comparison leaves. The batch leaves one Cargo tree of the host free.
+    A member states its demand and belongs to no ordered rule. ``work`` holds
+    the recorded worker-seconds: no gate joins without its record, and the
+    comparison must end before it would end after the members, alone
+    (docs/design/landing_queue.md, "Gates that share a batch").
+    ``sessions`` is how many pytest sessions run at once.
+    """
+    from molt.host_capacity import Demand
+
+    if host_bytes is None or cpus < 2:
+        return None
+    # Plan order ascends by cost, so the last comparison is the longest.
+    comparison = next((e for e in reversed(entries) if e[1].changed_differential), None)
+    if comparison is None:
+        return None
+    ordinal, gate, alone = comparison
+    compared = work.get(gate)
+    if compared is None:
+        return None
+    half = cpus // 2
+    jobs = min(half, alone.cpus)
+    beside = max(jobs * alone.bytes_per_cpu, alone.memory_floor_bytes)
+    members: list[tuple[int, SelectedGate]] = []
+    unit, floors, batch, light = 0, [], None, 0.0
+    for candidate, other, demand in entries:
+        if (
+            not other.pytest
+            or other.rules
+            or other.pytest_grant is not None
+            or not declares_worker_memory(other.argv)
+            or (seconds := work.get(other)) is None
+        ):
+            continue
+        wider = max(unit, demand.bytes_per_cpu)
+        held = sorted([*floors, demand.memory_floor_bytes])[-sessions:]
+        together = max(cpus * wider, sum(held))
+        each = (beside + together + cpus - 1) // cpus
+        # All its members run at once, so all that it asks is its floor.
+        joined = Demand(cpus, each, declared_floor_bytes=cpus * each)
+        if (
+            together >= (cpus - half) * alone.bytes_per_cpu
+            or joined.memory_bytes > host_bytes - LOCAL_CARGO_GATE_BYTES
+        ):
+            continue
+        unit, floors, batch = wider, held, joined
+        light += seconds
+        members.append((candidate, other))
+    # Alone, the comparison can use every CPU that its jobs' memory allows.
+    most = max(jobs, min(alone.cpus, host_bytes // alone.bytes_per_cpu))
+    if batch is None or compared / jobs >= compared / most + light / cpus:
+        return None
+    # The comparison is first, so its jobs' memory is there when it starts.
+    return [(ordinal, gate), *members], batch
 
 
 def cargo_jobs_per_gate(cpus: int, cargo_gates: int) -> int:
@@ -1363,15 +1572,38 @@ def gate_resource_class(gate: SelectedGate) -> str:
     return GATE_RESOURCE_CLASS
 
 
-def _shared_target_order(commands: list[_LocalGateCommand]) -> list[_LocalGateCommand]:
+def shared_cargo_target(
+    ordinal: int, gate: SelectedGate, runtime: GateRuntime
+) -> Path | None:
+    """The Cargo target that ``gate`` shares with other gates of its run.
+
+    ``None``: the gate owns its target (``_run_gate_workspace``).
+    """
+    from molt.default_paths import run_workspace
+
+    environment = runtime.environments[gate.toolchains].environment
+    if run_workspace(environment) is None:
+        return Path(environment.get("CARGO_TARGET_DIR") or runtime.repo / "target")
+    product = runtime.products.get(ordinal)
+    return None if product is None else product.path / "cargo"
+
+
+def _shared_target_order(
+    commands: list[_LocalGateCommand],
+    target: Callable[[int, SelectedGate], Path | None] = lambda _o, _g: Path(),
+) -> list[_LocalGateCommand]:
     """Order shared-target work by its producers instead of one global chain.
 
     Independent rules can overlap with private farm targets. Each rule
     keeps its declared order: a later gate may consume an earlier one's build
     (``runtime-wasm-signatures`` compares the runtime its first gate builds).
     A pytest session merges rules, so it waits for every shared-target build
-    ordered before it (``cost_order`` puts cheap gates first). Isolated targets retain their child-owned admission;
-    failure cancellation still covers every gate of the block. Every pytest
+    ordered before it (``cost_order`` puts cheap gates first). A differential
+    makes no product that another gate reads. A session waits for it only when
+    both write one ``target`` (``shared_cargo_target``): a build there can
+    replace a file between the other's build and its read (HF-1051). By default
+    all gates write one target.
+    Isolated targets retain their child-owned admission; failure cancellation still covers every gate of the block. Every pytest
     session and every `backend = true` gate waits for the backend prebuild
     (``with_backend_prebuild``), whatever its own Cargo access: they admit
     that backend.
@@ -1380,6 +1612,7 @@ def _shared_target_order(commands: list[_LocalGateCommand]) -> list[_LocalGateCo
     first = tuple(c.id for c in commands if c.gate.command == prebuild)
     ordered: list[_LocalGateCommand] = []
     builds: list[str] = []
+    compared: dict[Path, list[str]] = {}
     last: dict[str, str] = {}
     for command in commands:
         if (
@@ -1389,15 +1622,20 @@ def _shared_target_order(commands: list[_LocalGateCommand]) -> list[_LocalGateCo
         ):
             command = replace(command, dependencies=first)
         elif command.gate.shares_cargo_target:
+            path = target(command.ordinal, command.gate)
             if command.gate.pytest:
-                after = tuple(builds)
+                writers = [] if path is None else compared.get(path, [])
+                after = (*builds, *writers)
             else:
                 after = tuple(
                     dict.fromkeys(
                         last[rule] for rule in command.gate.rules if rule in last
                     )
                 )
-                builds.append(command.id)
+                if not command.gate.differential:
+                    builds.append(command.id)
+                elif path is not None:
+                    compared.setdefault(path, []).append(command.id)
                 for rule in command.gate.rules:
                     last[rule] = command.id
             if after:
@@ -1407,14 +1645,19 @@ def _shared_target_order(commands: list[_LocalGateCommand]) -> list[_LocalGateCo
 
 
 def gate_dependency_closure(
-    gates: Sequence[SelectedGate], required: Collection[SelectedGate], *, repo: Path
+    gates: Sequence[SelectedGate],
+    required: Collection[SelectedGate],
+    *,
+    repo: Path,
+    target: Callable[[int, SelectedGate], Path | None] = lambda _o, _g: Path(),
 ) -> tuple[SelectedGate, ...]:
     """Retain a selection and the same shared-target producers as the executor."""
     commands = _shared_target_order(
         [
             _local_command(ordinal, gate, "", repo=repo)
             for ordinal, gate in enumerate(gates, start=1)
-        ]
+        ],
+        target,
     )
     needed = {command.id for command in commands if command.gate in required}
     for command in reversed(commands):
@@ -1426,51 +1669,104 @@ def gate_dependency_closure(
 def _consumed_builds(
     gates: Sequence[tuple[int, SelectedGate]], *, repo: Path
 ) -> frozenset[SelectedGate]:
-    """The gates whose build a later gate of ``gates`` reads.
+    """The backend prebuild, if a later gate of ``gates`` reads its build.
 
-    A pytest session on the shared target waits for every build before it. That
-    is an order between writers: it reads only the backend prebuild.
+    It is the only build whose readers are declared. The order of a rule's gates
+    and the order on a shared target are orders between writers.
     """
     commands = [_local_command(ordinal, gate, "", repo=repo) for ordinal, gate in gates]
-    products = {c.id for c in commands if c.gate.command == backend_prebuild_command()}
     read = {
         build
         for command in _shared_target_order(commands)
         for build in command.dependencies
-        if build in products
-        or not (command.gate.pytest and command.gate.shares_cargo_target)
     }
-    return frozenset(command.gate for command in commands if command.id in read)
+    prebuild = backend_prebuild_command()
+    return frozenset(
+        command.gate
+        for command in commands
+        if command.id in read and command.gate.command == prebuild
+    )
+
+
+def _takes_integration_slot(runtime: GateRuntime) -> bool:
+    """Whether one batch holds the host's integration slot and no share."""
+    return (
+        runtime.mode is LandingMode.PRESUBMIT
+        and runtime.try_run is None
+        and runtime.integration
+    )
 
 
 def _heavy_gate_batches(
     heavy: list[tuple[int, SelectedGate]],
     runtime: GateRuntime,
     host_limit: Callable[[], int],
+    class_bytes: int | None = None,
+    *,
+    collect: bool = False,
 ) -> Iterator[tuple[list[tuple[int, SelectedGate]], Demand | None]]:
+    """The batches of ``heavy`` in order, each with what it asks of the host.
+
+    ``collect`` says that a failed gate stops no other. Only then may gates of
+    different demands share a batch: a failure would cancel its peers. The
+    host's definition must state the CPUs of one batch for this work: a shared
+    batch asks for exactly that many.
+    """
     if not heavy:
         return
-    if (
-        runtime.mode is LandingMode.PRESUBMIT
-        and runtime.try_run is None
-        and runtime.integration
-    ):
+    if _takes_integration_slot(runtime):
         yield heavy, None
         return
 
-    from molt.host_capacity import Demand, cpu_count
+    from molt.host_capacity import HostBudget, cpu_count
 
-    worker_limit = host_limit() if runtime.try_run else farm_worker_limit(cpu_count())
-    demands = (
+    worker_limit = (
+        host_limit()
+        if runtime.try_run
+        else farm_worker_limit(cpu_count(), runtime.batch_cpus)
+    )
+    entries = [
         (
             ordinal,
             gate,
             _gate_work_demand(
-                gate, runtime.repo, worker_limit, runtime.observations.get(gate)
+                gate,
+                runtime.repo,
+                worker_limit,
+                runtime.observations.get(gate),
+                class_bytes=class_bytes,
             ),
         )
         for ordinal, gate in heavy
-    )
+    ]
+    shared = None
+    if collect and runtime.batch_cpus is not None:
+        shared = shared_batch(
+            entries,
+            worker_limit,
+            host_bytes=HostBudget.observe().memory_bytes,
+            sessions=session_limit(runtime.resource_limits, len(entries)),
+            work=runtime.work,
+        )
+    if shared is None:
+        yield from _alike_batches(entries, runtime, worker_limit)
+        return
+    joined = {ordinal for ordinal, _gate in shared[0]}
+    # Where its last gate stands: a session never passes a build before it.
+    last = max(i for i, entry in enumerate(entries) if entry[0] in joined)
+    before = [entry for entry in entries[:last] if entry[0] not in joined]
+    yield from _alike_batches(before, runtime, worker_limit)
+    yield shared
+    yield from _alike_batches(entries[last + 1 :], runtime, worker_limit)
+
+
+def _alike_batches(
+    demands: Sequence[tuple[int, SelectedGate, Demand]],
+    runtime: GateRuntime,
+    worker_limit: int,
+) -> Iterator[tuple[list[tuple[int, SelectedGate]], Demand | None]]:
+    """One batch for each run of neighbours that ask for the same shape."""
+    from molt.host_capacity import Demand
 
     for (memory, floor, _differential, replay), same_memory in groupby(
         demands,
@@ -1506,6 +1802,9 @@ def _heavy_gate_batches(
                 bytes_per_cpu=memory,
                 memory_floor_bytes=floor,
                 minimum_cpus=1,
+                declared_floor_bytes=max(
+                    demand.declared_floor_bytes for _, _, demand in group
+                ),
             ),
         )
 
@@ -1549,24 +1848,76 @@ class GateHistory:
     resources: dict[tuple[str, LandingBackendCargoProfile | None], GateObservation]
 
 
+def _newest_receipts(candidates: Iterable[Path]) -> list[Path]:
+    def modified(path: Path) -> float:
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return 0.0  # Retired since the listing: it hides no other receipt.
+
+    return sorted(candidates, key=modified, reverse=True)[:GATE_COST_RECEIPTS]
+
+
+def _receipt_commands(path: Path) -> list[dict[str, Any]]:
+    """The commands of a receipt. One being written or retired has none."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("commands", [])
+    except (OSError, ValueError):
+        return []
+
+
+def recorded_gate_work(
+    gates: Sequence[SelectedGate], batches: Iterable[Path], *, repo: Path
+) -> dict[SelectedGate, float]:
+    """The worker-seconds of each gate in its newest recorded pass.
+
+    A comparison names other programs in each landing. Its work is the newest
+    passing comparison's job-seconds for one program, times its programs. Only
+    a run with a comparison reads this (``shared_batch``).
+
+    ``batches`` are the receipts of the batches after a run's first, each one
+    directory below the run's own receipt. A run of one gate has none, so it
+    takes no place among the newest runs.
+    """
+    if not any(gate.changed_differential for gate in gates):
+        return {}
+    recorded: dict[str, float] = {}
+    program: float | None = None
+    runs: dict[Path, list[Path]] = {}
+    for path in batches:
+        runs.setdefault(path.parent.parent / path.name, []).append(path)
+    for run in _newest_receipts(runs):
+        for part in (run, *runs[run]):
+            for record in _receipt_commands(part):
+                argv = record.get("argv")
+                if not argv or record.get("status") != GateVerdict.PASSED:
+                    continue
+                if programs := record.get("compared_programs"):
+                    wall = record.get("duration_seconds")
+                    if program is None and wall:
+                        program = wall * record["differential_jobs"] / programs
+                elif seconds := record.get("child_cpu_seconds"):
+                    recorded.setdefault(gate_cost_key(argv), float(seconds))
+    work: dict[SelectedGate, float] = {}
+    for gate in gates:
+        if gate.changed_differential:
+            seconds = program and program * len(gate.differential_programs)
+        else:
+            key = gate_cost_key(_local_command(0, gate, "", repo=repo).argv)
+            seconds = recorded.get(key)
+        if seconds:
+            work[gate] = seconds
+    return work
+
+
 def recorded_gate_history(
     candidates: Iterable[Path], *, commit: str = ""
 ) -> GateHistory:
     """Keep passing durations and measured demand, including closed failed builds."""
     seconds: dict[str, float] = {}
     resources: dict[tuple[str, LandingBackendCargoProfile | None], GateObservation] = {}
-    try:
-        receipts = sorted(
-            candidates, key=lambda path: path.stat().st_mtime, reverse=True
-        )[:GATE_COST_RECEIPTS]
-    except OSError:
-        return GateHistory(seconds, resources)
-    for path in receipts:
-        try:
-            commands = json.loads(path.read_text(encoding="utf-8")).get("commands", ())
-        except (OSError, ValueError):
-            continue  # A receipt being written or retired orders nothing.
-        for record in commands:
+    for path in _newest_receipts(candidates):
+        for record in _receipt_commands(path):
             if not record.get("argv"):
                 continue
             key = gate_cost_key(record["argv"])
@@ -1621,8 +1972,8 @@ def recorded_gate_history(
             wall = record.get("duration_seconds")
             cpus = previous.cpus if previous else None
             if (
-                type(cpu) in (float, int)
-                and type(wall) in (float, int)
+                isinstance(cpu, (float, int))
+                and isinstance(wall, (float, int))
                 and cpu > 0
                 and wall > 0
                 and math.isfinite(cpu / wall)
@@ -1640,6 +1991,58 @@ def recorded_gate_history(
                 else prior,
             )
     return GateHistory(seconds, resources)
+
+
+def gate_resource_key(
+    gate: SelectedGate, *, repo: Path, mode: LandingMode
+) -> tuple[str, LandingBackendCargoProfile | None]:
+    """What a receipt must share with ``gate`` to measure the same work."""
+    argv = _local_command(0, gate, "", repo=repo).argv
+    return "\0".join(argv), backend_cargo_profile(gate, mode)
+
+
+def passed_peaks(
+    gates: Sequence[SelectedGate],
+    receipts: Iterable[Path],
+    *,
+    repo: Path,
+    mode: LandingMode,
+) -> dict[SelectedGate, int]:
+    """The least whole-tree peak of each gate's passes in one host's receipts.
+
+    It reads every receipt that is kept, the later batches of a run included:
+    a pass must not be forgotten while the gate that lost it is still stopped.
+    A gate is its declared command: what one run adds to record its inputs is no
+    part of it."""
+    from tools.test_dependency_graph import without_observation
+
+    least: dict[tuple[str, str | None], int] = {}
+    for path in receipts:
+        try:
+            commands = json.loads(path.read_text(encoding="utf-8")).get("commands", ())
+        except (OSError, ValueError) as exc:
+            # Being written or retired. A lost pass can turn red to unproven.
+            _say(f"    pass history: cannot read {path}: {exc}")
+            continue
+        for record in commands:
+            peak = record.get("peak_rss_bytes")
+            if (
+                record.get("status") == GateVerdict.PASSED.value
+                and record.get("argv")
+                and type(peak) is int
+                and peak > 0
+            ):
+                argv = without_observation(record["argv"])
+                key = "\0".join(argv), record.get("backend_cargo_profile")
+                least[key] = min(peak, least.get(key, peak))
+    found = {}
+    for gate in gates:
+        ran, profile = gate_resource_key(gate, repo=repo, mode=mode)
+        declared = "\0".join(without_observation(ran.split("\0")))
+        peak = least.get((declared, None if profile is None else profile.value))
+        if peak is not None:
+            found[gate] = peak
+    return found
 
 
 def cost_order(
@@ -1671,6 +2074,56 @@ def cost_order(
             if not after[successor]:
                 heapq.heappush(ready, (cost[successor], successor))
     return ordered
+
+
+def _programs_memory_peak(
+    gate: SelectedGate, record: Mapping[str, Any], runtime: GateRuntime
+) -> int | None:
+    """The peak of a post-submit differential whose own guard made every
+    failure: that guard's limit is a part of the gate's grant, so the stop is
+    the grant's and not the programs' (HF-1455).
+
+    Every backend row of a failed program that is no pass must be the guard's
+    typed stop. A program's one ``reason`` cannot say that: a memory stop on
+    WASM hides a wrong answer on native. ``resource_failure`` alone cannot
+    either: it also matches lines that the program printed."""
+    from tools.compat import diff_results
+
+    peak = record.get("peak_rss_bytes")
+    if (
+        runtime.mode is not LandingMode.POSTSUBMIT
+        or not gate.differential
+        or record.get("status") is not GateVerdict.FAILED
+        or type(peak) is not int
+        or "stdout_path" not in record
+    ):
+        return None
+    rows = gate_logs(gate, Path(record["stdout_path"]))["results.jsonl"]
+    try:
+        results = diff_results.load_rows(rows)
+        outcomes = diff_results.outcomes(results)
+    except (OSError, ValueError):
+        return None
+    failed = {
+        program
+        for program, item in outcomes.items()
+        if item.status not in ("passed", "skipped")
+    }
+    stops = [
+        row
+        for row in results
+        if row["record_type"] == "backend"
+        and row["file"] in failed
+        and row.get("raw_status") != "pass"
+    ]
+    if not failed or {row["file"] for row in stops} != failed:
+        return None
+    guard_stopped = all(
+        row.get("resource_failure") == "rss_limit_exceeded"
+        and row.get("rss_limit_exceeded") is True
+        for row in stops
+    )
+    return peak if guard_stopped else None
 
 
 def _closed_memory_peak(
@@ -1724,18 +2177,20 @@ def _observe_attempt(
         return
     verdict = GateVerdict.decide(classified)
     guard = outcome.guard_result
-    if (
-        verdict not in (GateVerdict.PASSED, GateVerdict.FAILED)
-        or (runtime.mode is LandingMode.POSTSUBMIT and verdict is GateVerdict.PASSED)
-        or not guard.descendants_closed
-        or any(guard.dropped_output_bytes or ())
+    if verdict not in (GateVerdict.PASSED, GateVerdict.FAILED) or (
+        runtime.mode is LandingMode.POSTSUBMIT and verdict is GateVerdict.PASSED
     ):
         return
-    from tools.landing_verdicts import record_unit
+    from tools.landing_verdicts import Unobserved, record_unit, record_unobserved
     from tools.molt_dev_policy import PytestGrant
 
+    if not guard.descendants_closed or any(guard.dropped_output_bytes or ()):
+        record_unobserved(
+            gate, ordinal, directory, runtime.observation_commit, Unobserved.OPEN
+        )
+        return
     selection = _open_nodes(gate, runtime)
-    record_unit(
+    unobserved = record_unit(
         gate,
         ordinal,
         directory,
@@ -1752,6 +2207,11 @@ def _observe_attempt(
         pytest=gate_runs_pytest(gate, repo=runtime.repo),
         settled=() if selection is None else selection.settled,
     )
+    if unobserved is not None:
+        record_unobserved(
+            gate, ordinal, directory, runtime.observation_commit, unobserved
+        )
+        return
     if slot := _base_observation(gate, ordinal, runtime):
         path = directory / f"gate-{ordinal:03d}.failure-units.json"
         if path.is_file():
@@ -1896,6 +2356,73 @@ def _write_gate_prerequisites(
         raise DriverError(f"cannot retain prerequisite evidence: {exc}") from exc
 
 
+def _collect_tests(
+    ordinal: int,
+    gate: SelectedGate,
+    runtime: GateRuntime,
+    gate_seconds: list[tuple[float, str]],
+    options: tuple[str, ...] = (),
+) -> None:
+    """Collect ``gate`` before it runs. Raise when the gate cannot run.
+
+    An arm of a comparison goes past a file that does not collect. The gate
+    then runs its other files, and its own report states that file as a
+    failure. ``runtime.uncollected`` tells the run which files those are.
+    """
+    command = gate.collection_command
+    assert command is not None
+    if not _compares(runtime):
+        _run_serial_gate(ordinal, gate, runtime, gate_seconds, collection="collection")
+        return
+    from molt.pytest_junit import PytestOutcome, junit_results
+
+    known: frozenset[str] = frozenset()
+    for directory in ("collection", "collection-whole-files"):
+        report = junit_path(runtime.output_dir / directory, ordinal)
+        collect = with_pytest_options(
+            _whole_collectors(command, known),
+            *options,
+            _PAST_COLLECTION_ERRORS,
+            "-o",
+            "junit_family=xunit1",
+            f"--junitxml={report}",
+            repo=runtime.repo,
+        )
+        try:
+            _run_serial_gate(
+                ordinal,
+                replace(gate, collection_command=collect),
+                runtime,
+                gate_seconds,
+                collection=directory,
+            )
+            return
+        except GateFailure as failure:
+            try:
+                results = junit_results(report, allow_uncollected=True)
+            except ValueError:
+                results = {}
+            found = known | {
+                name
+                for name, result in results.items()
+                if result.outcome is PytestOutcome.UNCOLLECTED
+            }
+            if not found or not failure.clean_closure:
+                raise
+            # 1: every other file collected. 4: the command names a test
+            # inside such a file, so it must name the file whole.
+            if failure.returncode == 1:
+                runtime.uncollected[command] = found
+                runtime.say(
+                    "    did not collect, so its other files run: "
+                    + ", ".join(sorted(found))
+                )
+                return
+            if failure.returncode != 4 or known:
+                raise
+            known = found
+
+
 def _run_selected_phases(
     gates: Sequence[SelectedGate],
     runtime: GateRuntime,
@@ -1928,26 +2455,19 @@ def _run_selected_phases(
         if command in runtime.inventories:
             continue
         inventory = runtime.output_dir / f"gate-{ordinal:03d}.inventory"
-        options = [f"--molt-replay-inventory={inventory}"]
+        options: tuple[str, ...] = (f"--molt-replay-inventory={inventory}",)
         still_open = runtime.output_dir / f"gate-{ordinal:03d}.open.json"
         if gate.settled:
             from molt.file_publication import atomic_write_bytes
 
             settled = runtime.output_dir / f"gate-{ordinal:03d}.settled.json"
             atomic_write_bytes(settled, json.dumps(gate.settled).encode())
-            options += [
+            options += (
                 f"--molt-settled-nodes={settled}",
                 f"--molt-replay-open={still_open}",
-            ]
-        collect = with_pytest_options(command, *options, repo=runtime.repo)
-        _run_serial_gate(
-            ordinal,
-            replace(gate, collection_command=collect),
-            runtime,
-            gate_seconds,
-            collection=True,
-        )
-        digest = inventory.read_text(encoding="ascii")
+            )
+        _collect_tests(ordinal, gate, runtime, gate_seconds, options)
+        digest = inventory.read_text(encoding="ascii") if inventory.is_file() else ""
         if not re.fullmatch("[0-9a-f]{64}", digest):
             raise DriverError("incomplete base collection")
         runtime.inventories[command] = digest
@@ -1956,20 +2476,15 @@ def _run_selected_phases(
                 gate, json.loads(still_open.read_text(encoding="utf-8"))
             )
         ):
-            runtime.open_nodes[command, gate.settled, gate.known] = selection
+            runtime.open_nodes[command, gate.settled, gate.known] = replace(
+                selection, uncollected=command in runtime.uncollected
+            )
     if collections:
         _check_cancellation(runtime)
         workers = min(len(collections), host_limit())
         with ThreadPoolExecutor(max_workers=workers) as executor:
             pending = [
-                executor.submit(
-                    _run_serial_gate,
-                    ordinal,
-                    gate,
-                    runtime,
-                    gate_seconds,
-                    collection=True,
-                )
+                executor.submit(_collect_tests, ordinal, gate, runtime, gate_seconds)
                 for ordinal, gate in collections
             ]
             for selection, result in zip(collections, pending, strict=True):
@@ -1983,6 +2498,17 @@ def _run_selected_phases(
                     # A gate whose tests do not collect cannot run them.
                     failures.append(failure)
                     ordered.remove(selection)
+                    if runtime.observation_commit is not None:
+                        from tools.landing_verdicts import Unobserved, record_unobserved
+
+                        ordinal, gate = selection
+                        record_unobserved(
+                            gate,
+                            ordinal,
+                            runtime.output_dir,
+                            runtime.observation_commit,
+                            Unobserved.COLLECTION,
+                        )
     # A standalone farm exec has no parent integration grant. Even a
     # static command must take its CPU and RAM share when it can run
     # alongside all numbered targets. Preserve the plan's static ordering
@@ -2148,7 +2674,7 @@ def _run_heavy_batches(
     from collections import deque
 
     consumed = _consumed_builds(heavy, repo=runtime.repo)
-    batches = list(_heavy_gate_batches(heavy, runtime, host_limit))
+    collect = keep_going and not runtime.retry_failures
     observe_budget = (
         _postsubmit_budget if postsubmit else host_capacity.HostBudget.observe
     )
@@ -2156,8 +2682,12 @@ def _run_heavy_batches(
     budget = (
         None
         if host_capacity.holds_slot(host_capacity.host_work_dir(runtime.repo))
-        or not (initial_replays or any(demand for _batch, demand in batches))
+        or not (initial_replays or (heavy and not _takes_integration_slot(runtime)))
         else observe_budget()
+    )
+    class_bytes = None if budget is None else budget.memory_bytes
+    batches = list(
+        _heavy_gate_batches(heavy, runtime, host_limit, class_bytes, collect=collect)
     )
 
     def fits(
@@ -2184,20 +2714,27 @@ def _run_heavy_batches(
         tuple[list[tuple[int, SelectedGate]], host_capacity.Demand | None, int | None]
     ] = deque((batch, demand, None) for batch, demand in batches if fits(batch, demand))
 
+    def class_of(lease: Lease | None) -> int | None:
+        """All that the class holds. Inside a caller's slot that is its grant."""
+        if budget is not None:
+            return budget.memory_bytes
+        return None if lease is None else lease.limit_bytes
+
     def replay(
         ordinal: int, gate: SelectedGate, peak: int, lease: Lease | None
     ) -> None:
+        """Run a stopped gate alone with the whole class, so that a second
+        stop measures the class and not the gates beside it."""
+        whole = class_of(lease)
         declared = _gate_work_demand(
-            gate, runtime.repo, 1, runtime.observations.get(gate)
+            gate, runtime.repo, 1, runtime.observations.get(gate), class_bytes=whole
         )
-        # A block may overshoot its grant between guard samples. That
-        # aggregate peak is not a minimum for a one-worker replay. Reserve
-        # headroom only up to the prior grant, keeping the declared floor.
-        required = declared.memory_bytes
-        if lease is not None and lease.limit_bytes is not None:
-            target = GateObservation(peak, None).budget_bytes
-            required = max(required, min(target, lease.limit_bytes))
-        demand = host_capacity.Demand(1, required)
+        demand = host_capacity.Demand(
+            1,
+            declared.bytes_per_cpu,
+            memory_floor_bytes=max(declared.memory_bytes, whole or 0),
+            declared_floor_bytes=declared.declared_floor_bytes,
+        )
         if fits([(ordinal, gate)], demand):
             pending.appendleft(([(ordinal, gate)], demand, peak))
 
@@ -2220,30 +2757,70 @@ def _run_heavy_batches(
                     f"red landing host admission reached its {limit:g} s deadline"
                 )
 
+        # Only a shared batch holds gates of two shapes under one demand.
+        shared = (
+            demand is not None
+            and any(gate.changed_differential for _ordinal, gate in batch)
+            and any(gate.pytest for _ordinal, gate in batch)
+        )
+
+        def on_wait(holder: str) -> None:
+            if shared:
+                serial = list(
+                    _heavy_gate_batches(
+                        [entry for entry in heavy if entry in batch],
+                        runtime,
+                        host_limit,
+                        class_bytes,
+                    )
+                )
+                # Queue again before this ticket goes, so no later arrival
+                # comes first in between.
+                if place is not None:
+                    try:
+                        place.reserve(serial[0][1])
+                    except OSError as exc:
+                        raise GateHandoverFailed(exc, runtime.passed, failures) from exc
+                raise _SharedBatchHeld(holder, serial)
+            runtime.report_phase(TryPhase.WAITING, holder)
+
         runtime.report_phase(TryPhase.WAITING, "the host's gate lease")
-        with host_capacity.host_work_slot(
-            host_capacity.host_work_dir(runtime.repo),
-            label=try_run.label
-            if try_run
-            else f"{runtime.mode.value} gates ({runtime.repo.name})",
-            work=(
-                host_capacity.HostWorkClass.INTEGRATION
-                if demand is None
-                else _batch_work_class(runtime)
-            ),
-            say=runtime.say,
-            clock=try_run.clock if try_run else time.monotonic,
-            demand=demand,
-            observe_budget=observe_budget,
-            check_wait=(
-                check_wait
-                if postsubmit or deadline is not None or try_run is not None
-                else None
-            ),
-            on_wait=lambda holder: runtime.report_phase(TryPhase.WAITING, holder),
-            place=place,
-            custody=runtime.worker_cgroup,
-        ) as admission:
+        with ExitStack() as slot:
+            try:
+                admission = slot.enter_context(
+                    host_capacity.host_work_slot(
+                        host_capacity.host_work_dir(runtime.repo),
+                        label=try_run.label
+                        if try_run
+                        else f"{runtime.mode.value} gates ({runtime.repo.name})",
+                        work=(
+                            host_capacity.HostWorkClass.INTEGRATION
+                            if demand is None
+                            else _batch_work_class(runtime)
+                        ),
+                        say=runtime.say,
+                        clock=try_run.clock if try_run else time.monotonic,
+                        demand=demand,
+                        observe_budget=observe_budget,
+                        check_wait=(
+                            check_wait
+                            if postsubmit or deadline is not None or try_run is not None
+                            else None
+                        ),
+                        on_wait=on_wait,
+                        place=place,
+                        custody=runtime.worker_cgroup,
+                    )
+                )
+            except _SharedBatchHeld as held:
+                # The admission itself refused, so no other job can come
+                # between a check and the lease. The place keeps its arrival.
+                # The class holds the whole batch, so it holds each serial part.
+                runtime.say(f"    host-work: no shared batch beside {held}")
+                pending.extendleft(
+                    reversed([(gates, alone, None) for gates, alone in held.serial])
+                )
+                continue
             runtime.report_phase(TryPhase.RUNNING, "")
             if try_run is not None and admission.waited_seconds >= 1:
                 runtime.say(
@@ -2274,7 +2851,6 @@ def _run_heavy_batches(
                         else output / receipt.name,
                     )
                 continuation += 1
-                collect = keep_going and not runtime.retry_failures
                 try:
                     _run_heavy_gates(
                         remaining, attempt, gate_seconds, host_limit, collect=collect
@@ -2283,21 +2859,46 @@ def _run_heavy_batches(
                 except GateMemoryPressure as stop:
                     if not postsubmit or runtime.cancelled() or not stop.peaks:
                         raise
-                    if first_peak is not None:
-                        # A replay holds its own grant and runs one gate. Preserve
-                        # that whole gate even when its JUnit was never written.
+                    lease = admitted.host_lease
+                    grant = None if lease is None else lease.limit_bytes
+                    whole = class_of(lease)
+                    if first_peak is not None or (
+                        len(remaining) == 1
+                        and lease is not None
+                        and lease.cpus == 1
+                        and grant is not None
+                        and whole is not None
+                        and grant >= whole
+                    ):
+                        # The gate ran alone with one worker and the class, so
+                        # no narrower run is left.
+                        ((ordinal, gate),) = remaining
+                        if (
+                            not keep_going
+                            or grant is None
+                            or set(stop.peaks) != {ordinal}
+                            or gate in consumed
+                        ):
+                            raise
+                        peak = stop.peaks[ordinal]
+                        passed = runtime.passes.get(gate)
+                        if passed is None or passed > grant:
+                            # No run ever fitted here. The stop measures the
+                            # class: it is no verdict on main's commits.
+                            runtime.not_run.append(
+                                NotRun(gate, grant, whole, stopped_bytes=peak)
+                            )
+                            runtime.say(runtime.not_run[-1].diagnostic())
+                            break
+                        # It fitted before, so the product grew: main is red.
+                        # The unit names the whole gate even when its JUnit
+                        # was never written.
                         from tools.landing_verdicts import (
                             GateMemoryStop,
                             record_memory_stop,
                         )
 
-                        ((ordinal, gate),) = remaining
-                        if (
-                            not keep_going
-                            or runtime.observation_commit is None
-                            or set(stop.peaks) != {ordinal}
-                            or gate.command == prebuild
-                        ):
+                        if runtime.observation_commit is None:
                             raise
                         record_memory_stop(
                             gate,
@@ -2305,13 +2906,16 @@ def _run_heavy_batches(
                             attempt.output_dir,
                             runtime.observation_commit,
                             GateMemoryStop(
-                                first_peak,
-                                stop.peaks[ordinal],
+                                first_peak or peak,
+                                peak,
                                 gate.differential
                                 or gate_runs_pytest(gate, repo=runtime.repo),
                             ),
                         )
-                        failure = CandidateFailure(str(stop))
+                        failure = CandidateFailure(
+                            f"{stop}\nstopped at {peak} bytes with a grant of "
+                            f"{grant} bytes; it passed before at {passed} bytes"
+                        )
                         failure.shown = stop.shown
                         failures.append(failure)
                         break
@@ -2900,8 +3504,9 @@ def _run_serial_gate(
     runtime: GateRuntime,
     gate_seconds: list[tuple[float, str]],
     *,
-    collection: bool = False,
+    collection: str | None = None,
 ) -> None:
+    """Run one gate, or its collection with its evidence in ``collection``."""
     if not collection and _settled_base(
         ordinal, gate, runtime, gate_seconds, runtime.output_dir
     ):
@@ -2939,13 +3544,13 @@ def _run_serial_gate(
         details["backend_cargo_profile"] = profile.value
     if collection:
         details["command"] = {"kind": "argv", "argv": list(cmd)}
-    details.update(attempt=1, directory="collection" if collection else ".")
+    details.update(attempt=1, directory=collection or ".")
     runtime.progress.emit(f"{phase}_started", **details)
     rc = None
     outcome: GateOutcome | None = None
     classified: dict[str, Any] = {}
     streams, stream_error = prepare_gate_streams(
-        runtime.output_dir / "collection" if collection else runtime.output_dir,
+        runtime.output_dir / collection if collection else runtime.output_dir,
         ordinal,
     )
     record = stream_record(streams, stream_error)
@@ -3254,6 +3859,8 @@ class OpenNodes:
     # Every other collected node, sorted: the candidate passed it, or a mark
     # stops it here. No partial replay runs one.
     settled: tuple[str, ...]
+    # The base has files that do not collect. Only a run states them.
+    uncollected: bool = False
 
     @classmethod
     def read(
@@ -3317,7 +3924,12 @@ def _settled_base(
     run to reuse.
     """
     selection = _open_nodes(gate, runtime)
-    if selection is None or selection.nodes or runtime.observation_commit is None:
+    if (
+        selection is None
+        or selection.nodes
+        or selection.uncollected
+        or runtime.observation_commit is None
+    ):
         return False
     from tools.landing_verdicts import record_settled
 
@@ -3519,7 +4131,8 @@ def _run_executor_block(
         [
             _local_command(ordinal, gate, cell, repo=runtime.repo)
             for ordinal, gate in gates
-        ]
+        ],
+        lambda ordinal, gate: shared_cargo_target(ordinal, gate, runtime),
     )
     outcomes: dict[str, GateOutcome | BaseException] = {}
     receipt_path = (
@@ -3548,17 +4161,13 @@ def _run_executor_block(
         )
     )
     cargo_jobs = None
-    pytest_cpu_budget = None
-    worker_share = 1
+    shares = worker_share = 1
     if lease is not None:
-        # Reserve a share for the non-pytest gates before dividing the remaining
-        # CPUs among the concurrent pytest sessions.
-        worker_share = max(1, lease.cpus // plan.executor_max_workers)
-        occupied = min(
-            sum(not command.data["pytest"] for command in commands),
-            plan.executor_max_workers - 1,
-        )
-        pytest_cpu_budget = max(1, lease.cpus - occupied * worker_share)
+        # One share for each gate that is no pytest session, and one for the
+        # sessions together. The executor keeps the first until those gates end.
+        fixed = sum(not command.data["pytest"] for command in commands)
+        shares = min(plan.executor_max_workers, fixed + (fixed < len(commands)))
+        worker_share = max(1, lease.cpus // shares)
         cargo_jobs = cargo_jobs_per_gate(
             lease.cpus,
             min(
@@ -3569,6 +4178,14 @@ def _run_executor_block(
                 ),
             ),
         )
+
+    def command_cpus(command: _LocalGateCommand) -> int:
+        """What a gate that is no pytest session takes of the lease."""
+        if lease is None:
+            return 0
+        if command.gate.differential:
+            return differential_workers(command.gate, worker_share)
+        return worker_share
 
     def run_command(
         _plan: Any,
@@ -3635,6 +4252,9 @@ def _run_executor_block(
                 overrides[host_capacity.MEMORY_SLICE_ENV] = str(ledger.budget_kb * 1024)
             elif allocation.memory_bytes is not None:
                 overrides[host_capacity.MEMORY_SLICE_ENV] = str(allocation.memory_bytes)
+            if command.gate.differential and shares > 1:
+                # The harness multiplies this by its own jobs.
+                overrides[host_capacity.SHARED_JOBS_ENV] = str(shares)
             environment = runtime.environment_for(command.gate, profile).overlay(
                 overrides
             )
@@ -3751,6 +4371,10 @@ def _run_executor_block(
             record["peak_rss_bytes"] = outcome.peak_rss_bytes
             if outcome.build_growth_bytes is not None:
                 record["build_growth_bytes"] = outcome.build_growth_bytes
+            if command.gate.changed_differential and streams is not None:
+                record["compared_programs"] = programs_compared(
+                    command.gate, streams[0]
+                )
             record["returncode"] = outcome.returncode
             record["dropped_output_bytes"] = outcome.guard_result.dropped_output_bytes
             launched = False
@@ -3823,7 +4447,7 @@ def _run_executor_block(
         if collect
         else proof_executor.FailurePolicy.CANCEL_REMAINING,
         granted_memory_bytes=memory_budget,
-        granted_cpus=pytest_cpu_budget,
+        granted_cpus=None if lease is None else lease.cpus,
         # A block's only command (a rerun alone) takes the whole budget.
         distribute_spare_memory=(
             runtime.mode is LandingMode.POSTSUBMIT or len(commands) == 1
@@ -3840,7 +4464,11 @@ def _run_executor_block(
         _cache_disposition=lambda _command: "none",
         _pytest_memory_floor=lambda command: (
             _gate_work_demand(
-                command.gate, runtime.repo, 1, runtime.observations.get(command.gate)
+                command.gate,
+                runtime.repo,
+                1,
+                runtime.observations.get(command.gate),
+                class_bytes=memory_budget,
             ).memory_floor_bytes
         ),
         _pytest_worker_bytes=lambda command: pytest_allocation_request(
@@ -3851,15 +4479,26 @@ def _run_executor_block(
         )[2],
         _command_memory_bytes=lambda command: (
             _gate_work_demand(
-                command.gate, runtime.repo, 1, runtime.observations.get(command.gate)
+                command.gate,
+                runtime.repo,
+                worker_share,
+                runtime.observations.get(command.gate),
+                class_bytes=memory_budget,
             ).memory_bytes
         ),
+        _command_cpus=command_cpus,
     )
     wall = time.monotonic() - block_started
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     records = {record["id"]: record for record in receipt.get("commands", ())}
     for record in records.values():
         record["status"] = GateVerdict.decide(record)
+    program_peaks: dict[str, int] = {}
+    for command in commands:
+        peak = _programs_memory_peak(command.gate, records.get(command.id, {}), runtime)
+        if peak is not None:
+            program_peaks[command.id] = peak
+            records[command.id]["status"] = GateVerdict.REFUSED
 
     def stopped(where: str) -> DriverError:
         # The runner, not the candidate, stopped the block.
@@ -3924,7 +4563,9 @@ def _run_executor_block(
         if verdict in (GateVerdict.REFUSED, GateVerdict.FAILED):
             if verdict is GateVerdict.REFUSED:
                 control_failures.append(f"at {shown}: {record.get('failure_reason')}")
-                peak = _closed_memory_peak(outcome, record, command.gate, runtime)
+                peak = program_peaks.get(command.id) or _closed_memory_peak(
+                    outcome, record, command.gate, runtime
+                )
                 if peak is not None:
                     memory_stops.append(shown)
                     peaks[command.ordinal] = peak

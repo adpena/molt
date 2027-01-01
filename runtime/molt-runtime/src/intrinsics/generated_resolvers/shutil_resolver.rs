@@ -13,10 +13,8 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_shutil_copytree" => Some(crate::molt_shutil_copytree as *const ()),
         "molt_shutil_disk_usage" => Some(crate::molt_shutil_disk_usage as *const ()),
         "molt_shutil_get_terminal_size" => Some(crate::molt_shutil_get_terminal_size as *const ()),
-        "molt_shutil_make_archive" => Some(crate::molt_shutil_make_archive as *const ()),
         "molt_shutil_move" => Some(crate::molt_shutil_move as *const ()),
         "molt_shutil_rmtree" => Some(crate::molt_shutil_rmtree as *const ()),
-        "molt_shutil_unpack_archive" => Some(crate::molt_shutil_unpack_archive as *const ()),
         _ => None,
     }
 }

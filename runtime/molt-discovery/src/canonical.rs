@@ -219,6 +219,12 @@ impl PrivateNames<'_> {
                 type_params,
                 value,
             } => {
+                if let Node::Name { id: alias, .. } = self.tree.node(*name)
+                    && self.mangle(alias).is_some()
+                {
+                    let alias = alias.clone();
+                    self.tree.definition_names.insert(id, alias);
+                }
                 self.visit(*name);
                 self.visit_all(type_params);
                 self.visit(*value);
@@ -242,7 +248,7 @@ impl PrivateNames<'_> {
                         if let Some(parameters) = &mut self.type_parameters {
                             parameters.insert(name.clone());
                         }
-                        self.resolve(name);
+                        self.resolve_definition(id, name);
                     }
                     _ => {}
                 }

@@ -79,6 +79,7 @@ def test_required_build_owned_stdlib_is_validated_without_late_cache_copy(
         warnings=[],
         stdlib_obj_path=source,
         stdlib_object_cache_key="expected",
+        source_digests=bytes(20),
     )
     assert admitted == [source]
     assert prepared is None and failure == 2

@@ -75,7 +75,10 @@ class GateTimeout:
 
 @dataclass(frozen=True, slots=True)
 class GateMemoryStop:
-    """The same owned gate exceeded its grant twice, including an isolated replay."""
+    """A gate exceeded its grant alone, and has passed within that grant before.
+
+    ``replay_peak_bytes`` is the stop that decided. A gate that ran alone with
+    one worker from the start has no other stop, so both peaks are that one."""
 
     first_peak_bytes: int
     replay_peak_bytes: int
@@ -104,7 +107,30 @@ class ProgramFailure:
     program: str
 
 
-Observation = str | ResourceObservation | CargoFailure | ProgramFailure | None
+@dataclass(frozen=True, slots=True)
+class Uncollected:
+    """A test file, or a class of one, that pytest could not collect.
+
+    None of its tests ran, so none of them passed, failed or was lost."""
+
+    uncollected: str
+
+
+Observation = (
+    str | ResourceObservation | CargoFailure | ProgramFailure | Uncollected | None
+)
+
+
+class Unobserved(StrEnum):
+    """Why a gate that ran left no observation that both arms can state."""
+
+    OPEN = "its processes or its output did not close"
+    COLLECTION = "its tests did not collect, and pytest named no file"
+    REPORT = "its test report is missing or incomplete"
+    PROGRAM = "a program ended without a comparison"
+    CHANGED_PROGRAM = "a changed program is red, and it can be red for a new reason"
+    OUTPUT = "it printed nothing"
+    CONTRADICTION = "its exit code and its results disagree"
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,7 +161,8 @@ class FailureId:
                 cell,
                 asdict(evidence)
                 if isinstance(
-                    evidence, ResourceObservation | CargoFailure | ProgramFailure
+                    evidence,
+                    ResourceObservation | CargoFailure | ProgramFailure | Uncollected,
                 )
                 else evidence,
             ],
@@ -196,6 +223,16 @@ class Unit:
             for f in self.failures
         ):
             return True
+        if isinstance(observation, Uncollected):
+            # Any result of one of its tests shows that it collects here.
+            return any(
+                node.startswith(f"{observation.uncollected}::")
+                for node in (
+                    *self.passed_tests,
+                    *self.skipped_tests,
+                    *(f.subject for f in self.failures),
+                )
+            )
         if isinstance(observation, CargoFailure):
             return (
                 failure.subject == gate_key(self.gate)
@@ -617,7 +654,8 @@ def reported_nodes(
     that a probe decides, can give the base's collection another set than its
     run would have. So the base runs whole when it did not collect a node the
     candidate reported and did not pass. A file in ``added`` does not exist on
-    the base; its nodes are not expected there.
+    the base; its nodes are not expected there. A file that the candidate
+    could not collect is no node.
     """
     return frozenset(
         node
@@ -626,7 +664,11 @@ def reported_nodes(
         for node in (
             *unit.passed_tests,
             *unit.skipped_tests,
-            *(failure.subject for failure in unit.failures),
+            *(
+                failure.subject
+                for failure in unit.failures
+                if not isinstance(failure.observation, Uncollected)
+            ),
         )
         if node.partition("::")[0] not in added
     )
@@ -1103,8 +1145,11 @@ def compare_selection(
                 "differential programs did not pass: " + ", ".join(sorted(missing)),
             )
     if {u.gate for u in after if u.failures} != set(failed):
+        silent = set(failed).difference(u.gate for u in after if u.failures)
         return Decision(
-            Outcome.UNDECIDED, "candidate failures lack complete observations"
+            Outcome.UNDECIDED,
+            "candidate failures lack complete observations"
+            + _unobserved_detail(silent, (root for root, _ in outputs), head),
         )
 
     def changed(status: str) -> set[str]:
@@ -1301,7 +1346,12 @@ def compare_selection(
     if not set(replay) <= executed or {
         u.gate for u in before if u.failures
     } != executed.difference(passed):
-        return Decision(Outcome.UNDECIDED, "base failures lack complete observations")
+        silent = executed.difference(passed, (u.gate for u in before if u.failures))
+        return Decision(
+            Outcome.UNDECIDED,
+            "base failures lack complete observations"
+            + _unobserved_detail(silent, (run.output_dir for run in base_runs), base),
+        )
     for gate in replay:
         seen = {u.pytest_grant for u in before if u.gate == gate}
         if not seen:
@@ -1538,6 +1588,22 @@ def _compare_observations(
         for f in u.failures
     }
     verdict = RedVerdict(base, tuple(failures.values()), tuple(failures))
+    # A file that does not collect has no test ID to retire and no pass to
+    # lose. Its failure ends when the file collects, or when the file is gone.
+    uncollected = {f for f in failures if isinstance(f.observation, Uncollected)}
+    files = sorted({f.subject.partition("::")[0] for f in uncollected})
+    present = (
+        set(
+            git._run(
+                ["ls-tree", "-r", "-z", "--name-only", head, "--", *files]
+            ).stdout.split("\0")
+        )
+        if files
+        else set()
+    )
+    deleted = {
+        f.subject for f in uncollected if f.subject.partition("::")[0] not in present
+    }
     pairs = []
     retired_rust: list[str] = []
     missing: set[str] = set()
@@ -1572,7 +1638,15 @@ def _compare_observations(
             return Decision(Outcome.UNDECIDED, "previously passing programs missing")
         missing.update(lost)
         pairs.append((prior, paired, lost))
-    outcomes = absent_tests(git, base, head, verdict, missing_passes=frozenset(missing))
+    outcomes = absent_tests(
+        git,
+        base,
+        head,
+        verdict._replace(
+            failures=tuple(v for f, v in failures.items() if f not in uncollected)
+        ),
+        missing_passes=frozenset(missing),
+    )
     answers = _answered_passes(git, base, head, pairs, after, outcomes)
     answered = {(answer.cell, name) for answer in answers for name in answer.lost}
     accepted = [
@@ -1650,8 +1724,10 @@ def _compare_observations(
     }
     for prior, paired, _ in pairs:
         for failure in prior.failures:
-            if absent.get(failure.subject) is None and not any(
-                coverage(u).covers(failure) for u in paired
+            if (
+                failure.subject not in deleted
+                and absent.get(failure.subject) is None
+                and not any(coverage(u).covers(failure) for u in paired)
             ):
                 return Decision(
                     Outcome.UNDECIDED,
@@ -1666,6 +1742,7 @@ def _compare_observations(
         uncovered=(),
         observations=map(coverage, after),
         absent=absent,
+        deleted=deleted,
     )
 
 
@@ -1677,12 +1754,14 @@ def decide(
     uncovered: Sequence[MainFailure],
     observations: Iterable[Unit],
     absent: Mapping[str, Retirement | None],
+    deleted: Collection[str] = (),
     incomplete: bool = False,
 ) -> Decision:
     """Admit a complete selection that preserves passes and adds no failure.
 
     A historical report may require replay but cannot excuse a failure.
-    Only a certified retirement can discharge an absent test.
+    Only a certified retirement can discharge an absent test. ``deleted``
+    names what did not collect on the base and left the tree with its file.
     """
     if incomplete:
         return Decision(Outcome.UNDECIDED, "the selected run is incomplete")
@@ -1729,7 +1808,9 @@ def decide(
         if f.kind is FailureKind.TEST and (ruling := absent.get(f.subject)) is not None
     }
     if candidate_ids <= base_ids and any(
-        f.receipt_key() not in retired and not any(unit.covers(f) for unit in units)
+        f.receipt_key() not in retired
+        and f.subject not in deleted
+        and not any(unit.covers(f) for unit in units)
         for f in before
     ):
         return Decision(
@@ -1741,7 +1822,10 @@ def decide(
         for f in remaining - before
         for old in before
         if f.identity() == old.identity()
-    )
+    ) + [
+        f"{name} did not collect on the base, and its file is deleted"
+        for name in sorted(deleted)
+    ]
     try:
         change = FailureChange.compare(base_ids, candidate_ids)
     except ValueError as error:
@@ -1792,8 +1876,10 @@ def record_unit(
     base_replay: bool = False,
     pytest_grant: PytestGrant | None = None,
     settled: Sequence[str] = (),
-) -> None:
+) -> Unobserved | None:
     """Bind the executor to the closed attempt alongside its existing streams.
+
+    Returns why the attempt has no observation, or None when it wrote one.
 
     ``settled`` are the collected nodes a partial base replay did not run. The
     observation reports them as not run (``record_settled``)."""
@@ -1808,15 +1894,20 @@ def record_unit(
         report = junit_path(directory, ordinal)
         try:
             results = junit_results(
-                report, require_complete=True, allow_setup_errors=base_replay
+                report,
+                require_complete=True,
+                allow_setup_errors=base_replay,
+                allow_uncollected=True,
             )
         except ValueError:
-            return
+            return Unobserved.REPORT
         for node, result in results.items():
             if result.outcome is PytestOutcome.PASSED:
                 called.append(node)
             elif result.outcome is PytestOutcome.SKIPPED:
                 skipped.append(node)
+            elif result.outcome is PytestOutcome.UNCOLLECTED:
+                failures.append((node, asdict(Uncollected(node))))
             elif result.outcome is PytestOutcome.FAILED:
                 if (call := result.failure) is None:
                     failures.append((node, None))
@@ -1833,7 +1924,7 @@ def record_unit(
         try:
             outcomes = diff_results.outcomes(diff_results.load_rows(path))
         except ValueError:
-            return
+            return Unobserved.REPORT
         # CPython itself exits 1 on the program, and the test compares no
         # error text. On a closed base run that is a red program like a
         # mismatch, and the candidate must pass it. If the base exit was a
@@ -1855,13 +1946,13 @@ def record_unit(
             )
             for case, result in outcomes.items()
         ):
-            return
+            return Unobserved.PROGRAM
         failed = rejected | {
             case for case, result in outcomes.items() if result.status == "failed"
         }
         if passed:
             if failed:
-                return
+                return Unobserved.CONTRADICTION
             called = sorted(
                 case for case, result in outcomes.items() if result.status == "passed"
             )
@@ -1876,7 +1967,7 @@ def record_unit(
                 # A presubmit differential gate holds only programs the
                 # candidate changed. Its red program is new source, which
                 # can be red for a new reason: it matches no base failure.
-                return
+                return Unobserved.CHANGED_PROGRAM
             else:
                 # A complete base result names each red program, as libtest
                 # names each red Rust test. Land92 passed 31 gates and was
@@ -1897,7 +1988,7 @@ def record_unit(
             with (directory / f"{name}.stdout.log").open(encoding="utf-8") as stream:
                 cases = cargo_cases(stream, gate.argv)
         except (OSError, ValueError):
-            return
+            return Unobserved.REPORT
         called = sorted(test for test, status in cases.items() if status == "pass")
         skipped = sorted(t for t, status in cases.items() if status == "ignored")
         for test, status in cases.items():
@@ -1912,13 +2003,13 @@ def record_unit(
                 for suffix in ("stdout", "stderr")
             ]
         except OSError:
-            return
+            return Unobserved.OUTPUT
         if not any(streams):
-            return
+            return Unobserved.OUTPUT
         failures.append((gate_key(gate), _digest(streams, repo, output)))
     expected_exit = 0 if passed else 101 if _cargo_test(gate) else 1
     if bool(failures) == passed or returncode != expected_exit:
-        return
+        return Unobserved.CONTRADICTION
     _write_unit(
         gate,
         directory,
@@ -1929,6 +2020,41 @@ def record_unit(
         called,
         skipped=skipped,
         pytest_grant=pytest_grant,
+    )
+    return None
+
+
+def record_unobserved(
+    gate: SelectedGate, ordinal: int, directory: Path, commit: str, reason: Unobserved
+) -> None:
+    """State beside the gate's streams why it left no observation."""
+    from molt.file_publication import atomic_write_bytes
+
+    directory.mkdir(parents=True, exist_ok=True)
+    record = {"commit": commit, "gate": gate.record(), "unobserved": reason}
+    atomic_write_bytes(
+        directory / f"gate-{ordinal:03d}.unobserved.json",
+        json.dumps(record, sort_keys=True).encode(),
+    )
+
+
+def _unobserved_detail(
+    gates: Collection[SelectedGate], outputs: Iterable[Path], commit: str
+) -> str:
+    """Each gate without an observation, and the reason its run recorded."""
+    from tools.molt_dev_gates import display, gate_evidence_directories
+
+    reasons: dict[SelectedGate, Unobserved] = {}
+    for output in outputs:
+        for directory in gate_evidence_directories(output):
+            for path in directory.glob("gate-*.unobserved.json"):
+                record = json.loads(path.read_bytes())
+                if record["commit"] == commit:
+                    gate = SelectedGate.from_record(record["gate"])
+                    reasons[gate] = Unobserved(record["unobserved"])
+    return "".join(
+        f"\n{display(gate.command)}: {reasons.get(gate, 'no reason recorded')}"
+        for gate in sorted(gates, key=lambda gate: display(gate.command))
     )
 
 
@@ -2057,6 +2183,8 @@ def _read_observation(
             return CargoFailure(test)
         case {"program": str(program)} if kind is FailureKind.GATE and program:
             return ProgramFailure(program)
+        case {"uncollected": str(collector)} if kind is FailureKind.TEST and collector:
+            return Uncollected(collector)
         case {
             "first_peak_bytes": int(first),
             "replay_peak_bytes": int(replay),

@@ -69,6 +69,8 @@ pub(super) struct Declaration<'a> {
     pub(super) module_scope: bool,
     pub(super) method: bool,
     pub(super) has_docstring: bool,
+    pub(super) type_parameters: bool,
+    pub(super) nested: bool,
     pub(super) name: &'a [u8],
     pub(super) qualname: &'a [u8],
     pub(super) filename: &'a [u8],
@@ -88,15 +90,14 @@ impl<'a> Declaration<'a> {
         let keyword_only = reader.word()?;
         let execution = CodeExecutionKind::decode(u64::from(reader.byte()?))?;
         let flags = reader.byte()?;
-        if flags & !63 != 0 {
-            return None;
-        }
         let vararg = flags & 1 != 0;
         let varkw = flags & 2 != 0;
         let future_annotations = flags & 4 != 0;
         let module_scope = flags & 8 != 0;
         let method = flags & 16 != 0;
         let has_docstring = flags & 32 != 0;
+        let type_parameters = flags & 64 != 0;
+        let nested = flags & 128 != 0;
         let name = reader.string()??;
         let qualname = reader.string()??;
         let filename = reader.string()??;
@@ -117,6 +118,8 @@ impl<'a> Declaration<'a> {
             module_scope,
             method,
             has_docstring,
+            type_parameters,
+            nested,
             name,
             qualname,
             filename,

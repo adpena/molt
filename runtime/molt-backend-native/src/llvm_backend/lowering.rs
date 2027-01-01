@@ -109,6 +109,10 @@ impl LlvmLoweringError {
     pub fn diagnostics(&self) -> &[String] {
         &self.diagnostics
     }
+
+    pub(crate) fn into_diagnostics(self) -> Vec<String> {
+        self.diagnostics
+    }
 }
 
 #[cfg(feature = "llvm")]

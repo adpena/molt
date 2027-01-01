@@ -404,7 +404,7 @@ def test_runtime_seeded_builtins_facade_uses_auditable_canonical_resolver() -> N
         {"builtins": path}, target_python=module._DEFAULT_TARGET_PYTHON_VERSION
     )
     assert classification.statuses["builtins"] == "intrinsic-backed"
-    assert "molt_compile_builtin" in classification.used_intrinsics["builtins"]
+    assert "molt_input_builtin" in classification.used_intrinsics["builtins"]
 
 
 @pytest.mark.parametrize(

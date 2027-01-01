@@ -306,7 +306,8 @@ fn mapping_method_as_list(o: u64, name: &std::ffi::CStr) -> u64 {
         }
         let result = unsafe { call_callable0(_py, method) };
         dec_ref_bits(_py, method);
-        crate::object::mapping_merge::output_as_list(_py, o, name.to_bytes(), result).unwrap_or(0)
+        crate::object::mapping_merge::output_as_list(_py, o, &name.to_string_lossy(), result)
+            .unwrap_or(0)
     })
 }
 

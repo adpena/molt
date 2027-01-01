@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 from typing import Literal
 
-from molt import custody_layout
+from molt import custody_layout, input_report
 from molt.default_paths import executable_environment_value, expand_user_path
 
 from molt.dx import (
@@ -305,6 +305,8 @@ def _observe_provenance_path(
 ) -> _PathIdentity:
     key = os.path.normcase(os.path.abspath(path))
     if key not in observations:
+        # The state of a search directory or an SDK sysroot admits a tool.
+        input_report.report_probe(key)
         observations[key] = _directory_identity(path)
     return observations[key]
 

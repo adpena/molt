@@ -22,26 +22,21 @@ impl Given {
     }
 }
 
-/// The closed list of transfers that give nothing: the operation raises.
+/// Why a call cannot bind. Only a missing formal can bind later.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Raise {
-    /// Only a type has definitions.
-    NoType,
     /// The operands cannot bind to the callable's signature.
     Arguments,
     /// A required formal whose default could still be assigned.
     Missing(u32),
-    NoText,
-    InvalidAnchor,
-    /// `super(C, x)` refuses an `x` that is no instance of `C`.
-    NoInstance,
 }
 
 /// What a transfer says of the result of its constraint.
 #[must_use]
 pub(super) enum Flow {
     Given(Given),
-    Raises(#[allow(dead_code)] Raise),
+    /// The operation gives nothing, because it raises.
+    Raises,
     /// The constraint already met this object.
     Before,
     /// Only for a constraint with no result: else it means no rule.
@@ -56,10 +51,16 @@ impl From<Given> for Flow {
 
 impl Flow {
     pub(super) fn reaches(&self, dst: u32) -> bool {
+        self.unreached(|| Some(dst)).is_none()
+    }
+
+    /// A repeated transfer or a proved exception discharges the result
+    /// without looking up the destination at its call site.
+    pub(super) fn unreached(&self, destination: impl FnOnce() -> Option<u32>) -> Option<u32> {
         match self {
-            Flow::Given(given) => given.0 == dst,
-            Flow::Raises(_) | Flow::Before => true,
-            Flow::Effect => false,
+            Flow::Raises | Flow::Before => None,
+            Flow::Given(given) => destination().filter(|&dst| given.0 != dst),
+            Flow::Effect => destination(),
         }
     }
 }
@@ -297,7 +298,7 @@ impl Solver<'_> {
     fn rejects_arguments(&self, callee: u32, site: CallSite<'_>) -> bool {
         let arguments = &site.module.extent.arguments[site.arguments.range()];
         if self.kind[callee as usize] == Kind::Native
-            && self.import_calls.rejects(
+            && self.rejects_import(
                 self.a[callee as usize],
                 Run {
                     start: site.module.argument + site.arguments.start,
@@ -472,6 +473,13 @@ impl Solver<'_> {
 
     /// A container that no store reached.
     fn empty(&self, object: u32) -> bool {
+        // Nobody can change the items of a tuple, so its display has them
+        // also when unseen code holds it. `iterate` reads the same items.
+        if let Some((module, Site::Tuple(_, items))) = self.display(object) {
+            let row = &self.modules[module];
+            let mut items = items.range().map(|i| row.extent.elements[i]);
+            return items.all(|item| self.nothing(row.value + item));
+        }
         self.kind[object as usize] == Kind::Container && self.unbound(object, self.words.rest)
     }
 

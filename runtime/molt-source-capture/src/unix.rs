@@ -6,13 +6,14 @@ use std::path::{Component, Path};
 use crate::capture::{outside_root, rooted_components};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct FileGeneration {
+pub struct FileGeneration {
     device: u64,
-    inode: u64,
-    mode: u32,
-    pub(super) size: u64,
-    mtime: (i64, i64),
-    ctime: (i64, i64),
+    pub inode: u64,
+    pub mode: u32,
+    pub size: u64,
+    /// Seconds and nanoseconds, as in `ctime`.
+    pub mtime: (i64, i64),
+    pub ctime: (i64, i64),
 }
 
 impl FileGeneration {

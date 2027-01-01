@@ -1,5 +1,7 @@
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::class_type_name;
 use crate::call::ExceptionBaselineGuard;
 use crate::call::type_policy::{
     InitArgPolicy, resolved_callable_identity, resolved_constructor_init_policy,
@@ -8,9 +10,9 @@ use crate::call::{StaticmethodCallTarget, require_call_attr, resolve_staticmetho
 use crate::{
     MoltObject, PtrDropGuard, PyToken, TYPE_ID_BOUND_METHOD, TYPE_ID_FUNCTION,
     TYPE_ID_GENERIC_ALIAS, TYPE_ID_TYPE, TYPE_ID_WEAKREF, call_builtin_type_if_needed,
-    call_function_obj_vec, class_attr_lookup_raw_mro, class_name_for_error, dec_ref_bits,
-    exception_pending, generic_alias_origin_bits, molt_call_bind_attached_body, obj_from_bits,
-    object_type_id, ptr_from_bits, raise_exception, raise_not_callable,
+    call_function_obj_vec, class_attr_lookup_raw_mro, dec_ref_bits, exception_pending,
+    generic_alias_origin_bits, molt_call_bind_attached_body, obj_from_bits, object_type_id,
+    ptr_from_bits, raise_exception, raise_not_callable,
 };
 
 #[inline]
@@ -32,12 +34,10 @@ unsafe fn call_type_via_bind(_py: &PyToken<'_>, call_bits: u64, args: &[u64]) ->
                 return raise_not_callable(_py, call_obj);
             };
             if object_type_id(call_ptr) == TYPE_ID_TYPE {
-                let new_name_bits = crate::NameId::DunderNew.bits(_py);
-                let new_bits = match class_attr_lookup_raw_mro(_py, call_ptr, new_name_bits) {
-                    Ok(value) => value,
-                    Err(()) => return MoltObject::none().bits(),
+                use crate::object::class_storage::ClassConstructor;
+                let Ok(constructor) = ClassConstructor::sealed(_py, call_ptr) else {
+                    return MoltObject::none().bits();
                 };
-                let new_identity = resolved_callable_identity(new_bits);
                 let init_name_bits = crate::NameId::DunderInit.bits(_py);
                 let init_bits = match class_attr_lookup_raw_mro(_py, call_ptr, init_name_bits) {
                     Ok(value) => value,
@@ -45,12 +45,15 @@ unsafe fn call_type_via_bind(_py: &PyToken<'_>, call_bits: u64, args: &[u64]) ->
                 };
                 if matches!(
                     resolved_constructor_init_policy(
-                        new_identity,
+                        constructor,
                         resolved_callable_identity(init_bits)
                     ),
                     InitArgPolicy::RejectConstructorArgs
                 ) {
-                    let class_name = class_name_for_error(call_bits);
+                    if crate::object::class_storage::refuse_instantiation(_py, call_ptr) {
+                        return MoltObject::none().bits();
+                    }
+                    let class_name = class_type_name(_py, TypeNameForm::TpName200, call_bits);
                     let msg = format!("{class_name}() takes no arguments");
                     return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                 }

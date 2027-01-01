@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +20,8 @@ pub use ty_module_resolver::ModuleName;
 use ty_module_resolver::{FallibleStrategy, SearchPathSettings, SearchPathSettingsError};
 
 use crate::TargetMinor;
+
+mod frozen_sources_generated;
 
 #[salsa::db]
 #[derive(Clone)]
@@ -51,8 +54,13 @@ impl ty_module_resolver::Db for ResolverDb {}
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum FilesystemProvider {
-    Source { file: PathBuf, is_package: bool },
+    Source {
+        file: PathBuf,
+        is_package: bool,
+    },
     Namespace(Vec<PathBuf>),
+    /// A compiled module that the target's Python loads.
+    Extension(PathBuf),
     Absent,
 }
 
@@ -78,6 +86,11 @@ pub struct FileEntry {
 pub enum LookupError {
     InvalidPackageRule(String),
     InvalidPackageAlias(String),
+    FrozenConflict(String),
+    MissingFrozenSource {
+        name: String,
+        path: PathBuf,
+    },
     NonUtf8Path(PathBuf),
     EntryFile {
         path: PathBuf,
@@ -91,6 +104,12 @@ impl fmt::Display for LookupError {
         match self {
             Self::InvalidPackageRule(name) => write!(out, "invalid lookup package root {name:?}"),
             Self::InvalidPackageAlias(name) => write!(out, "invalid lookup package alias {name:?}"),
+            Self::FrozenConflict(name) => write!(out, "conflicting frozen source for {name}"),
+            Self::MissingFrozenSource { name, path } => write!(
+                out,
+                "missing frozen source for {name} at {}",
+                path.display()
+            ),
             Self::NonUtf8Path(path) => write!(out, "non-UTF-8 resolver path {}", path.display()),
             Self::EntryFile { path, error } => {
                 write!(out, "cannot select entry file {}: {error}", path.display())
@@ -118,8 +137,10 @@ pub struct SearchPlan {
     packages: BTreeMap<(ModuleName, SearchExtent), RootOrder>,
     orders: Vec<Vec<PathBuf>>,
     aliases: Vec<(ModuleName, PathBuf)>,
+    frozen: &'static [(&'static str, &'static str)],
     withheld: BTreeSet<ModuleName>,
     entry_excluded_root: Option<PathBuf>,
+    extension_suffixes: Vec<String>,
 }
 
 impl SearchPlan {
@@ -129,9 +150,17 @@ impl SearchPlan {
             packages: BTreeMap::new(),
             orders: Vec::new(),
             aliases: Vec::new(),
+            frozen: &[],
             withheld: BTreeSet::new(),
             entry_excluded_root: None,
+            extension_suffixes: Vec::new(),
         }
+    }
+
+    /// The suffixes of the target's `importlib.machinery.EXTENSION_SUFFIXES`.
+    /// Without them the search finds sources only.
+    pub fn find_extensions(&mut self, suffixes: Vec<String>) {
+        self.extension_suffixes = suffixes;
     }
 
     /// Names that resolve to nothing, with their descendants, whatever alias
@@ -263,6 +292,31 @@ impl SearchPlan {
         })
     }
 
+    /// Install bootstrap aliases from the selected CPython release. The
+    /// caller owns admission of the Lib root and validation of its bytes.
+    /// Return the same mapping for subsequent member checks.
+    pub fn install_frozen_sources(
+        &mut self,
+        target: TargetMinor,
+        lib: &Path,
+    ) -> Result<&'static [(&'static str, &'static str)], LookupError> {
+        let frozen = frozen_sources_generated::frozen_sources(target);
+        for &(name, source) in frozen {
+            let path = lib.join(source.replace('.', "/"));
+            if self
+                .package_aliases()
+                .any(|(other, root)| other.as_str() == name && root != path)
+            {
+                return Err(LookupError::FrozenConflict(name.into()));
+            }
+        }
+        for &(name, source) in frozen {
+            self.alias_package(name, lib.join(source.replace('.', "/")))?;
+        }
+        self.frozen = frozen;
+        Ok(frozen)
+    }
+
     /// Bind a logical package name to an admitted source location. A forward
     /// lookup uses the first location for a name. A file entry can be named
     /// from any admitted alias that contains it.
@@ -275,6 +329,9 @@ impl SearchPlan {
             .iter()
             .any(|(registered, root)| *registered == alias && *root == path)
         {
+            if self.frozen.iter().any(|&(frozen, _)| frozen == name) {
+                return Err(LookupError::FrozenConflict(name.into()));
+            }
             self.aliases.push((alias, path));
         }
         Ok(())
@@ -523,14 +580,17 @@ impl FilesystemResolver {
     /// All scopes borrow one revision. A scope registers its filesystem roots
     /// when a query uses it. Equal ordered roots share one Astral context.
     pub fn search_plan<'db>(&'db mut self, plan: &'db SearchPlan) -> PlannedSearch<'db> {
+        let suffixes = plan.extension_suffixes.as_slice();
         PlannedSearch {
-            default: self.search(plan.default_roots()),
+            default: self.search(plan.default_roots(), suffixes),
             packages: plan
                 .packages
                 .iter()
                 .map(|((name, extent), order)| ((name.as_str(), *extent), *order))
                 .collect(),
-            orders: plan.orders.iter().map(|roots| self.search(roots)).collect(),
+            orders: (plan.orders.iter())
+                .map(|roots| self.search(roots, suffixes))
+                .collect(),
             aliases: plan
                 .package_aliases()
                 .rev()
@@ -539,20 +599,27 @@ impl FilesystemResolver {
                         resolver: self,
                         roots: Cow::Owned(vec![self.cwd().join(root)]),
                         registered: Cell::new(false),
+                        suffixes,
                         lookups: None,
                     };
                     (name.as_str(), search)
                 })
                 .collect(),
+            frozen: plan.frozen,
             withheld: plan.withheld.iter().map(ModuleName::as_str).collect(),
         }
     }
 
-    fn search<'db>(&'db self, roots: &'db [PathBuf]) -> FilesystemSearch<'db> {
+    fn search<'db>(
+        &'db self,
+        roots: &'db [PathBuf],
+        suffixes: &'db [String],
+    ) -> FilesystemSearch<'db> {
         FilesystemSearch {
             resolver: self,
             roots: Cow::Borrowed(roots),
             registered: Cell::new(false),
+            suffixes,
             lookups: None,
         }
     }
@@ -563,6 +630,7 @@ pub struct PlannedSearch<'db> {
     packages: BTreeMap<(&'db str, SearchExtent), RootOrder>,
     orders: Vec<FilesystemSearch<'db>>,
     aliases: BTreeMap<&'db str, FilesystemSearch<'db>>,
+    frozen: &'static [(&'static str, &'static str)],
     withheld: BTreeSet<&'db str>,
 }
 
@@ -602,12 +670,19 @@ impl<'db> PlannedSearch<'db> {
         if name
             .split('.')
             .any(|component| component.is_empty() || component.contains(['/', '\\', ':', '\0']))
-            || package_prefixes(name).any(|prefix| self.withheld.contains(prefix))
+            || package_prefixes(name).any(|prefix| {
+                self.withheld.contains(prefix)
+                    // Frozen source modules cannot have ordinary package children.
+                    || (prefix != name && self.frozen.iter().any(|&(frozen, _)| frozen == prefix))
+            })
         {
             return Ok(FilesystemProvider::Absent);
         }
         let alias = self.resolve_alias(name)?;
-        if matches!(alias, FilesystemProvider::Source { .. }) {
+        if matches!(
+            alias,
+            FilesystemProvider::Source { .. } | FilesystemProvider::Extension(_)
+        ) {
             return Ok(alias);
         }
         // A package initializer can have a narrower grant than its children
@@ -624,7 +699,10 @@ impl<'db> PlannedSearch<'db> {
             .resolve(name)?;
         Ok(
             if matches!(alias, FilesystemProvider::Namespace(_))
-                && !matches!(standard, FilesystemProvider::Source { .. })
+                && !matches!(
+                    standard,
+                    FilesystemProvider::Source { .. } | FilesystemProvider::Extension(_)
+                )
             {
                 alias
             } else {
@@ -637,14 +715,29 @@ impl<'db> PlannedSearch<'db> {
         for prefix in package_prefixes(name) {
             if let Some(search) = self.aliases.get(prefix) {
                 let provider = search.root_provider(&search.roots[0], ProviderCheck::Metadata)?;
+                if self.frozen.iter().any(|&(frozen, _)| frozen == prefix)
+                    && !matches!(
+                        provider,
+                        FilesystemProvider::Source {
+                            is_package: false,
+                            ..
+                        }
+                    )
+                {
+                    return Err(LookupError::MissingFrozenSource {
+                        name: prefix.into(),
+                        path: search.roots[0].with_extension("py"),
+                    });
+                }
                 // A module file is no search root and has no submodule.
                 // Only a package directory has an environment.
                 if matches!(
                     provider,
-                    FilesystemProvider::Source {
-                        is_package: false,
-                        ..
-                    }
+                    FilesystemProvider::Extension(_)
+                        | FilesystemProvider::Source {
+                            is_package: false,
+                            ..
+                        }
                 ) {
                     return Ok(if prefix == name {
                         provider
@@ -674,6 +767,7 @@ struct FilesystemSearch<'db> {
     resolver: &'db FilesystemResolver,
     roots: Cow<'db, [PathBuf]>,
     registered: Cell<bool>,
+    suffixes: &'db [String],
     lookups: Option<&'db ProviderLookups>,
 }
 
@@ -732,6 +826,9 @@ impl FilesystemSearch<'_> {
     ) -> Result<FilesystemProvider, LookupError> {
         let directory = self.path_kind(root, check)? == ProviderPathKind::Directory;
         if directory {
+            if let Some(file) = self.extension(root, "__init__")? {
+                return Ok(FilesystemProvider::Extension(file));
+            }
             let package = root.join("__init__.py");
             if self.path_kind(&package, ProviderCheck::Metadata)? == ProviderPathKind::File {
                 return Ok(FilesystemProvider::Source {
@@ -739,6 +836,11 @@ impl FilesystemSearch<'_> {
                     is_package: true,
                 });
             }
+        }
+        if let Some((parent, name)) = root.parent().zip(root.file_name().and_then(OsStr::to_str))
+            && let Some(file) = self.extension(parent, name)?
+        {
+            return Ok(FilesystemProvider::Extension(file));
         }
         let source = root.with_extension("py");
         if self.path_kind(&source, check)? == ProviderPathKind::File {
@@ -751,6 +853,20 @@ impl FilesystemSearch<'_> {
             return Ok(FilesystemProvider::Namespace(vec![root.to_owned()]));
         }
         Ok(FilesystemProvider::Absent)
+    }
+
+    /// The file by which the target's Python loads `name` as compiled code.
+    /// Its finder tries these suffixes, in this order, before the source. A
+    /// file with the tag of another interpreter is no candidate. Each file that
+    /// this did not find is a premise of the source that it selects.
+    fn extension(&self, directory: &Path, name: &str) -> Result<Option<PathBuf>, LookupError> {
+        for suffix in self.suffixes {
+            let file = directory.join(format!("{name}{suffix}"));
+            if self.path_kind(&file, ProviderCheck::Entry)? == ProviderPathKind::File {
+                return Ok(Some(file));
+            }
+        }
+        Ok(None)
     }
 
     fn resolve(&self, name: &str) -> Result<FilesystemProvider, LookupError> {
@@ -784,7 +900,9 @@ impl FilesystemSearch<'_> {
         for root in roots {
             let path = self.resolver.cwd().join(root).join(name);
             match self.root_provider(&path, ProviderCheck::Entry)? {
-                source @ FilesystemProvider::Source { .. } => return Ok(source),
+                found @ (FilesystemProvider::Source { .. } | FilesystemProvider::Extension(_)) => {
+                    return Ok(found);
+                }
                 FilesystemProvider::Namespace(paths) => portions.extend(paths),
                 FilesystemProvider::Absent => {}
             }
@@ -805,6 +923,75 @@ fn system_path(path: &Path) -> Result<SystemPathBuf, LookupError> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn frozen_bootstrap_uses_the_selected_lib_before_ordinary_roots() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let project = cwd.join("project");
+        let lib = cwd.join("Lib");
+        fs::create_dir(&project).unwrap();
+        fs::create_dir(&lib).unwrap();
+        let mut plan = SearchPlan::new(vec![project.clone(), lib.clone()]);
+        let target = TargetMinor::Py315;
+        let frozen = plan.install_frozen_sources(target, &lib).unwrap();
+        assert!(!frozen.is_empty());
+        for &(name, source) in frozen {
+            let file = lib.join(source.replace('.', "/")).with_extension("py");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, "value = 1").unwrap();
+            fs::write(project.join(name).with_extension("py"), "value = 2").unwrap();
+            let shadow = project.join(name);
+            fs::create_dir_all(&shadow).unwrap();
+            fs::write(shadow.join("__init__.py"), "value = 3").unwrap();
+            fs::write(shadow.join("child.py"), "value = 4").unwrap();
+        }
+        let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
+        for &(name, source) in frozen {
+            assert_eq!(
+                resolver
+                    .search_plan(&plan)
+                    .resolve(&format!("{name}.child"))
+                    .unwrap(),
+                FilesystemProvider::Absent
+            );
+            assert_eq!(
+                resolver.search_plan(&plan).resolve(name).unwrap(),
+                FilesystemProvider::Source {
+                    file: lib.join(source.replace('.', "/")).with_extension("py"),
+                    is_package: false,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn missing_frozen_source_cannot_select_an_application_shadow() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let target = TargetMinor::Py315;
+        let mut plan = SearchPlan::new(vec![cwd.clone()]);
+        let lib = cwd.join("Lib");
+        let frozen = plan.install_frozen_sources(target, &lib).unwrap();
+        let name = frozen[0].0;
+        let shadow = cwd.join(name);
+        fs::write(shadow.with_extension("py"), "value = 2").unwrap();
+        let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
+        assert!(matches!(
+            resolver.search_plan(&plan).resolve(name),
+            Err(LookupError::MissingFrozenSource { .. })
+        ));
+        assert!(matches!(
+            plan.alias_package(name, shadow.clone()),
+            Err(LookupError::FrozenConflict(_))
+        ));
+        let mut other = SearchPlan::new(vec![cwd.clone()]);
+        other.alias_package(name, shadow).unwrap();
+        assert!(matches!(
+            other.install_frozen_sources(target, &lib),
+            Err(LookupError::FrozenConflict(_))
+        ));
+    }
 
     #[test]
     fn file_entry_names_follow_sdk_alias_and_program_root_precedence() {
@@ -867,6 +1054,47 @@ mod tests {
     }
 
     #[test]
+    fn only_an_extension_of_the_target_precedes_the_source() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        fs::create_dir_all(cwd.join("package")).unwrap();
+        for file in [
+            "plain.so",
+            "both.cpython-315-darwin.so",
+            "both.py",
+            "older.cpython-312-darwin.so",
+            "older.py",
+            "package/__init__.abi3.so",
+        ] {
+            fs::write(cwd.join(file), "").unwrap();
+        }
+        let mut plan = SearchPlan::new(vec![cwd.clone()]);
+        plan.find_extensions(
+            [".cpython-315-darwin.so", ".abi3.so", ".so"]
+                .map(Into::into)
+                .into(),
+        );
+        let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
+        let search = resolver.search_plan(&plan);
+        let extension = |file| FilesystemProvider::Extension(cwd.join(file));
+        for (name, provider) in [
+            ("plain", extension("plain.so")),
+            ("plain.child", FilesystemProvider::Absent),
+            ("both", extension("both.cpython-315-darwin.so")),
+            (
+                "older",
+                FilesystemProvider::Source {
+                    file: cwd.join("older.py"),
+                    is_package: false,
+                },
+            ),
+            ("package", extension("package/__init__.abi3.so")),
+        ] {
+            assert_eq!(search.resolve(name).unwrap(), provider, "{name}");
+        }
+    }
+
+    #[test]
     fn a_retained_lookup_observes_shadowing_and_withdrawal() {
         let workspace = tempfile::tempdir().unwrap();
         let cwd = fs::canonicalize(workspace.path()).unwrap();
@@ -886,28 +1114,28 @@ mod tests {
             is_package: false,
         };
         assert_eq!(
-            resolver.search(&roots).resolve("sample").unwrap(),
+            resolver.search(&roots, &[]).resolve("sample").unwrap(),
             from(&source)
         );
 
         fs::write(&shadow, "value = 2\n").unwrap();
         resolver.synchronize(std::slice::from_ref(&shadow)).unwrap();
         assert_eq!(
-            resolver.search(&roots).resolve("sample").unwrap(),
+            resolver.search(&roots, &[]).resolve("sample").unwrap(),
             from(&shadow)
         );
 
         fs::remove_file(&shadow).unwrap();
         resolver.synchronize(std::slice::from_ref(&shadow)).unwrap();
         assert_eq!(
-            resolver.search(&roots).resolve("sample").unwrap(),
+            resolver.search(&roots, &[]).resolve("sample").unwrap(),
             from(&source)
         );
 
         fs::remove_file(&source).unwrap();
         resolver.synchronize(&[source]).unwrap();
         assert_eq!(
-            resolver.search(&roots).resolve("sample").unwrap(),
+            resolver.search(&roots, &[]).resolve("sample").unwrap(),
             FilesystemProvider::Absent
         );
     }

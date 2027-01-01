@@ -14,6 +14,9 @@ use super::unraisable::{sys_attr, sys_attr_bits};
 use super::*;
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, object_type_name};
+use crate::object::ops_sys::PrintedSources;
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::{call_callable0, call_callable1, call_callable3, molt_set_attr_name_attached_body};
 
@@ -72,7 +75,7 @@ fn report_uncaught(py: &PyToken<'_>, exc_bits: u64) -> i32 {
     {
         let _ = std::fs::write(
             path,
-            format_exception_with_traceback(py, exc_ptr).as_bytes(),
+            format_exception_with_traceback(py, exc_ptr, &mut PrintedSources::default()).as_bytes(),
         );
     }
 
@@ -226,14 +229,13 @@ fn call_stream(
 /// `PyErr_DisplayException`. It reads no `sys` hook, so a program that rebinds
 /// or deletes `sys.__excepthook__` does not change it.
 fn display_exception(py: &PyToken<'_>, exc_bits: u64) {
-    let none = MoltObject::none().bits();
-    display(py, none, exc_bits, none);
+    display(py, exc_bits, MoltObject::none().bits());
 }
 
 /// `PyErr_Display`: write the traceback to the current `sys.stderr`. None
 /// silences it. An absent stream, or one that refuses the text, leaves a dump on
 /// descriptor 2. CPython 3.13 and later have two printers, so they try twice.
-fn display(py: &PyToken<'_>, type_bits: u64, value_bits: u64, tb_bits: u64) {
+fn display(py: &PyToken<'_>, value_bits: u64, tb_bits: u64) {
     let Some(stream_bits) = sys_attr(py, crate::NameId::Stderr) else {
         dump_lost_stderr(py, value_bits);
         return;
@@ -241,40 +243,148 @@ fn display(py: &PyToken<'_>, type_bits: u64, value_bits: u64, tb_bits: u64) {
     if obj_from_bits(stream_bits).is_none() {
         return;
     }
-    let lines = crate::object::ops_sys::traceback_exception_lines(
-        py, type_bits, value_bits, tb_bits, None, true,
-    );
-    clear_exception(py);
-    // Only the stream decides whether stderr is lost. A report that the runtime
-    // cannot make, as when memory ends, still names the type.
-    let text = lines.map_or_else(
-        || {
-            let class = class_name_for_error(type_of_bits(py, value_bits));
-            format!("{class}: <exception str() failed>\n").into_bytes()
-        },
-        |lines| lines.concat(),
-    );
-    let written = write_stream(py, stream_bits, &text)
-        || (crate::object::ops_sys::runtime_target_at_least(py, 3, 13)
-            && write_stream(py, stream_bits, &text));
+    display_on(py, stream_bits, value_bits, tb_bits);
+    call_stream(py, stream_bits, crate::NameId::Flush, None);
+    dec_ref_bits(py, stream_bits);
+}
+
+/// `_PyErr_Display`: the report on one stream, without the flush.
+fn display_on(py: &PyToken<'_>, stream_bits: u64, value_bits: u64, tb_bits: u64) {
+    let mut sources = PrintedSources::default();
+    // From 3.13 the first printer is Python code, which also accepts None.
+    let two_printers = crate::object::ops_sys::runtime_target_at_least(py, 3, 13);
+    let text = if exception_is_instance(py, value_bits)
+        || (two_printers && obj_from_bits(value_bits).is_none())
+    {
+        let lines = crate::object::ops_sys::traceback_exception_lines(
+            py,
+            value_bits,
+            tb_bits,
+            None,
+            true,
+            &mut sources,
+        );
+        clear_exception(py);
+        // Only the stream decides whether stderr is lost. A report that the
+        // runtime cannot make, as when memory ends, still names the type.
+        lines.map_or_else(
+            || {
+                let class = object_type_name(py, TypeNameForm::FullName, value_bits);
+                format!("{class}: <exception str() failed>\n").into_bytes()
+            },
+            |lines| lines.concat(),
+        )
+    } else {
+        let class = class_type_name(py, TypeNameForm::TpName, type_of_bits(py, value_bits));
+        format!("TypeError: print_exception(): Exception expected for value, {class} found\n")
+            .into_bytes()
+    };
+    let written = sources.write_behind_notice(py, &text, |text| {
+        write_stream(py, stream_bits, text) || (two_printers && write_stream(py, stream_bits, text))
+    });
     if !written {
         dump_lost_stderr(py, value_bits);
     }
-    call_stream(py, stream_bits, crate::NameId::Flush, None);
-    dec_ref_bits(py, stream_bits);
 }
 
 /// `sys.excepthook` and `sys.__excepthook__`.
 pub(crate) fn molt_exception_display_attached_body(
     _py: &crate::PyToken<'_>,
-    exc_type: u64,
+    _exc_type: u64,
     value: u64,
     traceback: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        display(_py, exc_type, value, traceback);
+        display(_py, value, traceback);
         MoltObject::none().bits()
     })
+}
+
+/// `_thread._excepthook`, for the four fields of its argument. Unlike the
+/// program's own report, a stream that fails raises to the caller.
+pub(crate) fn molt_thread_excepthook_attached_body(
+    _py: &crate::PyToken<'_>,
+    exc_type: u64,
+    value: u64,
+    traceback: u64,
+    thread: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        if exc_type != exception_class_bits(_py, BuiltinExc::SystemExit) {
+            // `None` means that the exception to raise is pending.
+            let _ = report_thread(_py, value, traceback, thread);
+        }
+        MoltObject::none().bits()
+    })
+}
+
+fn report_thread(py: &PyToken<'_>, value: u64, traceback: u64, thread: u64) -> Option<()> {
+    let none = MoltObject::none().bits();
+    let present = |bits: u64| !obj_from_bits(bits).is_none();
+    let raised_or = |bits: u64| {
+        let result = ExceptionValue::adopt(py, bits);
+        (!exception_pending(py)).then_some(result)
+    };
+    let attribute = |object: u64, name: crate::NameId| {
+        let name = ExceptionValue::adopt(py, name.owned_bits(py)?);
+        raised_or(crate::molt_get_attr_name_attached_body(
+            py,
+            object,
+            name.bits(),
+        ))
+    };
+    let write = |stream: &ExceptionValue<'_, '_>, text: &ExceptionValue<'_, '_>| {
+        let method = attribute(stream.bits(), crate::NameId::Write)?;
+        raised_or(unsafe { call_callable1(py, method.bits(), text.bits()) }).map(drop)
+    };
+    let text = |text: &str| {
+        let ptr = alloc_string(py, text.as_bytes());
+        (!ptr.is_null()).then(|| ExceptionValue::adopt(py, MoltObject::from_ptr(ptr).bits()))
+    };
+
+    let stderr = sys_attr(py, crate::NameId::Stderr)
+        .filter(|&bits| present(bits))
+        .map(|bits| ExceptionValue::adopt(py, bits));
+    let has_stderr = stderr.is_some();
+    let stream = match stderr {
+        Some(stream) => stream,
+        // The thread keeps the stream of its creation, for the program's end.
+        None if present(thread) => attribute(thread, crate::NameId::PrivateStderr)?,
+        None => return Some(()),
+    };
+    if !present(stream.bits()) {
+        return Some(());
+    }
+
+    write(&stream, &text("Exception in thread ")?)?;
+    let mut name = None;
+    if present(thread) {
+        let key = ExceptionValue::adopt(py, crate::NameId::Name.owned_bits(py)?);
+        match crate::lookup_attribute(py, thread, key.bits()) {
+            crate::AttributeLookup::Found(bits) => name = Some(ExceptionValue::adopt(py, bits)),
+            crate::AttributeLookup::Missing => {}
+            crate::AttributeLookup::Error => return None,
+        }
+    }
+    let name = match name {
+        Some(name) => raised_or(crate::molt_str_from_obj_attached_body(py, name.bits()))?,
+        None => text(&crate::concurrency::current_thread_id().to_string())?,
+    };
+    write(&stream, &name)?;
+    write(&stream, &text(":\n")?)?;
+
+    // From CPython 3.13 the traceback takes its own stream: `sys.stderr`, or
+    // `sys.__stderr__` when that is None.
+    if has_stderr || !crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+        display_on(py, stream.bits(), value, traceback);
+    } else {
+        let original = ExceptionValue::adopt(py, sys_attr_bits(py, crate::NameId::DunderStderr));
+        if original.bits() != none {
+            display_on(py, original.bits(), value, traceback);
+        }
+    }
+    let flush = attribute(stream.bits(), crate::NameId::Flush)?;
+    raised_or(unsafe { call_callable0(py, flush.bits()) }).map(drop)
 }
 
 /// `_PyObject_Dump` and its last line: the report that needs no Python stream.
@@ -290,7 +400,7 @@ fn dump_lost_stderr(py: &PyToken<'_>, value: u64) {
         // SAFETY: the caller holds a live reference throughout this call.
         unsafe { (*header_from_obj_ptr(ptr)).ref_count_snapshot() }
     });
-    let name = class_name_for_error(class);
+    let name = class_type_name(py, TypeNameForm::TpName, class);
     // CPython prints an empty repr when the repr fails, and `None` for None.
     let repr = super::unraisable::repr_or(py, value, "");
     let _ = writeln!(

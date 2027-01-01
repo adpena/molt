@@ -18,3 +18,5 @@ use windows as platform;
 pub use capture::SourceCapture;
 #[cfg(any(unix, windows))]
 pub use platform::open_regular_source;
+#[cfg(unix)]
+pub use unix::FileGeneration;

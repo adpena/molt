@@ -97,7 +97,8 @@ pub(crate) fn molt_operator_itemgetter_new_attached_body(
             return raise_exception::<_>(
                 _py,
                 BuiltinExc::TypeError,
-                "itemgetter expected at least 1 argument",
+                &molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named("itemgetter")
+                    .positional_range(1, 1, 0),
             );
         }
         let values = alloc_tuple(_py, call.values());
@@ -148,7 +149,8 @@ pub(crate) fn molt_operator_attrgetter_new_attached_body(
             return raise_exception::<_>(
                 _py,
                 BuiltinExc::TypeError,
-                "attrgetter expected at least 1 argument",
+                &molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named("attrgetter")
+                    .positional_range(1, 1, 0),
             );
         }
         for &value in call.values() {
@@ -204,7 +206,7 @@ pub(crate) fn molt_operator_methodcaller_new_attached_body(
             return raise_exception::<_>(
                 _py,
                 BuiltinExc::TypeError,
-                "methodcaller expected at least 1 argument",
+                "methodcaller needs at least one argument, the method name",
             );
         }
         let name_bits = call.values()[0];

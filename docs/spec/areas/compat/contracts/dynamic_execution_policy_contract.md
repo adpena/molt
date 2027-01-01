@@ -17,7 +17,8 @@ from that intended scope. The restrictions concern:
   resolution orders and devirtualized calls are compiled against the bases a
   class is created with, so a reassignment would invalidate them across the
   program. The assignment raises `TypeError`; differential cases that exercise it
-  carry the expected-failure policy below.
+  carry the expected-failure policy below. A store of `__bases__` equal to the
+  class's current bases succeeds and changes nothing.
 - replacing `builtins.__build_class__` with a noncanonical builder, or directly
   calling that builder: Molt compiles class layouts, method resolution and
   closures against the static class-body model. Arbitrary builders could
@@ -103,7 +104,9 @@ metadata, unchanged values and invalid keywords remain parity obligations.
 
 Molt does not make code objects from bytecode. A call of `types.CodeType` that
 CPython accepts raises `TypeError`. `marshal.dumps` of a code object raises
-`ValueError`, and so does `marshal.loads` of data that holds one.
+`ValueError`, and so does `marshal.loads` of data that holds one. `get_code` of
+a source or frozen loader raises `ImportError`, whatever files the machine
+holds.
 
 ### Source texts that the build compiled
 

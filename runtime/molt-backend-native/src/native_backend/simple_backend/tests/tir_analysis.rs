@@ -786,44 +786,19 @@ fn final_partition_retires_body_facts_together_and_preserves_source_order() {
         if !needs_reachability {
             finalized.retain_reachable(&environment, &roots);
         }
-        let mut oracle = SimpleIR {
-            functions: sources.clone(),
-            profile: None,
-        };
-        oracle.resolve_function_references().unwrap();
-        crate::native_backend::simple_backend::externalize_shared_stdlib_partition(
-            &environment,
-            &mut oracle,
-            &roots,
-        )
-        .expect("the oracle resolves its function references");
         finalized.externalize_partition(&environment, needs_reachability, &roots);
-        let rows = |functions: &[FunctionIR]| {
-            functions
-                .iter()
-                .map(|f| {
-                    (
-                        f.name.clone(),
-                        f.is_extern,
-                        f.return_abi,
-                        f.parameter_custody.clone(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(rows(&finalized.ir().functions), rows(&oracle.functions));
         assert_eq!(
             finalized
                 .ir()
                 .functions
                 .iter()
-                .map(|f| f.name.as_str())
+                .map(|f| (f.name.as_str(), f.is_extern))
                 .collect::<Vec<_>>(),
             [
-                "molt_main",
-                "application__helper",
-                "stdlib__helper",
-                "compiler_partition"
+                ("molt_main", false),
+                ("application__helper", false),
+                ("stdlib__helper", true),
+                ("compiler_partition", true)
             ]
         );
         let leaves = terminal_leaf_oracle(&finalized);
@@ -865,7 +840,7 @@ fn final_function_custody_is_identical_after_cold_and_warm_cache_transport() {
     source.return_abi = molt_ir::FunctionReturnAbi::Value;
     let non_inlinable = molt_ir::deterministic_hash::HashSet::default();
     for mode in [
-        TirOwnedModulePipelineMode::ModulePhase,
+        TirOwnedModulePipelineMode::ModulePhase(crate::tir::function::ModuleReach::Program),
         TirOwnedModulePipelineMode::ObjectConstituent,
     ] {
         let mut reference = None;

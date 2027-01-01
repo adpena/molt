@@ -5,17 +5,19 @@
 //! Pinned CPython Modules/_io/bufferedio.c and textio.c own the call and error
 //! order.
 use super::buffered::{call, owned};
-use super::text::{newline_kinds, newlines_value, translate_universal_newlines};
+use super::text::newlines_value;
 use super::*;
 use crate::BuiltinExc;
 use crate::NameId;
+use crate::TypeNameForm;
 use crate::builtins::functions::native_callable::NativeCallableKind as Kind;
 use crate::builtins::native_arguments::NativeArguments;
+use crate::builtins::type_names::object_type_name;
 use crate::builtins::types::native_descriptors::publish_getter;
 use crate::builtins::types::{
     ClassSemanticPolicy, NO_RUNTIME_ARGUMENT_NAMES, RuntimeClassLayout,
     RuntimeClassMethodSpec as Method, RuntimeMethodSignature, SELF_RUNTIME_ARGUMENT_NAMES,
-    configure_runtime_class_methods, init_cached_runtime_class_with_base,
+    configure_runtime_class_methods, init_cached_runtime_class_with_bases,
 };
 use crate::object::ObjectShapeId;
 use molt_runtime_core::OwnedRuntimeValue;
@@ -32,9 +34,7 @@ struct RwPair {
 struct NewlineDecoder {
     decoder: u64,
     errors: u64,
-    seen: u8,
-    pending_cr: bool,
-    translate: bool,
+    newlines: NewlineState,
 }
 
 fn none() -> u64 {
@@ -96,7 +96,7 @@ fn layout<T>(shape: ObjectShapeId, instance_dict: bool) -> RuntimeClassLayout {
         layout_size: (std::mem::size_of::<T>()
             + std::mem::size_of::<molt_codegen_abi::InstanceDictTail>())
             as i64,
-        instance_shape: Some(shape),
+        native_state: Some(shape),
         native_slots: Some(crate::object::class_storage::ClassSlotPolicy {
             allows_dict: instance_dict,
             allows_weakref: instance_dict,
@@ -152,13 +152,13 @@ pub(super) fn rw_pair_class(py: &PyToken<'_>) -> u64 {
         fixed(NameId::Close, fn_ref!(rw_pair_close)),
         fixed(NameId::Isatty, fn_ref!(rw_pair_isatty)),
     ];
-    init_cached_runtime_class_with_base(
+    init_cached_runtime_class_with_bases(
         py,
         &crate::state::runtime_state::runtime_state(py)
             .types
             .io_rw_pair_class,
         "BufferedRWPair",
-        builtin_classes(py).buffered_io_base,
+        &[builtin_classes(py).buffered_io_base],
         layout::<RwPair>(ObjectShapeId::IoRwPair, true),
         |owner, dict| {
             configure_runtime_class_methods(py, owner, dict, &methods)
@@ -198,13 +198,13 @@ pub(super) fn newline_decoder_class(py: &PyToken<'_>) -> u64 {
             1,
         ),
     ];
-    init_cached_runtime_class_with_base(
+    init_cached_runtime_class_with_bases(
         py,
         &crate::state::runtime_state::runtime_state(py)
             .types
             .io_newline_decoder_class,
         "IncrementalNewlineDecoder",
-        builtin_classes(py).object,
+        &[builtin_classes(py).object],
         layout::<NewlineDecoder>(ObjectShapeId::IoNewlineDecoder, false),
         |owner, dict| {
             configure_runtime_class_methods(py, owner, dict, &methods)
@@ -357,11 +357,13 @@ pub(crate) extern "C" fn rw_pair_init(context: u64, args: u64, kwargs: u64) -> u
         let values = arguments.values();
         let given = values.len();
         let (&[reader, writer] | &[reader, writer, _]) = values else {
-            let bound = if given < 2 { "at least 2" } else { "at most 3" };
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,
-                &format!("{label} expected {bound} arguments, got {given}"),
+                &molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
+                    function: Some(label),
+                }
+                .positional_range(2, 3, given),
             );
         };
         let size = match values.get(2) {
@@ -384,7 +386,7 @@ pub(crate) extern "C" fn rw_pair_init(context: u64, args: u64, kwargs: u64) -> u
             (classes.buffered_reader, reader, true),
             (classes.buffered_writer, writer, false),
         ] {
-            let stream = buffered::new(py, class, readable);
+            let stream = construct::new_stream(py, class);
             let Some(pointer) = obj_from_bits(stream).as_ptr() else {
                 return none();
             };
@@ -541,9 +543,7 @@ pub(crate) extern "C" fn newline_decoder_init(context: u64, args: u64, kwargs: u
                 NewlineDecoder {
                     decoder: inner,
                     errors,
-                    seen: 0,
-                    pending_cr: false,
-                    translate,
+                    newlines: NewlineState::new(translate),
                 },
             )
         };
@@ -594,30 +594,12 @@ pub(crate) extern "C" fn newline_decoder_decode(context: u64, args: u64, kwargs:
                 BuiltinExc::TypeError,
                 &format!(
                     "decoder should return a string result, not '{}'",
-                    class_name_for_error(type_of_bits(py, output.bits()))
+                    object_type_name(py, TypeNameForm::TpName200, output.bits())
                 ),
             );
         };
         let state = unsafe { &mut *decoder };
-        let mut changed = false;
-        if state.pending_cr && (last || !text.is_empty()) {
-            text.insert(0, b'\r');
-            state.pending_cr = false;
-            changed = true;
-        }
-        // Hold back a final \r even without translation: a \r\n pair then
-        // always leaves in one piece.
-        if !last && text.last() == Some(&b'\r') {
-            text.pop();
-            state.pending_cr = true;
-            changed = true;
-        }
-        let kinds = newline_kinds(&text);
-        state.seen |= kinds;
-        if state.translate && kinds & (NEWLINE_KIND_CR | NEWLINE_KIND_CRLF) != 0 {
-            text = translate_universal_newlines(&text);
-            changed = true;
-        }
+        let changed = state.newlines.decode(&mut text, last);
         if !changed {
             return output.into_bits();
         }
@@ -722,7 +704,7 @@ pub(crate) extern "C" fn newline_decoder_getstate(context: u64, bits: u64) -> u6
             }
             (owned(py, MoltObject::from_ptr(empty).bits()), 0)
         };
-        let pending = unsafe { (*decoder).pending_cr };
+        let pending = unsafe { (*decoder).newlines.pending_cr };
         alloc_state(py, buffer.bits(), flag << 1 | u64::from(pending))
     })
 }
@@ -740,7 +722,7 @@ pub(crate) extern "C" fn newline_decoder_setstate(context: u64, bits: u64, state
         else {
             return none();
         };
-        unsafe { (*decoder).pending_cr = flag & 1 != 0 };
+        unsafe { (*decoder).newlines.pending_cr = flag & 1 != 0 };
         match unsafe { inner(py, decoder) } {
             Some(inner) => {
                 let state = owned(py, alloc_state(py, buffer.bits(), flag >> 1));
@@ -761,8 +743,8 @@ pub(crate) extern "C" fn newline_decoder_reset(context: u64, bits: u64) -> u64 {
             return none();
         };
         unsafe {
-            (*decoder).seen = 0;
-            (*decoder).pending_cr = false;
+            let newlines = &mut (*decoder).newlines;
+            *newlines = NewlineState::new(newlines.translate);
         }
         match unsafe { inner(py, decoder) } {
             Some(inner) => call(py, inner.bits(), NameId::Reset, None),
@@ -779,7 +761,7 @@ pub(crate) extern "C" fn newline_decoder_newlines(
     let py = unsafe { PyToken::from_attached_context(context) };
     crate::with_attached_entry_nopanic!(py, py, {
         decoder_payload(py, bits)
-            .and_then(|decoder| newlines_value(py, unsafe { (*decoder).seen }))
+            .and_then(|decoder| newlines_value(py, unsafe { (*decoder).newlines.seen }))
             .unwrap_or_else(none)
     })
 }

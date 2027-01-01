@@ -6294,10 +6294,16 @@ def test_public_builtin_parameter_roles_match_cpython(name: str) -> None:
 
     signature = inspect.signature(getattr(builtins, name))
     expected = [(p.name, p.kind) for p in signature.parameters.values()]
-    if name == "compile":
-        # Existing six-slot compile ABI does not yet admit _feature_version.
-        expected = [p for p in expected if p[0] != "_feature_version"]
     spec = BUILTIN_FUNC_SPECS[name]
+    added = spec.added_keyword
+    if added is not None and sys.version_info < (3, added.since_minor):
+        assert added.name not in dict(expected)
+        expected.insert(
+            len(spec.params)
+            + len(spec.pos_or_kw_params)
+            + spec.kwonly_params.index(added.name),
+            (added.name, inspect.Parameter.KEYWORD_ONLY),
+        )
     actual = (
         [(p, inspect.Parameter.POSITIONAL_ONLY) for p in spec.params]
         + [(p, inspect.Parameter.POSITIONAL_OR_KEYWORD) for p in spec.pos_or_kw_params]

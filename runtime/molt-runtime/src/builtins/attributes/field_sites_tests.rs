@@ -46,14 +46,7 @@ fn field_class(py: &PyToken<'_>, class_name: &[u8]) -> u64 {
         );
         dec_ref_bits(py, key);
     }
-    let class = crate::builtins::types::molt_type_new_attached_body(
-        py,
-        builtins.type_obj,
-        class_name,
-        MoltObject::none().bits(),
-        namespace,
-        MoltObject::none().bits(),
-    );
+    let class = crate::test_support::new_class(py, builtins.type_obj, class_name, &[], namespace);
     assert!(!obj_from_bits(class).is_none());
     assert!(!exception_pending(py));
     for bits in [class_name, field, later, offsets, namespace] {
@@ -126,13 +119,12 @@ fn dictionary_write_sites_use_live_storage_and_observe_descriptor_publication() 
     crate::with_gil_entry_nopanic!(py, {
         let class_name = name(py, b"DictionaryWriteOwner");
         let namespace = crate::molt_dict_new_attached_body(py, 0);
-        let class = crate::builtins::types::molt_type_new_attached_body(
+        let class = crate::test_support::new_class(
             py,
             crate::builtin_classes(py).type_obj,
             class_name,
-            MoltObject::none().bits(),
+            &[],
             namespace,
-            MoltObject::none().bits(),
         );
         let object = instance(py, class);
         let other = instance(py, class);

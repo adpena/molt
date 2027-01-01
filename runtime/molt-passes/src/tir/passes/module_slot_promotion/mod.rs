@@ -30,7 +30,8 @@
 //!   module globals mid-loop. [`module_has_concurrency_markers`] scans the
 //!   whole module for threading reachability (typed runtime thread entries,
 //!   `threading`/`_thread` imports) and the pass is a module-wide
-//!   no-op when any is found. Fail-closed.
+//!   no-op when any is found, and in a module that any program can link
+//!   ([`ModuleReach::Open`]). Fail-closed.
 //! * **Other dict observers in the loop**: any op whose
 //!   [`MemRegion`](super::alias_analysis::MemRegion) may alias
 //!   [`MemRegion::ModuleDict`](super::alias_analysis::MemRegion::ModuleDict)
@@ -63,7 +64,7 @@
 //! * **State machines**: functions containing generator/async ops are skipped.
 
 use crate::tir::dominators::{CfgEdgePolicy, build_pred_map_with, compute_dominator_tree_with};
-use crate::tir::function::{TirFunction, TirModule};
+use crate::tir::function::{ModuleReach, TirFunction, TirModule};
 use crate::tir::op_kinds_generated::{ModuleSlotAccessRole, opcode_module_slot_access_role_table};
 use molt_ir::FunctionId;
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
@@ -101,6 +102,11 @@ pub fn run_module_slot_promotion(
     let mut changed = Vec::new();
     let mut dbg = DebugLog::from_env(environment);
 
+    if module.reach == ModuleReach::Open {
+        dbg.note("module-wide refusal: a program that links this module can start a thread");
+        dbg.flush(environment, &module.name);
+        return (stats, changed);
+    }
     if module_has_concurrency_markers(module) {
         dbg.note("module-wide refusal: concurrency markers (threading/_thread import or molt_thread_* call)");
         dbg.flush(environment, &module.name);

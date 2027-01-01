@@ -12,7 +12,6 @@ struct SourceAnalysis {
     context: Option<String>,
     canonical_imports: bool,
     native_class_preparation: bool,
-    normal_none_intrinsics: Bits<4>,
 }
 
 struct Input {
@@ -33,9 +32,9 @@ struct Input {
 mod filesystem;
 #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
 pub(in crate::backend_process) use filesystem::FilesystemState;
-pub(super) use filesystem::image::{ImageProvider, ImageSearch};
+pub(super) use filesystem::image::{ImageProvider, ImageSearch, ProviderGap, SearchFault};
 #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
-pub(super) use filesystem::{Admission, EntryRevision, FragmentInput};
+pub(super) use filesystem::{Admission, EntryGap, EntryGapCause, EntryRevision, FragmentInput};
 
 impl Input {
     /// The module name. A text has the file name CPython gives it, which is
@@ -82,7 +81,6 @@ impl Input {
             noncanonical_imports: &self.premise.noncanonical_imports,
             callback_member_writes: self.premise.member_writes,
             entry_invalid_members: self.premise.entry_member_writes,
-            normal_none_intrinsics: self.analysis.normal_none_intrinsics,
             foreign_writes_builtins: self.premise.foreign_writes.names().is_some_and(|names| {
                 names
                     .iter()

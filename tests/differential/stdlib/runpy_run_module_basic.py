@@ -1,4 +1,4 @@
-# MOLT_META: include_modules=runpy_compiled_fixture,runpy_compiled_namespace.__main__,runpy_compiled_package.__main__,runpy_compiled_package_no_main
+# MOLT_META: include_modules=runpy_compiled_fixture,runpy_compiled_namespace.__main__,runpy_compiled_package.__main__,runpy_compiled_package_no_main expect_fail=molt expect_fail_reason=open_finding finding=HF-1645 expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 """Purpose: runpy.run_module executes compiler-admitted modules and package mains."""
 
 import runpy

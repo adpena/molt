@@ -1,6 +1,8 @@
 use crate::BuiltinExc;
 use crate::PyToken;
+use crate::TypeNameForm;
 use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCallableSpec};
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use molt_obj_model::MoltObject;
 #[cfg(test)]
 pub(crate) use mutation::{
@@ -27,6 +29,7 @@ use crate::builtins::methods::{
 };
 use crate::*;
 
+pub(crate) mod alias_attrs;
 pub(crate) mod callable_metadata;
 mod class_lookup;
 mod field_sites;
@@ -49,7 +52,9 @@ pub use {
     wrapper_attrs::molt_wrapper_member_set,
 };
 
-pub(crate) use class_lookup::{type_attr_lookup_ptr, type_attr_lookup_ptr_default};
+pub(crate) use class_lookup::{
+    reads_as_object, type_attr_lookup_ptr, type_attr_lookup_ptr_default,
+};
 #[cfg(test)]
 use mutation::type_mutate_attr_name;
 #[cfg(feature = "molt_gpu_primitives")]
@@ -69,7 +74,8 @@ pub(crate) use state::{
 };
 pub use {
     mutation::molt_del_attr_generic, mutation::molt_del_attr_name, mutation::molt_del_attr_object,
-    mutation::molt_del_attr_ptr, mutation::molt_set_attr_generic, mutation::molt_set_attr_name,
+    mutation::molt_del_attr_ptr, mutation::molt_local_del_attr, mutation::molt_local_get_attr,
+    mutation::molt_local_set_attr, mutation::molt_set_attr_generic, mutation::molt_set_attr_name,
     mutation::molt_set_attr_object, mutation::molt_set_attr_object_ic, mutation::molt_set_attr_ptr,
 };
 pub(crate) use {
@@ -275,6 +281,11 @@ pub(crate) unsafe fn attr_lookup_ptr_with_mode(
         if type_id == TYPE_ID_SUPER {
             return crate::builtins::attr::super_attr_lookup(_py, obj_ptr, attr_bits);
         }
+        let default = match type_id {
+            TYPE_ID_MODULE => class_lookup::DefaultGetattribute::Module,
+            TYPE_ID_GENERIC_ALIAS => class_lookup::DefaultGetattribute::GenericAlias,
+            _ => class_lookup::DefaultGetattribute::Object,
+        };
         if !matches!(type_id, TYPE_ID_FOREIGN | TYPE_ID_FUNCTION)
             && let Some(class) = obj_from_bits(object_class_bits(obj_ptr)).as_ptr()
             && object_type_id(class) == TYPE_ID_TYPE
@@ -284,20 +295,21 @@ pub(crate) unsafe fn attr_lookup_ptr_with_mode(
                 obj_ptr,
                 class,
                 attr_bits,
-                if type_id == TYPE_ID_MODULE {
-                    class_lookup::DefaultGetattribute::Module
-                } else {
-                    class_lookup::DefaultGetattribute::Object
-                },
+                default,
                 mode,
-                |mode| {
-                    if type_id == TYPE_ID_MODULE {
-                        module_attr_lookup(_py, obj_ptr, attr_bits)
-                    } else {
-                        attr_lookup_ptr_default_with_mode(_py, obj_ptr, attr_bits, false, mode)
+                |mode| match default {
+                    class_lookup::DefaultGetattribute::Module => {
+                        module_attr_lookup(_py, obj_ptr, attr_bits, mode)
                     }
+                    class_lookup::DefaultGetattribute::GenericAlias => {
+                        alias_attrs::alias_attr_lookup(_py, obj_ptr, attr_bits, mode)
+                    }
+                    _ => attr_lookup_ptr_default_with_mode(_py, obj_ptr, attr_bits, false, mode),
                 },
             );
+        }
+        if type_id == TYPE_ID_GENERIC_ALIAS {
+            return alias_attrs::alias_attr_lookup(_py, obj_ptr, attr_bits, mode);
         }
         attr_lookup_ptr_default_with_mode(_py, obj_ptr, attr_bits, false, mode)
     }
@@ -356,7 +368,7 @@ unsafe fn attr_lookup_ptr_default_inner(
                 eprintln!(
                     "MOLT_TRACE_ATTR_LOOKUP depth={} type={} owner=0x{:x} attr={}",
                     trace_guard.depth(),
-                    type_name(_py, obj_from_bits(obj_bits)),
+                    object_type_name(_py, TypeNameForm::TpName, obj_bits),
                     obj_bits,
                     attr_name,
                 );
@@ -806,29 +818,6 @@ unsafe fn attr_lookup_ptr_default_inner(
                 );
             }
         }
-        if type_id == TYPE_ID_GENERIC_ALIAS
-            && let Some(name) = crate::NameId::from_bits(_py, attr_bits)
-        {
-            match name {
-                crate::NameId::DunderOrigin => {
-                    let bits = generic_alias_origin_bits(obj_ptr);
-                    inc_ref_bits(_py, bits);
-                    return Ok(Some(bits));
-                }
-                crate::NameId::DunderArgs => {
-                    let bits = generic_alias_args_bits(obj_ptr);
-                    inc_ref_bits(_py, bits);
-                    return Ok(Some(bits));
-                }
-                crate::NameId::DunderParameters => {
-                    return generic_parameters::alias_parameters(_py, obj_ptr).map(Some);
-                }
-                crate::NameId::DunderUnpacked => {
-                    return Ok(Some(MoltObject::from_bool(false).bits()));
-                }
-                _ => {}
-            }
-        }
         if type_id == TYPE_ID_UNION
             && let Some(name) = crate::NameId::from_bits(_py, attr_bits)
         {
@@ -837,6 +826,12 @@ unsafe fn attr_lookup_ptr_default_inner(
                     if crate::object::ops_sys::runtime_target_at_least(_py, 3, 14) =>
                 {
                     return crate::NameId::Union.owned_bits(_py).ok_or(()).map(Some);
+                }
+                // CPython's `union_getattro` reads this one name on the class.
+                crate::NameId::DunderModule => {
+                    let minor = crate::object::ops_sys::runtime_target_minor(_py);
+                    let (_, module) = crate::builtins::classes::union_type_names(minor);
+                    return module.owned_bits(_py).ok_or(()).map(Some);
                 }
                 crate::NameId::DunderOrigin => {
                     let bits = builtin_classes(_py).union_type;
@@ -862,11 +857,7 @@ unsafe fn attr_lookup_ptr_default_inner(
                 return Ok(None);
             }
             let handle = &*handle_ptr;
-            if handle.text && (name == crate::NameId::Readinto || name == crate::NameId::Readinto1)
-            {
-                return Ok(None);
-            }
-            if !handle.text && name == crate::NameId::Reconfigure {
+            if handle.layer.is_none() && name == crate::NameId::Reconfigure {
                 return Ok(None);
             }
             if let Some(func_bits) = file_method_bits(_py, type_of_bits(_py, obj_bits), name)? {
@@ -1026,21 +1017,6 @@ unsafe fn attr_lookup_ptr_default_inner(
                         return Ok(Some(code_bits));
                     }
                     return Ok(None);
-                }
-                if name == crate::NameId::DunderClosure {
-                    if builtin_classes(_py).is_builtin_callable_class(object_class_bits(obj_ptr)) {
-                        return Ok(None);
-                    }
-                    crate::builtins::types::complete_pinned_function(_py, obj_ptr)?;
-                    if function_call_abi(obj_ptr) == FunctionCallAbi::OpaqueContextFirst {
-                        return Ok(Some(MoltObject::none().bits()));
-                    }
-                    let closure_bits = function_closure_bits(obj_ptr);
-                    if closure_bits != 0 && !obj_from_bits(closure_bits).is_none() {
-                        inc_ref_bits(_py, closure_bits);
-                        return Ok(Some(closure_bits));
-                    }
-                    return Ok(Some(MoltObject::none().bits()));
                 }
             }
             let annotate_name_bits = crate::NameId::DunderAnnotate.bits(_py);
@@ -1205,13 +1181,20 @@ pub(crate) unsafe fn molt_get_attr_generic_attached_body(
                 );
             }
             let slice = std::slice::from_raw_parts(attr_name_ptr, attr_name_len);
-            let attr_name = std::str::from_utf8(slice).unwrap_or("<attr>");
             let Some(attr_bits) = dynamic_attr_name_bits(_py, slice) else {
                 return MoltObject::none().bits();
             };
             let found = attr_lookup_ptr(_py, obj_ptr, attr_bits);
-            if let AttributeLookup::Missing = found {
-                raise_attribute_miss(_py, obj_ptr, attr_bits, attr_name);
+            match found {
+                AttributeLookup::Found(_) => {}
+                AttributeLookup::Missing => {
+                    raise_attribute_miss(_py, MoltObject::from_ptr(obj_ptr).bits(), attr_bits);
+                }
+                AttributeLookup::Error => crate::builtins::attr::complete_read_error(
+                    _py,
+                    MoltObject::from_ptr(obj_ptr).bits(),
+                    attr_bits,
+                ),
             }
             dec_ref_bits(_py, attr_bits);
             match found {
@@ -1225,32 +1208,33 @@ pub(crate) unsafe fn molt_get_attr_generic_attached_body(
 /// The AttributeError a required lookup raises once every protocol step has
 /// missed. As in CPython's `PyObject_GetAttr`, it records `name` and `obj` for
 /// every receiver; a module reports its own message family.
-pub(crate) unsafe fn raise_attribute_miss(
-    py: &PyToken<'_>,
-    obj_ptr: *mut u8,
-    name_bits: u64,
-    attr_name: &str,
-) {
+pub(crate) unsafe fn raise_attribute_miss(py: &PyToken<'_>, mut obj_bits: u64, name_bits: u64) {
     unsafe {
-        let obj_bits = MoltObject::from_ptr(obj_ptr).bits();
-        match object_type_id(obj_ptr) {
-            TYPE_ID_MODULE => {
-                crate::builtins::modules::raise_module_attribute_miss(py, obj_ptr, name_bits);
+        let attr_name =
+            string_obj_to_owned(obj_from_bits(name_bits)).unwrap_or_else(|| "<attr>".to_string());
+        // The object that was asked reports the miss: for an alias its origin.
+        while let Some(alias) = maybe_ptr_from_bits(obj_bits)
+            && object_type_id(alias) == TYPE_ID_GENERIC_ALIAS
+            && let Some(origin) = alias_attrs::answering_origin(py, alias, name_bits)
+        {
+            obj_bits = origin;
+        }
+        let type_id = maybe_ptr_from_bits(obj_bits).map(|pointer| object_type_id(pointer));
+        match type_id {
+            Some(TYPE_ID_MODULE) => {
+                let module = obj_from_bits(obj_bits).as_ptr().unwrap();
+                crate::builtins::modules::raise_module_attribute_miss(py, module, name_bits);
             }
-            TYPE_ID_TYPE => {
-                let class_name = crate::builtins::classes::class_tp_name_text(
-                    py,
-                    MoltObject::from_ptr(obj_ptr).bits(),
-                );
+            Some(TYPE_ID_TYPE) => {
+                let class_name = class_type_name(py, TypeNameForm::TpName100, obj_bits);
                 let message = format!("type object '{class_name}' has no attribute '{attr_name}'");
-                attr_error_with_obj_message(py, &message, attr_name, obj_bits);
+                attr_error_with_obj_message(py, &message, &attr_name, obj_bits);
             }
-
             _ => {
                 attr_error_with_obj(
                     py,
-                    type_name(py, MoltObject::from_ptr(obj_ptr)),
-                    attr_name,
+                    object_type_name(py, TypeNameForm::TpName100, obj_bits),
+                    &attr_name,
                     obj_bits,
                 );
             }
@@ -1311,7 +1295,11 @@ pub(crate) unsafe fn molt_get_attr_object_attached_body(
                 Err(()) => return MoltObject::none().bits(),
                 Ok(None) => {}
             }
-            attr_error(_py, type_name(_py, obj), attr_name)
+            attr_error(
+                _py,
+                object_type_name(_py, TypeNameForm::TpName100, obj.bits()),
+                attr_name,
+            )
         })
     }
 }
@@ -1533,22 +1521,14 @@ pub(crate) fn get_attr_name_with_mode(
 ) -> Result<u64, ()> {
     match lookup_attribute_with_mode(_py, obj_bits, name_bits, mode) {
         AttributeLookup::Found(value) => Ok(value),
-        AttributeLookup::Error => Err(()),
-        AttributeLookup::Missing => unsafe {
-            let attr_name = string_obj_to_owned(obj_from_bits(name_bits))
-                .unwrap_or_else(|| "<attr>".to_string());
-            if let Some(obj_ptr) = maybe_ptr_from_bits(obj_bits) {
-                raise_attribute_miss(_py, obj_ptr, name_bits, &attr_name);
-            } else {
-                attr_error_with_obj(
-                    _py,
-                    type_name(_py, obj_from_bits(obj_bits)),
-                    &attr_name,
-                    obj_bits,
-                );
-            }
+        AttributeLookup::Error => {
+            crate::builtins::attr::complete_read_error(_py, obj_bits, name_bits);
             Err(())
-        },
+        }
+        AttributeLookup::Missing => {
+            unsafe { raise_attribute_miss(_py, obj_bits, name_bits) };
+            Err(())
+        }
     }
 }
 
@@ -1687,14 +1667,8 @@ mod tests {
             );
             dec_ref_bits(_py, attr_bits);
         }
-        let class_bits = crate::builtins::types::molt_type_new_attached_body(
-            _py,
-            builtins.type_obj,
-            name_bits,
-            MoltObject::none().bits(),
-            namespace_bits,
-            MoltObject::none().bits(),
-        );
+        let class_bits =
+            crate::test_support::new_class(_py, builtins.type_obj, name_bits, &[], namespace_bits);
         assert!(!obj_from_bits(class_bits).is_none());
         assert!(!crate::exception_pending(_py));
         dec_ref_bits(_py, namespace_bits);
@@ -2855,7 +2829,12 @@ mod tests {
             let arguments = crate::alloc_tuple(py, &[parameter, parameter]);
             assert!(!arguments.is_null());
             let arguments = MoltObject::from_ptr(arguments).bits();
-            let union = crate::alloc_union_type(py, arguments);
+            let union = crate::alloc_union_type(
+                py,
+                arguments,
+                MoltObject::none().bits(),
+                MoltObject::none().bits(),
+            );
             assert!(!union.is_null());
             let union_bits = MoltObject::from_ptr(union).bits();
             let name = string_bits(py, b"__parameters__");

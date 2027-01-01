@@ -200,9 +200,7 @@ fn statistics_seed_key(seed: &BigInt) -> Vec<u32> {
 }
 
 fn statistics_normal_dist_sample_count(_py: &PyToken, n_bits: u64) -> Option<usize> {
-    let n_type = type_name(_py, obj_from_bits(n_bits));
-    let err = format!("'{n_type}' object cannot be interpreted as an integer");
-    let n_big = index_bigint_from_obj(_py, n_bits, &err)?;
+    let n_big = index_bigint_from_obj(_py, n_bits)?;
     if n_big.is_negative() {
         return Some(0);
     }

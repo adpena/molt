@@ -151,7 +151,8 @@ function into a `cranelift_module::Module`; only the module that owns the code d
    first-call compiler relocates the body. A missing provider is named in the diagnostic.
    The ABI witness
    (`molt_generated_object_abi_<fingerprint>_<mode>`) is an import like any other, so a
-   runtime built for the other execution mode is refused.
+   runtime built for the other execution mode is refused. `molt-codegen-abi` computes the
+   name; no tracked file stores the fingerprint.
 
    The image is linked once per runtime generation from the exact AOT archive
    (`-force_load`, no dead stripping; `molt_isolate_bootstrap` stays undefined and binds

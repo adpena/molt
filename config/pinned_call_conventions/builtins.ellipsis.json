@@ -1,0 +1,20 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.ellipsis",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/sliceobject.c": "e6776ac92b669ce405635f0cb7c0857dbbe640a5"},
+   "functions": {
+    "__reduce__": [{"convention": "no_arguments"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/sliceobject.c": "0d05eb7a47bb1d05e7493a10cc6ffbcc75286cbf"},
+   "functions": {
+    "__reduce__": [{"convention": "no_arguments"}]
+   }
+  }
+ }
+}

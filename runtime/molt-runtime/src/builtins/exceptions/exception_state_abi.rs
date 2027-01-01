@@ -1,5 +1,7 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{class_type_name, object_type_name};
 
 pub(super) fn exception_last_public_bits(_py: &PyToken<'_>) -> u64 {
     // Fast path: the current execution context's pending flag is authoritative.
@@ -222,7 +224,7 @@ pub(crate) fn molt_exception_current_attached_body(_py: &crate::PyToken<'_>) -> 
             let kind = obj_from_bits(bits)
                 .as_ptr()
                 .map(exception_diagnostic_name)
-                .unwrap_or_else(|| type_name(_py, obj_from_bits(bits)).into_owned());
+                .unwrap_or_else(|| object_type_name(_py, TypeNameForm::TpName, bits));
             eprintln!(
                 "molt exc current source=last kind={} bits=0x{:x}",
                 kind, bits
@@ -268,7 +270,7 @@ pub(crate) fn molt_exception_resolve_captured_attached_body(
             let kind = obj_from_bits(bits)
                 .as_ptr()
                 .map(exception_diagnostic_name)
-                .unwrap_or_else(|| type_name(_py, obj_from_bits(bits)).into_owned());
+                .unwrap_or_else(|| object_type_name(_py, TypeNameForm::TpName, bits));
             eprintln!(
                 "molt exc resolve source=last kind={} bits=0x{:x}",
                 kind, bits
@@ -350,7 +352,8 @@ pub(crate) fn molt_exception_clear_attached_body(_py: &crate::PyToken<'_>) -> u6
                         let _header = header_from_obj_ptr(task_ptr);
                         let poll_fn = crate::object::object_poll_fn(task_ptr);
                         let type_id = object_type_id(task_ptr);
-                        let class_name = class_name_for_error(object_class_bits(task_ptr));
+                        let class_name =
+                            class_type_name(_py, TypeNameForm::TpName, object_class_bits(task_ptr));
                         (poll_fn, type_id, class_name)
                     };
                     eprintln!(

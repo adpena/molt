@@ -38,7 +38,8 @@ permission. Resolve overlap or doubt with the integrator.
 **Recall before you rule** (owner, 2026-12-23). Before a ruling, a brief, a design
 acceptance or a claim that something does not exist, run
 `uv run --no-project python -B tools/venv_exec.py python tools/agent_coordination.py recall TERM...`
-and read what it returns.
+and read what it returns. A hook attaches the records for each ledger key a worker order names;
+name the key in every order.
 
 **When choosing V1 work**, rank by distance to the flagship demos in the published
 `docs/agent/V1_HANDOFF_FINDINGS.md`. Applications steer and kernels verify. Only this
@@ -261,8 +262,8 @@ decides independently of the untrusted finder.
 
 ## Dispatched work
 
-Only integrators dispatch. Workers never delegate or spawn subagents. At most one Opus worker
-and one Codex worker run at a time (owner, 2026-12-21). The integrator may add one read-only
+Only integrators dispatch. Workers never delegate or spawn subagents. At most three Opus workers
+and one Codex worker run at a time, reviewers counted (owner, 2026-12-30). The integrator may add one read-only
 reviewer per compiler lane, which edits nothing (owner, 2026-12-23). Codex workers are `gpt-6.3-astra` at
 `medium` effort on the standard tier; the fast tier needs explicit owner authorization. Never
 use `ultra`. Claude follows the same evidence and custody rules. Briefing, bounds, review and

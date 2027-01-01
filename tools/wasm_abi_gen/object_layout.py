@@ -378,26 +378,30 @@ def render_rust_traceback_payload(data: dict) -> str:
     )
 
 
-def render_rust_object_identity(data: dict) -> str:
+def _object_link_symbol_prefix(data: dict) -> str:
     identity = data["generated_object_identity"]
-    if not isinstance(identity, dict) or identity.keys() != {"fingerprint"}:
+    if not isinstance(identity, dict) or identity.keys() != {"link_symbol_prefix"}:
         raise WasmAbiManifestError(
-            "expected only generated_object_identity.fingerprint"
+            "expected only generated_object_identity.link_symbol_prefix"
         )
-    fingerprint = identity["fingerprint"]
-    if not isinstance(fingerprint, str) or not re.fullmatch(
-        r"[a-f0-9]{16}", fingerprint
-    ):
+    prefix = identity["link_symbol_prefix"]
+    if not isinstance(prefix, str) or not re.fullmatch(r"[a-z][a-z_]*_", prefix):
         raise WasmAbiManifestError("invalid generated_object_identity")
+    return prefix
+
+
+def render_rust_object_identity(data: dict) -> str:
     return (
-        f"pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x{fingerprint};\n\n"
-        "/// Name the link witness shared by compiled code and its runtime.\n"
-        "#[macro_export]\n"
-        "macro_rules! generated_object_abi_link_symbol {\n"
-        "    ($mode:literal) => {\n"
-        f'        concat!("molt_generated_object_abi_{fingerprint}_", $mode)\n'
-        "    };\n"
-        "}\n"
+        "/// The start of each link witness shared by compiled code and its runtime.\n"
+        "pub const GENERATED_OBJECT_ABI_SYMBOL_PREFIX: &str = "
+        f'"{_object_link_symbol_prefix(data)}";\n'
+    )
+
+
+def render_python_object_identity(data: dict) -> str:
+    return (
+        "\nGENERATED_OBJECT_ABI_SYMBOL_PREFIX: str = "
+        f'"{_object_link_symbol_prefix(data)}"\n'
     )
 
 
@@ -907,7 +911,11 @@ def render_rust_type_expression_storage(data: dict) -> str:
     layout = data["type_expression_storage"]
     alias = layout["generic_alias"]
     union = layout["union_type"]
-    if alias != ["origin", "args"] or union != ["args"]:
+    if alias != ["origin", "args", "unpacked"] or union != [
+        "args",
+        "hashable",
+        "unhashable",
+    ]:
         raise WasmAbiManifestError("invalid native type-expression fields")
     lines = [
         "/// Lazily published tuple of remaining type parameters.",
@@ -2209,10 +2217,13 @@ const _: () = assert!(::core::mem::size_of::<{kind}>() == {index_bytes});
 
 def render_rust_class_shaped_storage(data: dict) -> str:
     layout = data["class_shaped_storage"]
-    typing_records = (
+    boxed_records = (
         ("TypingParameterPayload", layout["typing_parameter_prefix"]),
         ("TypingAliasPayload", layout["typing_alias_prefix"]),
         ("TypingSinglePayload", layout["typing_single_prefix"]),
+        ("TemplatePayload", layout["template_prefix"]),
+        ("InterpolationPayload", layout["interpolation_prefix"]),
+        ("TemplateIteratorPayload", layout["template_iterator_prefix"]),
     )
     sentinel_fields = layout["sentinel_prefix"]
     getters = layout["operator_getters"]
@@ -2235,7 +2246,11 @@ def render_rust_class_shaped_storage(data: dict) -> str:
     ):
         raise WasmAbiManifestError("invalid LRU payload field types")
     records = (
-        ("ModulePayload", layout["module_prefix"], {"name_bits": "u64"}),
+        (
+            "ModulePayload",
+            layout["module_prefix"],
+            {"name_bits": "u64", "body": "ModuleBody"},
+        ),
         ("InstanceDictTail", layout["instance_tail"], {"dict_bits": "u64"}),
         (
             "DictSubclassTail",
@@ -2250,7 +2265,7 @@ def render_rust_class_shaped_storage(data: dict) -> str:
         ("MappingProxyPayload", layout["mapping_proxy_prefix"], {"mapping": "u64"}),
         *(
             (name, fields, dict.fromkeys(fields, "u64"))
-            for name, fields in (*getter_records, *typing_records)
+            for name, fields in (*getter_records, *boxed_records)
         ),
         (
             "FunctoolsPartialPayload",
@@ -2260,7 +2275,24 @@ def render_rust_class_shaped_storage(data: dict) -> str:
         ("FunctoolsCmpKeyPayload", cmpkey_fields, dict.fromkeys(cmpkey_fields, "u64")),
     )
     word = data["sequence_storage"]["word_bytes"]
-    lines = []
+    lines = [
+        "/// The registry row whose body fills a module, as `md_def` of CPython.",
+        f"#[repr(C, align({word}))]",
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]",
+        "pub struct ModuleBody {",
+        "    pub row: NamespaceRegistryRow,",
+        "    /// The body has started, as a non-null `md_state` of CPython.",
+        "    pub entered: bool,",
+        "}",
+        "impl ModuleBody {",
+        "    pub const EMPTY: Self = Self {",
+        "        row: NamespaceRegistryRow::EMPTY,",
+        "        entered: false,",
+        "    };",
+        "}",
+        f"const _: () = assert!(::core::mem::size_of::<ModuleBody>() == {word});",
+        "",
+    ]
     for name, fields, types in records:
         if set(fields) != types.keys() or len(fields) != len(types):
             raise WasmAbiManifestError(f"invalid class-shaped record: {name}")
@@ -2326,7 +2358,7 @@ def render_rust_class_shaped_storage(data: dict) -> str:
         *getter_records,
         ("FunctoolsPartialPayload", partial_fields),
         ("FunctoolsCmpKeyPayload", cmpkey_fields),
-        *typing_records,
+        *boxed_records,
     )
     for name, fields in shaped_with_tail:
         lines.extend(_render_rust_owned_class_payload(name, fields))
@@ -3361,6 +3393,41 @@ def render_rust_builtin_type_tags(data: dict) -> str:
     )
 
 
+def render_rust_type_parameter_kinds(data: dict) -> str:
+    kinds = data["type_parameter_kinds"]["kinds"]
+    if len(set(kinds)) != len(kinds) or not all(
+        re.fullmatch(r"[A-Z][A-Za-z0-9]*", kind) for kind in kinds
+    ):
+        raise WasmAbiManifestError("invalid type parameter kinds")
+    return "\n".join(
+        [
+            "/// What a PEP 695 declaration makes.",
+            "#[repr(i64)]",
+            "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
+            "pub enum TypeParameterKind {",
+            *(f"    {kind} = {index}," for index, kind in enumerate(kinds)),
+            "}",
+            "",
+            "impl TypeParameterKind {",
+            "    pub const fn from_abi(kind: i64) -> Option<Self> {",
+            "        match kind {",
+            *(
+                f"            {index} => Some(Self::{kind}),"
+                for index, kind in enumerate(kinds)
+            ),
+            "            _ => None,",
+            "        }",
+            "    }",
+            "}",
+            "",
+            "pub const TYPE_PARAMETER_KINDS_ABI: u64 = crate::fingerprint_words([",
+            *(f"    TypeParameterKind::{kind} as u64," for kind in kinds),
+            "]);",
+            "",
+        ]
+    )
+
+
 def render_python_builtin_type_tags(data: dict) -> str:
     rows = _builtin_type_tags(data)
     return "\n".join(
@@ -3472,6 +3539,7 @@ def _module_registry_policy(data: dict) -> dict:
         len(policy["magic"]) != 8
         or not policy["magic"].isalnum()
         or not policy["magic"].isascii()
+        or not re.fullmatch(r"molt_[a-z0-9_]+", policy["source_digests_symbol"])
         or not 0 < policy["schema"] <= 0xFFFFFFFF
         or not 0 <= policy["absent_module"] <= 0xFFFFFFFF
         or not 0 <= policy["absent_root"] <= 0xFF
@@ -3514,8 +3582,30 @@ def render_python_registry_policy(data: dict) -> str:
             ),
             f"MODULE_FLAG_KNOWN_MASK = {(1 << len(flags)) - 1:#04x}",
             "",
+            "# The data object of the program's source digests: its symbol, its header",
+            "# (registry digest prefix, count) and one row per module (row id, SHA-256,",
+            "# whether the text is the bytes).",
+            f"MODULE_SOURCE_DIGESTS_SYMBOL = {policy['source_digests_symbol']!r}",
+            f"MODULE_SOURCE_DIGESTS_HEADER = Struct({_struct_format(data, 'source_digests')!r})",
+            f"MODULE_SOURCE_DIGEST_ROW = Struct({_struct_format(data, 'source_digest')!r})",
+            "",
         ]
     )
+
+
+# One wire field: its width, its Rust type, and its ``struct`` format.
+_REGISTRY_FIELDS = {
+    "u8": (1, "u8", "B"),
+    "u32": (4, "u32", "I"),
+    "u64": (8, "u64", "Q"),
+    "digest": (16, "[u8; 16]", "16s"),
+    "sha256": (32, "[u8; 32]", "32s"),
+}
+
+
+def _struct_format(data: dict, record: str) -> str:
+    fields = data["module_registry_records"][record]
+    return "<" + "".join(_REGISTRY_FIELDS[kind][2] for _, kind in fields)
 
 
 def _rust_byte_enum(name: str, tags: dict[str, int]) -> list[str]:
@@ -3549,6 +3639,8 @@ def render_rust_registry_policy(data: dict) -> str:
         [
             f"pub const MODULE_REGISTRY_SCHEMA_VERSION: u32 = {policy['schema']};",
             f'pub const MODULE_REGISTRY_MAGIC: u64 = u64::from_le_bytes(*b"{policy["magic"]}");',
+            "/// The data symbol of the program's source digests in a linked WASM program.",
+            f'pub const MODULE_SOURCE_DIGESTS_SYMBOL: &str = "{policy["source_digests_symbol"]}";',
             f"pub const NO_MODULE_ID: u32 = {policy['absent_module']:#x};",
             f"pub const NO_RUNTIME_ROOT: u8 = {policy['absent_root']:#04x};",
             "",
@@ -3621,9 +3713,17 @@ def _rust_module_ready_word(storage: str) -> list[str]:
 
 def render_rust_registry_records(data: dict) -> str:
     records = data["module_registry_records"]
-    if set(records) != {"header", "row", "displacement", "slot", "name_length"}:
+    if set(records) != {
+        "header",
+        "row",
+        "displacement",
+        "slot",
+        "name_length",
+        "source_digests",
+        "source_digest",
+    }:
         raise WasmAbiManifestError("invalid module registry record families")
-    widths = {"u8": 1, "u32": 4, "u64": 8, "digest": 16}
+    widths = {kind: width for kind, (width, _, _) in _REGISTRY_FIELDS.items()}
     lines = [
         "/// The linked initializer's word before target-specific pointer admission.",
         "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
@@ -3658,7 +3758,7 @@ def render_rust_registry_records(data: dict) -> str:
                 "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
                 f"pub struct {name} {{",
                 *(
-                    f"    pub {field}: {'[u8; 16]' if kind == 'digest' else kind},"
+                    f"    pub {field}: {_REGISTRY_FIELDS[kind][1]},"
                     for field, kind, _, _ in offsets
                 ),
                 "}",
@@ -3709,7 +3809,7 @@ def render_rust_registry_records(data: dict) -> str:
         )
         for field, kind, start, end in offsets:
             encoded = f'bytes[{start}..{end}].try_into().expect("fixed wire field")'
-            if kind != "digest":
+            if kind not in ("digest", "sha256"):
                 encoded = f"{kind}::from_le_bytes({encoded})"
             lines.append(f"            {field}: {encoded},")
         lines.extend(
@@ -3722,7 +3822,9 @@ def render_rust_registry_records(data: dict) -> str:
             ]
         )
         for field, kind, start, end in offsets:
-            value = f"self.{field}" + ("" if kind == "digest" else ".to_le_bytes()")
+            value = f"self.{field}" + (
+                "" if kind in ("digest", "sha256") else ".to_le_bytes()"
+            )
             lines.append(f"        bytes[{start}..{end}].copy_from_slice(&{value});")
         lines.extend(["        bytes", "    }", "}", ""])
     return "\n".join(lines)
@@ -5424,7 +5526,7 @@ def _render_code_word_kinds(data: dict) -> list[str]:
     adopts = data["function_payload"]["adopting_custody_bit"]
     execution = data["compiled_declaration"]["execution_kinds"]
     if (
-        set(scope) != {"function", "module", "class_body"}
+        set(scope) != {"function", "module", "class_body", "type_parameters"}
         or len(scope) != len(set(scope))
         or set(call) != {"positional", "lexical_closure_first", "opaque_context_first"}
         or len(call) != len(set(call))

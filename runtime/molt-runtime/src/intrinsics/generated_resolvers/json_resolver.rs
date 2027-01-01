@@ -11,16 +11,9 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
             Some(crate::molt_json_encode_basestring_ascii_obj as *const ())
         }
         "molt_json_scanstring_obj" => Some(crate::molt_json_scanstring_obj as *const ()),
-        "molt_json_dumps" => Some(crate::molt_json_dumps as *const ()),
-        "molt_json_dumps_ex" => Some(crate::molt_json_dumps_ex as *const ()),
-        "molt_json_loads_ex" => Some(crate::molt_json_loads_ex as *const ()),
+        "molt_json_iterencode" => Some(crate::molt_json_iterencode as *const ()),
         "molt_json_parse_scalar" => Some(crate::molt_json_parse_scalar as *const ()),
-        "molt_json_raw_decode_ex" => Some(crate::molt_json_raw_decode_ex as *const ()),
-        "molt_json_calc_lineno_col" => Some(crate::molt_json_calc_lineno_col as *const ()),
-        "molt_json_coerce_text" => Some(crate::molt_json_coerce_text as *const ()),
-        "molt_json_default_separators" => Some(crate::molt_json_default_separators as *const ()),
-        "molt_json_format_decode_error" => Some(crate::molt_json_format_decode_error as *const ()),
-        "molt_json_parse_error_msg" => Some(crate::molt_json_parse_error_msg as *const ()),
+        "molt_json_scan_once" => Some(crate::molt_json_scan_once as *const ()),
         _ => None,
     }
 }

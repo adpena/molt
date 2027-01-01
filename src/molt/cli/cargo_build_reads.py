@@ -649,6 +649,21 @@ def uncovered_build_inputs(
     )
 
 
+def build_script_out_dir(cargo_stdout: str, package: str) -> Path:
+    """The output directory of the one build script that `package` ran."""
+    found = {
+        str(message.get("out_dir"))
+        for message in _messages(cargo_stdout)
+        if message.get("reason") == "build-script-executed"
+        and re.search(
+            rf"(?:/|#){re.escape(package)}[#@]", str(message.get("package_id"))
+        )
+    }
+    if len(found) != 1:
+        raise CargoBuildReadsError(f"Cargo reported {len(found)} runs of {package}")
+    return Path(found.pop())
+
+
 def _messages(cargo_stdout: str) -> Iterator[Mapping[str, object]]:
     """Read a complete successful Cargo build, preserving arbitrary tool text.
 

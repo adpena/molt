@@ -95,7 +95,23 @@ impl Emitter<'_> {
         };
         let iterator = self.acquire_iterator(*iter, *is_async, pos)?;
         let mark = self.inline_slots.len();
+        let shadowed = self.shadow_type_slots(bindings.iter().map(|(key, ..)| *key), pos);
         for (key, _, captured) in bindings {
+            if let Some(cell) = self
+                .type_slots
+                .as_ref()
+                .filter(|_| shadowed.is_some())
+                .and_then(|slots| slots.cell(scopes.symbols(), key))
+            {
+                let cell = if captured {
+                    InlineCell::Fixed(cell)
+                } else {
+                    InlineCell::Borrowed(cell)
+                };
+                self.inline_slots
+                    .push((key, None, InlineTarget::Cell(cell)));
+                continue;
+            }
             // A mapping or a separately owned activation cannot lend us
             // one of the emitting function's physical slots.
             let Some(host_key) = self.home(key) else {
@@ -269,6 +285,9 @@ impl Emitter<'_> {
             self.restore_home(slot, prior, restore_kind, pos, true);
             self.emit_label(OpKind::Jump, outer, Some(pos));
             self.emit_label(OpKind::Label, done, Some(pos));
+        }
+        if let Some(shadowed) = shadowed {
+            self.restore_type_slots(shadowed, pos);
         }
         Ok(result)
     }

@@ -1,0 +1,43 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.float",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/clinic/floatobject.c.h": "ed166538af92e3ec523b3b67e7e98b38edc7b8ca", "Objects/floatobject.c": "92d40e8acad48115573199dee44b6fdfebf5e737"},
+   "functions": {
+    "__ceil__": [{"convention": "no_arguments"}],
+    "__floor__": [{"convention": "no_arguments"}],
+    "__format__": [{"convention": "one_object"}],
+    "__getformat__": [{"convention": "one_object"}],
+    "__getnewargs__": [{"convention": "no_arguments"}],
+    "__round__": [{"convention": "positional", "minimum": 0, "maximum": 1}],
+    "__trunc__": [{"convention": "no_arguments"}],
+    "as_integer_ratio": [{"convention": "no_arguments"}],
+    "conjugate": [{"convention": "no_arguments"}],
+    "fromhex": [{"convention": "one_object"}],
+    "hex": [{"convention": "no_arguments"}],
+    "is_integer": [{"convention": "no_arguments"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/clinic/floatobject.c.h": "8768555c909257a8bffff224675f6fde7a981c87", "Objects/floatobject.c": "17e6a729dcd83fc0b3cecb8162cf72d29573e7f4"},
+   "functions": {
+    "__ceil__": [{"convention": "no_arguments"}],
+    "__floor__": [{"convention": "no_arguments"}],
+    "__format__": [{"convention": "one_object"}],
+    "__getformat__": [{"convention": "one_object"}],
+    "__getnewargs__": [{"convention": "no_arguments"}],
+    "__round__": [{"convention": "positional", "minimum": 0, "maximum": 1}],
+    "__trunc__": [{"convention": "no_arguments"}],
+    "as_integer_ratio": [{"convention": "no_arguments"}],
+    "conjugate": [{"convention": "no_arguments"}],
+    "from_number": [{"convention": "one_object"}],
+    "fromhex": [{"convention": "one_object"}],
+    "hex": [{"convention": "no_arguments"}],
+    "is_integer": [{"convention": "no_arguments"}]
+   }
+  }
+ }
+}

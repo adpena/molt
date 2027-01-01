@@ -68,6 +68,7 @@ _METADATA_KEYS = frozenset(
         "include_modules",
         "max_py",
         "min_py",
+        "packages",
         "platforms",
         "stderr",
         "stdlib_profile",
@@ -77,7 +78,14 @@ _METADATA_KEYS = frozenset(
     }
 )
 _LIST_KEYS = frozenset(
-    {"architectures", "backends", "host_toolchains", "include_modules", "platforms"}
+    {
+        "architectures",
+        "backends",
+        "host_toolchains",
+        "include_modules",
+        "packages",
+        "platforms",
+    }
 )
 _PYTHON_MINOR_RE = re.compile(r"3\.(?:0|[1-9][0-9]*)\Z", re.ASCII)
 _TOOLCHAIN_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z", re.ASCII)
@@ -136,7 +144,7 @@ class TestMetadata:
     # failure. Exact twins (native, jit) need the pin.
     expected_molt_returncode: int | None = None
     expected_molt_stdout_sha256: str | None = None
-    # The open ledger row (tests/findings/finding_ids.py) that owns this
+    # The open ledger row (tests/findings) that owns this
     # expected failure; set exactly when the reason is OPEN_FINDING_REASON.
     finding: str | None = None
     min_python: tuple[int, int] | None = None
@@ -148,6 +156,9 @@ class TestMetadata:
     stderr_mode: str = "ignore"
     stdlib_profile: str | None = None
     include_modules: tuple[str, ...] = ()
+    # Installed packages that the program imports. Both sides search the
+    # directory that holds them.
+    packages: tuple[str, ...] = ()
     host_toolchains: tuple[tuple[str, str], ...] = ()
 
     def as_record(self) -> dict[str, object]:
@@ -183,6 +194,8 @@ class TestMetadata:
             record["stderr"] = self.stderr_mode
         if self.include_modules:
             record["include_modules"] = list(self.include_modules)
+        if self.packages:
+            record["packages"] = list(self.packages)
         if self.stdlib_profile is not None:
             record["stdlib_profile"] = self.stdlib_profile
         if self.host_toolchains:
@@ -477,6 +490,10 @@ def parse_metadata_bytes(path: Path, source_bytes: bytes) -> TestMetadata:
         include_modules=tuple(
             included_module_name(name, source="MOLT_META include_modules")
             for name in raw.get("include_modules", ())
+        ),
+        packages=tuple(
+            included_module_name(name, source="MOLT_META packages")
+            for name in raw.get("packages", ())
         ),
         host_toolchains=tuple(host_toolchains),
     )

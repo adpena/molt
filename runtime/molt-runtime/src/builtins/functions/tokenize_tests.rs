@@ -45,6 +45,22 @@ fn strings(py: &PyToken<'_>, list: u64) -> Vec<String> {
         .collect()
 }
 
+/// `TokenizerIter(iter([source]).__next__, extra_tokens=True)`.
+fn tokenizer<'a>(py: &'a PyToken<'_>, source: &str) -> ExceptionValue<'a, 'a> {
+    let adopt = |ptr| token_allocation(py, ptr).expect("test object");
+    let source = ExceptionValue::adopt(py, text(py, source));
+    let lines = adopt(crate::alloc_list(py, &[source.bits()]));
+    let lines = ExceptionValue::adopt(py, crate::molt_iter_attached_body(py, lines.bits()));
+    let readline = native_class::get(py, lines.bits(), crate::NameId::DunderNext).unwrap();
+    let args = adopt(alloc_tuple(py, &[tokenizer_class(py), readline.bits()]));
+    let name = ExceptionValue::adopt(py, text(py, "extra_tokens"));
+    let extra = MoltObject::from_bool(true).bits();
+    let kwargs = adopt(alloc_dict_with_pairs(py, &[name.bits(), extra]));
+    let result = new_tokenizer(py, args.bits(), kwargs.bits());
+    assert!(!exception_pending(py));
+    ExceptionValue::adopt(py, result.expect("a tokenizer"))
+}
+
 #[test]
 fn token_payload_objects_match_independent_cpython_minor_controls() {
     let transaction = RuntimeTestTransaction::new();
@@ -163,36 +179,32 @@ fn token_payload_objects_match_independent_cpython_minor_controls() {
 fn scanner_object_ids_follow_selected_target_for_supported_simple_tokens() {
     let transaction = RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
-        let source = ExceptionValue::adopt(py, text(py, "x = 1\n# note\n"));
         for (minor, comment, nl) in [(12, 64, 65), (13, 62, 63), (14, 65, 66)] {
             transaction.with_target_python_minor(py, minor, || {
-                let result =
-                    ExceptionValue::adopt(py, molt_tokenize_scan_attached_body(py, source.bits()));
-                assert!(!exception_pending(py));
-                let rows = unsafe {
-                    seq_access::snapshot(
-                        py,
-                        obj_from_bits(result.bits()).as_ptr().unwrap(),
-                        "token rows",
-                    )
+                let tokens = tokenizer(py, "x = 1\n# note\n");
+                let mut observed: Vec<(i64, String)> = Vec::new();
+                while let Some(row) = next_token(py, tokens.bits()) {
+                    let row = ExceptionValue::adopt(py, row);
+                    observed.push(
+                        unsafe {
+                            seq_access::with_immutable_tuple_slice(
+                                obj_from_bits(row.bits()).as_ptr().unwrap(),
+                                |fields| {
+                                    assert_eq!(fields.len(), 5);
+                                    (
+                                        to_i64(obj_from_bits(fields[0])).unwrap(),
+                                        string_obj_to_owned(obj_from_bits(fields[1])).unwrap(),
+                                    )
+                                },
+                            )
+                        }
+                        .unwrap(),
+                    );
                 }
-                .unwrap();
-                let observed: Vec<(i64, String)> = rows
-                    .iter()
-                    .map(|&row| unsafe {
-                        seq_access::with_immutable_tuple_slice(
-                            obj_from_bits(row).as_ptr().unwrap(),
-                            |fields| {
-                                assert_eq!(fields.len(), 5);
-                                (
-                                    to_i64(obj_from_bits(fields[0])).unwrap(),
-                                    string_obj_to_owned(obj_from_bits(fields[1])).unwrap(),
-                                )
-                            },
-                        )
-                        .unwrap()
-                    })
-                    .collect();
+                assert!(crate::builtins::exceptions::take_pending_kind(
+                    py,
+                    BuiltinExc::StopIteration
+                ));
                 assert_eq!(
                     observed,
                     [
@@ -344,8 +356,8 @@ fn token_constructors_fail_atomically_and_preserve_the_original_pending_error() 
             assert!(failed && succeeded);
         }
 
-        let source = ExceptionValue::adopt(py, text(py, "x = 1\n"));
-        let scan = || molt_tokenize_scan_attached_body(py, source.bits());
+        let tokens = tokenizer(py, "x = 1\n");
+        let scan = || next_token(py, tokens.bits()).unwrap_or_else(none);
         let payload = || crate::molt_token_payload_attached_body(py);
         for constructor in [&token as &dyn Fn() -> u64, &encoding, &scan, &payload] {
             raise_exception::<u64>(

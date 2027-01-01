@@ -43,7 +43,10 @@ fn admit(request: u32, name: &CStr, args: u64) -> (c_int, u64, u64) {
 
 fn take_pending(py: &crate::PyToken<'_>, kind: &str) -> String {
     let error = crate::exception_last_bits_noinc(py).expect("pending exception");
-    assert_eq!(crate::type_name(py, crate::obj_from_bits(error)), kind);
+    assert_eq!(
+        crate::builtins::type_names::object_type_name(py, crate::TypeNameForm::TpName, error),
+        kind
+    );
     let text = crate::builtins::exceptions::format_exception_message(
         py,
         crate::obj_from_bits(error)

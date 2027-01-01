@@ -111,10 +111,12 @@ source_table = "runtime/molt-ir/src/tir/runtime_names.toml"
 # continues its ordinary lookup tier. This is membership, not classification of
 # every runtime name; method tables and input decoding remain typed.
 # The special method lookup is a membership too: CPython's slot functions have
-# one rule, and the two tables name the methods that leave it.
+# one rule, and the two tables name the methods that leave it. The stream table
+# names the methods that a concrete class of _io may inherit.
 audited_defaults = [
   "runtime/molt-cpython-abi/src/slot_lookup.rs",
   "runtime/molt-runtime/src/builtins/attributes.rs",
+  "runtime/molt-runtime/src/builtins/io/base_defaults.rs",
 ]
 
 [[generator]]
@@ -129,35 +131,9 @@ sync_test = "tests/cli/test_cli_version.py"
 closed_domains = []
 discovery_only = false
 
-[[generator]]
-tool = "tools/gen_finding_ids.py"
-outputs = ["tests/findings/finding_ids.py"]
-source = "docs/agent/V1_HANDOFF_FINDINGS.md + tools/finding_status.py + tools/generator_io.py"
-check_mode = true
-check_command = "tools/gen_finding_ids.py --check"
-toolchains = []
-idempotent = true
-sync_test = "tests/tools/test_finding_tests.py"
-closed_domains = []
-discovery_only = false
-
 # ===========================================================================
 # Generators (one row per tools/gen_*.py)
 # ===========================================================================
-
-[[generator]]
-tool = "tools/gen_proof_plan.py"
-outputs = [
-  ".github/proof-plan.generated.json",
-  "docs/agent/PROOF_PLAN.generated.md",
-]
-source = "tools/proof_plan.toml + tools/generator_io.py"
-check_mode = true
-toolchains = []
-check_command = "tools/gen_proof_plan.py --check"
-idempotent = true
-sync_test = "tests/test_proof_plan.py"
-discovery_only = false
 
 [[generator]]
 tool = "tools/gen_claude_hooks.py"
@@ -498,7 +474,6 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/async_rt/threads.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/abc.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/array_mod.rs",
-  "runtime/molt-runtime/src/attached_exports_generated/builtins/ast.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/ast_nodes.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/atexit.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/attributes/mutation.rs",
@@ -508,6 +483,7 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/builtins/callable.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/class_builder.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/classes.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/codec_registry.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/codecs.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/codecs_ext.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/collections.rs",
@@ -556,6 +532,8 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/builtins/io/write.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/io_path.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/json.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/json/encoder.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/json/scanner.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/lzma_wasm.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/module_table.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/modules/runpy.rs",
@@ -571,13 +549,12 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_env_ffi.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_importlib_ffi/bootstrap_loader.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_importlib_ffi/find_spec.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_importlib_ffi/image_finder.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_importlib_ffi/import_transaction.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_importlib_ffi/metadata_spec.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_importlib_ffi/path_finder.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_importlib_ffi/payloads.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_importlib_ffi/reload_bootstrap.rs",
-  "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_importlib_resources/ffi.rs",
-  "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_importlib_resources/legacy.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_mod.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/pprint_ext.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/punycode.rs",
@@ -608,6 +585,8 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/module_spec.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/native_descriptors.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/pinned_members.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/types/source_loader.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/types/template.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/typing.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types/wrappers.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/types.rs",
@@ -836,12 +815,148 @@ outputs = [
   "runtime/molt-runtime/src/intrinsics/generated.rs",
   "runtime/molt-codegen-abi/src/runtime_roots_generated.rs",
   "runtime/molt-runtime-path/src/posix_inventory_generated.rs",
+  "runtime/molt-runtime-crypto/src/intrinsics_generated/crypto_resolver.rs",
+  "runtime/molt-runtime-crypto/src/intrinsics_generated/mod.rs",
+  "runtime/molt-runtime-ipaddress/src/intrinsics_generated/ipaddress_resolver.rs",
+  "runtime/molt-runtime-ipaddress/src/intrinsics_generated/mod.rs",
+  "runtime/molt-runtime-math/src/intrinsics_generated/cmath_resolver.rs",
+  "runtime/molt-runtime-math/src/intrinsics_generated/fractions_resolver.rs",
+  "runtime/molt-runtime-math/src/intrinsics_generated/math_resolver.rs",
+  "runtime/molt-runtime-math/src/intrinsics_generated/mod.rs",
+  "runtime/molt-runtime-math/src/intrinsics_generated/random_resolver.rs",
+  "runtime/molt-runtime-math/src/intrinsics_generated/statistics_resolver.rs",
+  "runtime/molt-runtime-serial/src/intrinsics_generated/archive_resolver.rs",
+  "runtime/molt-runtime-serial/src/intrinsics_generated/base64_resolver.rs",
+  "runtime/molt-runtime-serial/src/intrinsics_generated/binascii_resolver.rs",
+  "runtime/molt-runtime-serial/src/intrinsics_generated/configparser_resolver.rs",
+  "runtime/molt-runtime-serial/src/intrinsics_generated/csv_resolver.rs",
+  "runtime/molt-runtime-serial/src/intrinsics_generated/datetime_resolver.rs",
+  "runtime/molt-runtime-serial/src/intrinsics_generated/decimal_resolver.rs",
+  "runtime/molt-runtime-serial/src/intrinsics_generated/email_resolver.rs",
+  "runtime/molt-runtime-serial/src/intrinsics_generated/mod.rs",
+  "runtime/molt-runtime-serial/src/intrinsics_generated/quopri_resolver.rs",
+  "runtime/molt-runtime-serial/src/intrinsics_generated/struct_resolver.rs",
+  "runtime/molt-runtime-serial/src/intrinsics_generated/uu_resolver.rs",
+  "runtime/molt-runtime-stringprep/src/intrinsics_generated.rs",
+  "runtime/molt-runtime-tk/src/intrinsics_generated/mod.rs",
+  "runtime/molt-runtime-tk/src/intrinsics_generated/tk_resolver.rs",
+  "runtime/molt-runtime-xml/src/intrinsics_generated/mod.rs",
+  "runtime/molt-runtime-xml/src/intrinsics_generated/xml_etree_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/archive_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/array_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/ast_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/asyncio_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/atexit_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/base64_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/binascii_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/bisect_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/buffer_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/cancel_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/chan_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/cmath_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/codecs_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/compile_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/compileall_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/compression_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/concurrent_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/configparser_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/contextlib_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/contextvars_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/copy_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/copyreg_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/core_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/crypto_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/csv_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/ctypes_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/dataclasses_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/datetime_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/dbm_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/decimal_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/email_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/enum_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/errno_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/fcntl_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/fnmatch_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/fractions_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/functools_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/gc_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/glob_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/gpu_primitives_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/graphlib_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/heapq_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/html_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/http_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/imghdr_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/importlib_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/inspect_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/io_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/ipaddress_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/itertools_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/json_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/keyword_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/linecache_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/locale_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/lock_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/logging_ext_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/logging_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/marshal_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/math_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/memoryview_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/mod.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/multiprocessing_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/opcode_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/operator_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/os_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/pathlib_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/pkgutil_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/platform_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/pprint_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/punycode_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/py_compile_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/queue_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/quopri_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/random_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/re_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/reprlib_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/runpy_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/select_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/serialization_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/shlex_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/shutil_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/signal_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/site_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/socket_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/socketserver_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/sqlite_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/ssl_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/stat_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/statistics_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/string_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/stringprep_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/struct_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/subprocess_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/sys_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/tempfile_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/this_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/threading_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/time_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/tk_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/tokenize_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/traceback_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/typing_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/unicodedata_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/urllib_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/uu_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/uuid_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/warnings_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/weakref_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/websocket_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/xml_etree_resolver.rs",
+  "runtime/molt-runtime/src/intrinsics/generated_resolvers/zoneinfo_resolver.rs",
+  "runtime/molt-stdlib-graphlib/src/intrinsics_generated/graphlib_resolver.rs",
+  "runtime/molt-stdlib-graphlib/src/intrinsics_generated/mod.rs",
 ]
-# The generator also writes a large family of per-module resolver files under
-# runtime/molt-runtime*/src/intrinsics_generated*/ ; those carry the standard
-# @generated header and are covered by the header-marker orphan scan + this
-# generator's own --check freshness, so they need not all be enumerated here.
-source = "runtime/runtime_abi.toml + runtime/molt-runtime/src/intrinsics/public_objects.toml + config/pinned_class_receipts/*.json + src/molt/_stdlib_members_generated.py + runtime/molt-runtime-path/src/posix_inventory.toml + tools/public_objects.py + runtime/molt-runtime/src/intrinsics/manifest.pyi + tools/intrinsic_manifest.py + tools/generator_io.py + runtime/molt-runtime/src/intrinsics/categories.toml + runtime/molt-runtime/Cargo.toml + tools/wasm_abi_gen/intrinsic_availability.py + src/molt/_host_capabilities_generated.py + tools/gen_runtime_names.py + runtime/molt-ir/src/tir/runtime_names.toml"
+source = "runtime/runtime_abi.toml + runtime/molt-runtime/src/intrinsics/public_objects.toml + config/pinned_class_receipts/*.json + config/pinned_call_conventions/*.json + config/cpython_regrtest_sources.toml + tools/cpython_regrtest.py + tools/cpython_census/call_conventions.py + src/molt/_stdlib_members_generated.py + runtime/molt-runtime-path/src/posix_inventory.toml + tools/public_objects.py + runtime/molt-runtime/src/intrinsics/manifest.pyi + tools/intrinsic_manifest.py + tools/generator_io.py + runtime/molt-runtime/src/intrinsics/categories.toml + runtime/molt-runtime/Cargo.toml + tools/wasm_abi_gen/intrinsic_availability.py + src/molt/_host_capabilities_generated.py + tools/gen_runtime_names.py + runtime/molt-ir/src/tir/runtime_names.toml"
 upstream_generators = ["tools/gen_host_capabilities.py"]
 check_mode = true
 check_command = "tools/gen_intrinsics.py --check"
@@ -865,6 +980,7 @@ outputs = [
   "src/molt/_stdlib_members_generated.py",
   "src/molt/_stdlib_reference_pins_generated.py",
   "runtime/molt-backend/src/backend_process/stdlib_members_generated.rs",
+  "runtime/molt-discovery/src/filesystem/frozen_sources_generated.rs",
   "runtime/molt-runtime/src/builtins/stdlib_roots_generated.rs",
 ]
 source = "config/cpython_stdlib_members.json + config/cpython_stdlib_snapshot.json + src/molt/stdlib + tools/gen_stdlib_module_union.py + tools/generator_io.py"
@@ -1189,6 +1305,7 @@ outputs = [
   "docs/environment-variables.generated.md",
   "runtime/molt-runtime/src/runtime_flags_generated.rs",
   "runtime/molt-host-process/src/host_process_environment_generated.rs",
+  "runtime/molt-build-record/src/environment_generated.rs",
   "runtime/molt-launcher/src/selection_generated.rs",
 ]
 source = "src/molt/environment_registry.toml + src/molt/environment_registry.py + src/molt/dx.py + src/molt/custody_layout.py + src/molt/checkout_state.py + src/molt/disk_capacity.py + src/molt/durable_file_identity.py + src/molt/cli/entrypoint_parser.py + tools/generator_io.py"

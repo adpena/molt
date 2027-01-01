@@ -552,7 +552,8 @@ Only a direct plan cell can ask for all CPUs there, and alone it keeps the whole
 host. Each batch of a landing executor (`precheck`, `exec` and `measurement`
 runs of selected gates) asks for half of the CPUs at most
 (`farm_worker_limit`), also with `-n 12` or a Cargo tree. Its limit is thus the
-larger of its declared share and about 37 GiB. The recorded peak of an earlier
+larger of its declared share and about 37 GiB. A batch of a landing try on
+`molt-linux` may ask for 7 CPUs (`batch_cpus`, owner 2026-12-30), about 43 GiB. The recorded peak of an earlier
 passing run raises that share. A gate that needs more and has no such record
 stops, and its replay stops too: a replay never asks for more than the grant
 before it.
@@ -582,8 +583,8 @@ memory do not fit. `memory.oom.group=1` on the gate's leaf makes it stop that
 gate whole. The other gates of the block and the other jobs run on. The unit
 needs `OOMPolicy=continue`, or systemd stops the whole unit for one gate.
 The worker reads `oom_kill` in the leaf's `memory.events` and `memory.peak`,
-and reports the memory stop that the guard reports today. The existing single
-replay with the recorded peak then applies. No new status exists.
+and reports the memory stop that the guard reports today. The single replay
+with the whole class (landing_queue.md, HF-1602) then applies. No new status exists.
 
 The kernel counts `oom_kill` for a host that runs out too. So the worker calls
 it a memory stop only if the lease's own `memory.events` counts an `oom`.

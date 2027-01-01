@@ -1,5 +1,5 @@
 use super::*;
-use crate::stdlib_modules::{StdlibModules, bind_stdlib_functions, partition_user_owned_functions};
+use crate::stdlib_modules::bind_stdlib_functions;
 #[cfg(feature = "native-backend")]
 use crate::tir::drop_phase::{ArchiveTerminalBody, TerminalWireOrigin};
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
@@ -191,6 +191,10 @@ impl NativeFinalRow {
     fn local_linkage(&self, source: &FunctionIR) -> Option<&NativeFunctionLinkageAbi> {
         if let Some(abi) = self.local_linkage.get() {
             return Some(abi);
+        }
+        if self.body.is_none() {
+            let abi = NativeFunctionLinkageAbi::of_declaration(source)?;
+            return Some(self.local_linkage.get_or_init(|| abi));
         }
         let body = self.materialized()?;
         Some(self.local_linkage.get_or_init(|| {
@@ -508,46 +512,25 @@ impl NativeFinalFunctions {
         Ok(())
     }
 
-    /// SHA-256 over every row's canonical terminal TIR in row order: a body's
-    /// HF-1069 wire (a cached body's wire digest is the same SHA-256), an
-    /// extern's name and signature, each compiled entry role, and `context`,
-    /// the program facts outside the bodies. Equal digests mean equal late TIR
-    /// (design 25, "Program digest and early cutoff").
-    pub(super) fn late_tir_digest(
+    /// The digest of the program, and its file if a reader of this build
+    /// wants one (`molt_ir::tir::final_program`).
+    pub(super) fn write_final_program(
         &self,
-        mut context: molt_ir::content_digest::CompilationCacheKey,
-    ) -> [u8; 32] {
-        let table = molt_ir::FunctionTable::of(&self.ir.functions);
-        for (source, row) in self.ir.functions.iter().zip(&self.rows) {
-            if let Some(entry) = row.compiled_entry {
-                context.field(b"compiled-entry", entry.logical_symbol().as_bytes());
-            }
-            match &row.body {
-                Some(NativeFinalBody::Materialized(body)) => context
-                    .digest_field(b"body", |out| {
-                        molt_ir::tir::serialize::write_tir_function(&body.tir, &table, out)
-                            .map_err(|error| error.to_string())
-                    })
-                    .unwrap_or_else(|error| {
-                        panic!("terminal TIR digest failed for '{}': {error}", source.name)
-                    }),
+        facts: molt_ir::tir::final_program::ProgramFacts<'_>,
+        sink: Option<&mut dyn std::io::Write>,
+    ) -> Result<[u8; 32], String> {
+        use molt_ir::tir::final_program::{FinalBody, FinalRow};
+        let rows = self.rows.iter().map(|row| FinalRow {
+            entry: row.compiled_entry,
+            body: match &row.body {
+                Some(NativeFinalBody::Materialized(body)) => FinalBody::Tir(&body.tir),
                 Some(NativeFinalBody::CachedBody(body)) => {
-                    context.precomputed_digest_field(b"body", &body.wire_digest());
+                    FinalBody::Wire(body.wire(), body.wire_digest())
                 }
-                None => {
-                    context.field(b"extern", source.name.as_bytes());
-                    let signature = source
-                        .function_signature()
-                        .expect("admitted extern signature");
-                    context
-                        .digest_field(b"extern-signature", |out| {
-                            serde_json::to_writer(out, &signature).map_err(|e| e.to_string())
-                        })
-                        .expect("serializable extern signature");
-                }
-            }
-        }
-        context.finish_bytes()
+                None => FinalBody::Extern,
+            },
+        });
+        molt_ir::tir::final_program::write_final_program(facts, &self.ir.functions, rows, sink)
     }
 
     pub(super) fn bodies(&self) -> impl Iterator<Item = &crate::tir::TirFunction> {
@@ -1153,27 +1136,7 @@ pub(crate) fn parse_truthy_env(raw: &str) -> bool {
     matches!(norm.as_str(), "1" | "true" | "yes" | "on")
 }
 
-#[cfg(feature = "native-backend")]
-pub(in crate::native_backend::simple_backend) fn prune_and_partition_native_stdlib(
-    environment: &BackendEnvironment,
-    ir: &mut SimpleIR,
-    entry_module: &str,
-    stdlib_modules: Option<&StdlibModules>,
-    module_registry_roots: &molt_ir::FunctionSet,
-) -> Result<(Vec<FunctionIR>, Vec<FunctionIR>), molt_ir::function_table::FunctionReferenceError> {
-    ir.resolve_function_references()?;
-    eliminate_dead_functions_with_roots(environment, ir, module_registry_roots);
-    let owners = bind_stdlib_functions(
-        ir.functions
-            .iter()
-            .map(|function| function.module.as_deref()),
-        entry_module,
-        stdlib_modules,
-    );
-    Ok(partition_user_owned_functions(ir, &owners))
-}
-
-/// The names of the functions `externalize_shared_stdlib_partition` *will*
+/// The names of the functions `externalize_partition` *will*
 /// externalize into `stdlib_shared.o` (their definitions live in the shared
 /// object; this app object must reference them as undefined externals).
 ///
@@ -1188,10 +1151,8 @@ pub(in crate::native_backend::simple_backend) fn prune_and_partition_native_stdl
 ///
 /// Returns an empty set when the partition is inactive (no `MOLT_STDLIB_OBJ`, no
 /// `MOLT_ENTRY_MODULE`, or the shared object file is absent), so the inliner is
-/// unconstrained in the common (non-partitioned) build. This mirrors the exact
-/// activation guards and module ownership binding
-/// `externalize_shared_stdlib_partition` uses, so the do-not-inline set and the
-/// later externalized set are computed from one source of truth.
+/// unconstrained in the common (non-partitioned) build. `externalize_partition`
+/// takes its rows from the same plan.
 #[cfg(feature = "native-backend")]
 pub(in crate::native_backend::simple_backend) fn shared_stdlib_external_symbols(
     environment: &BackendEnvironment,
@@ -1225,44 +1186,4 @@ fn shared_stdlib_external_function_plan(
         &entry_module,
         explicit_stdlib_modules.as_ref(),
     ))
-}
-
-#[cfg(feature = "native-backend")]
-pub(in crate::native_backend::simple_backend) fn externalize_shared_stdlib_partition(
-    environment: &BackendEnvironment,
-    ir: &mut SimpleIR,
-    module_registry_roots: &molt_ir::FunctionSet,
-) -> Result<(), molt_ir::function_table::FunctionReferenceError> {
-    let Some(stdlib_obj_path) = environment.var(BackendEnv::MOLT_STDLIB_OBJ).ok() else {
-        return Ok(());
-    };
-    let Ok(entry_module) = environment.var(BackendEnv::MOLT_ENTRY_MODULE) else {
-        return Ok(());
-    };
-    let stdlib_path = std::path::Path::new(&stdlib_obj_path);
-    if !stdlib_path.exists() {
-        return Ok(());
-    }
-    let explicit_stdlib_modules =
-        crate::stdlib_modules::stdlib_modules_from_env_or_panic(environment);
-    let (mut user_remaining, mut stdlib_funcs) = prune_and_partition_native_stdlib(
-        environment,
-        ir,
-        &entry_module,
-        explicit_stdlib_modules.as_ref(),
-        module_registry_roots,
-    )?;
-    let mut retained = std::mem::take(&mut user_remaining);
-    // The user document already holds an extern row for each stdlib function
-    // it references (HF-847 slice 1); the rest are appended as rows.
-    let present: BTreeSet<String> = retained.iter().map(|func| func.name.clone()).collect();
-    for mut func in std::mem::take(&mut stdlib_funcs) {
-        if func.is_extern || present.contains(&func.name) {
-            continue;
-        }
-        crate::externalize_function_with_signature(&mut func);
-        retained.push(func);
-    }
-    ir.functions = retained;
-    Ok(())
 }

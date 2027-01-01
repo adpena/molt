@@ -44,6 +44,7 @@ def published_source(tmp_path, monkeypatch):
         "src/sitecustomize.py": "",
         "tests/__init__.py": "",
         "tests/findings/__init__.py": "",
+        "docs/agent/V1_HANDOFF_FINDINGS.md": "",
         "config/policy.toml": "",
         "pyproject.toml": "[project]\nname='fixture'\nversion='0'\n",
         "uv.lock": "version=1\n",

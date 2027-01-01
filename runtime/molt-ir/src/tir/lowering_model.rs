@@ -38,7 +38,7 @@ pub mod regions;
 
 pub use binding::{BindingBlock, BindingCtx, BindingRule, BindingScope, ClassView, StorageRoute};
 pub use nodes::NodeRule;
-pub use ops::{Emit, LoweringOp, MissingPrimitive};
+pub use ops::{Emit, LoweringOp};
 pub use refusals::{Phase, RefusalKind, Severity};
 pub use regions::{ExcState, Exit, Owned, RegionAction, RegionExit, RegionKind};
 
@@ -787,7 +787,8 @@ pub enum Deferral {
     /// A generator expression body, or a comprehension not inlined.
     GeneratorBody,
     /// A type-parameter scope (generic function, class or alias). It creates
-    /// the parameters, then the definition, and returns it.
+    /// the parameters, then the definition, and returns it. A generic class
+    /// also makes its implicit base there (`RuntimeFn::GenericBase`).
     TypeParams,
     /// A lazily evaluated `TypeAlias` value or type-parameter bound,
     /// constraints or default.

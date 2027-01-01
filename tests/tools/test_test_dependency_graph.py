@@ -31,7 +31,9 @@ from tools.test_dependency_graph import (
     build_bound_commands,
     landing_envelopes,
     ObservedTestInputs,
+    OBSERVED_PLUGIN,
     OBSERVED_SCHEMA,
+    without_observation,
     TestInputRecorder as InputRecorder,
     _observation_path,
     observation_context,
@@ -1231,6 +1233,12 @@ def test_postsubmit_observes_only_the_qualified_command_cohort(
         "--molt-observed-target=" + qualified in gate.command for gate in observing
     )
     assert all("tests.observed_inputs" in gate.command for gate in observing)
+    for gate in observing:
+        # The recorded context changes with each run. The gate does not.
+        declared = without_observation(gate.argv)
+        recorded = gate.argv[len(declared) :]
+        assert gate.argv == declared + recorded
+        assert recorded[:3] == ("-p", OBSERVED_PLUGIN, "--molt-observed-context")
     pre, _ = config.select(["src/molt/cli/backend_daemon_logs.py"])
     assert all("--molt-observed-context" not in gate.command for gate in pre)
 

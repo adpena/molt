@@ -44,7 +44,7 @@ def render_py(
         physical_imports.setdefault(physical.get(name, name), name)
     lines: list[str] = [_header("#")]
     lines.append(
-        "from collections.abc import Mapping\nfrom types import MappingProxyType\nfrom typing import Literal\n\n"
+        "from collections.abc import Mapping\nfrom struct import Struct\nfrom types import MappingProxyType\nfrom typing import Literal\n\n"
     )
     boxing = BoxedWord.from_manifest(data)
     lines.append(

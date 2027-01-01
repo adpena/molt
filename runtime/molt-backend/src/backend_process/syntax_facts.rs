@@ -107,6 +107,16 @@ impl From<&CodegenRefusal> for SyntaxRefusal {
     }
 }
 
+/// None: the caller named support roots that the source does not have.
+pub(super) fn syntax_refusal(refusal: &ProgramSourceRefusal) -> Option<SyntaxRefusal> {
+    match refusal {
+        ProgramSourceRefusal::Parse(error) => Some(error.into()),
+        ProgramSourceRefusal::SymbolTable(error) => Some(error.into()),
+        ProgramSourceRefusal::Codegen(error) => Some(error.into()),
+        ProgramSourceRefusal::UnknownSupportRoots(_) => None,
+    }
+}
+
 /// The records one wave computed. The carrier sends the response first and
 /// persists these after, off the caller's path.
 pub(crate) struct PendingRecords(Vec<(PathBuf, PersistedSyntaxFacts)>);
@@ -356,6 +366,8 @@ pub(super) fn source_text(source: &SyntaxFactsSource) -> Option<Cow<'_, str>> {
 pub(super) struct CapturedSource {
     pub(super) syntax_key: String,
     pub(super) text: String,
+    /// The declared encoding reads the bytes of the file as themselves in UTF-8.
+    pub(super) text_is_bytes: bool,
 }
 
 impl CapturedSource {
@@ -387,7 +399,11 @@ impl CapturedSource {
         } else {
             bytes_to_lower_hex(file_digest)
         };
-        Self { syntax_key, text }
+        Self {
+            syntax_key,
+            text,
+            text_is_bytes: same_file_bytes,
+        }
     }
 }
 

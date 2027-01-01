@@ -730,13 +730,22 @@ fn traceback_prefix_preserves_observed_tail_identity_and_lazy_tail_contents() {
             "materialization must retain the exact observed tail"
         );
         let prefix_lazy = frame_stack_trace_payload_prepend_bits(py, lazy).unwrap();
-        let entries =
-            crate::object::ops_sys::traceback_payload_from_lazy_chain(py, prefix_lazy, None);
+        let entries = crate::object::ops_sys::traceback_payload_from_lazy_chain(
+            py,
+            prefix_lazy,
+            None,
+            &mut Default::default(),
+        );
         assert_eq!(
             entries.iter().map(|entry| entry.lineno).collect::<Vec<_>>(),
             [20, 10]
         );
-        let mixed = crate::object::ops_sys::traceback_payload_from_lazy_chain(py, prefix, None);
+        let mixed = crate::object::ops_sys::traceback_payload_from_lazy_chain(
+            py,
+            prefix,
+            None,
+            &mut Default::default(),
+        );
         assert_eq!(
             mixed.iter().map(|entry| entry.lineno).collect::<Vec<_>>(),
             [20, 10]

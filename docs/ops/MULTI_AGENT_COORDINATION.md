@@ -221,6 +221,26 @@ before committing. Dated corrections override earlier instructions.
 Use one proof owner and inspect matching retained evidence before requesting a
 run. An independent reviewer challenges the changed contract and oracle; it does
 not automatically rerun a passing proof. Read-only findings are valid deliverables.
+
+A reviewer of a compiler or runtime lane reads first for a memory error that a
+Python program can reach. Nothing stops after one, and the result is silently wrong.
+The classes are few:
+
+- storage, a length or a borrowed pointer held across a call that can run user code
+  (`__index__`, `__len__`, `__eq__`, `__hash__`, a buffer release, a finalizer);
+- arithmetic that can wrap before it becomes a length, an index or an allocation size;
+- a removed bounds check, type check or retained reference whose proof the judge
+  does not derive again;
+- a processor-specific kernel with no test against the scalar result on that processor;
+- shared state that two threads can write with no owner, since Molt has no GIL;
+- recursion or allocation that a small input makes unbounded.
+
+A panic or a refusal there is a defect. A wrong byte or a read of freed storage is a
+blocker. The review also states which of these it checked and found clean. Sources
+(read 2027-01-01): Monty's `review-security` skill and `docs/security/architecture.md`
+(pydantic/monty, MIT), and Imre's `docs/design.md` (astral-experiments/imre,
+Apache-2.0 or MIT), which says plainly that its IR verifier does not check the
+proofs behind bounds-check removal or borrowing.
 The integration owner lands and retires source work; workers have no per-turn
 commit, proof-run or landing quota. `AGENTS.md` is the standing policy and
 `CLAUDE.md` imports that same authority.

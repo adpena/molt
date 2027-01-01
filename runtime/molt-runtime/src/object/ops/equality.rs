@@ -97,6 +97,19 @@ unsafe fn call_current_dunder(
                     || matches!(phase, DunderPhase::Sequence) && !sequence
                 {
                     BinaryDunderOutcome::Missing
+                } else if sequence && is_repeat_name(py, name) {
+                    // The operator converts the count before it calls the slot.
+                    match crate::object::ops_arith::sequence_repeat_count(py, argument) {
+                        Some(count) => {
+                            let count = int_bits_from_i64(py, count);
+                            let outcome = call_dunder_raw(
+                                py, raw, owner_ptr, receiver, count, modulus, policy,
+                            );
+                            dec_ref_bits(py, count);
+                            outcome
+                        }
+                        None => BinaryDunderOutcome::Error,
+                    }
                 } else {
                     call_dunder_raw(py, raw, owner_ptr, receiver, argument, modulus, policy)
                 }
@@ -107,6 +120,16 @@ unsafe fn call_current_dunder(
         dec_ref_bits(py, owner);
         outcome
     }
+}
+
+fn is_repeat_name(py: &PyToken<'_>, name: u64) -> bool {
+    [
+        crate::NameId::DunderMul,
+        crate::NameId::DunderRmul,
+        crate::NameId::DunderImul,
+    ]
+    .into_iter()
+    .any(|repeat| repeat.bits(py) == name)
 }
 
 pub(in crate::object) unsafe fn call_sequence_dunder(

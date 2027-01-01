@@ -35,6 +35,7 @@ def test_cli_native_main_stub_authority_is_single_home() -> None:
 def test_native_main_stub_leaves_the_exit_debug_switch_to_the_runtime() -> None:
     rendered = native_main_stub._render_native_main_stub(
         resolved_capability_policy=CapabilityManifest().resolve(),
+        source_digests=bytes(20),
     )
 
     # `molt_main_exit_status` reads MOLT_DEBUG_MAIN_EXCEPTION as a RuntimeFlag.
@@ -44,6 +45,7 @@ def test_native_main_stub_leaves_the_exit_debug_switch_to_the_runtime() -> None:
 def test_native_main_stub_context_preserves_pointer_width_on_windows() -> None:
     rendered = native_main_stub._render_native_main_stub(
         resolved_capability_policy=CapabilityManifest().resolve(),
+        source_digests=bytes(20),
     )
 
     assert (
@@ -67,6 +69,7 @@ def test_native_main_stub_context_preserves_pointer_width_on_windows() -> None:
 def test_native_main_stub_explicit_grants_disable_ambient_tier() -> None:
     rendered = native_main_stub._render_native_main_stub(
         resolved_capability_policy=CapabilityManifest(allow=["fs.read"]).resolve(),
+        source_digests=bytes(20),
     )
 
     assert '_putenv_s("MOLT_CAPABILITY_TIER", "none")' in rendered
@@ -79,6 +82,7 @@ def test_native_main_stub_maximum_tier_freezes_to_exact_finite_grants() -> None:
         resolved_capability_policy=resolve_runtime_policy_from_env(
             {"MOLT_CAPABILITY_TIER": "full"}
         ),
+        source_digests=bytes(20),
     )
 
     assert '_putenv_s("MOLT_CAPABILITY_TIER", "full")' in rendered
@@ -93,6 +97,7 @@ def test_native_main_stub_maximum_tier_freezes_to_exact_finite_grants() -> None:
 def test_native_main_stub_reports_then_exits_through_runtime_custody() -> None:
     rendered = native_main_stub._render_native_main_stub(
         resolved_capability_policy=CapabilityManifest().resolve(),
+        source_digests=bytes(20),
     )
 
     # The runtime owns the pending exception, its report and the status; the
@@ -112,6 +117,7 @@ def test_native_main_stub_reports_then_exits_through_runtime_custody() -> None:
 def test_native_main_stub_leaves_python_frame_custody_to_generated_code() -> None:
     rendered = native_main_stub._render_native_main_stub(
         resolved_capability_policy=CapabilityManifest().resolve(),
+        source_digests=bytes(20),
     )
 
     for symbol in (
@@ -135,6 +141,7 @@ def test_rendered_native_main_hands_the_runtime_status_to_its_exit(
     tools = verified_llvm_tools()
     rendered = native_main_stub._render_native_main_stub(
         resolved_capability_policy=CapabilityManifest().resolve(),
+        source_digests=bytes(20),
     )
     # Compile the actual entrypoint, including its refused-exit fallback.
     runtime = r"""
@@ -151,14 +158,10 @@ unsigned long long molt_set_app_callable_resolver(unsigned long long fn) {
     (void)fn; return 0;
 }
 unsigned long long molt_module_registry_install(
-    const unsigned char* blob, unsigned long long* ready
+    const unsigned char* blob, unsigned long long* ready, const unsigned char* digests
 ) {
-    require(blob == molt_module_registry_blob && ready == molt_module_ready); return 0;
-}
-void molt_register_compiled_sources(
-    const char* const* paths, unsigned long long count
-) {
-    (void)paths; (void)count;
+    require(blob == molt_module_registry_blob && ready == molt_module_ready);
+    require(digests == molt_module_source_digests); return 0;
 }
 unsigned long long molt_runtime_init(void) { return 1; }
 void molt_runtime_ensure_gil(void) {}

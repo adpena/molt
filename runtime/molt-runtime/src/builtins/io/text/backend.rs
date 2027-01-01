@@ -31,7 +31,6 @@ pub(in crate::builtins::io) unsafe fn text_backend_read(
 
 pub(in crate::builtins::io) unsafe fn text_backend_readline(
     _py: &PyToken<'_>,
-    handle: &mut MoltFileHandle,
     backend: &mut MoltFileBackend,
     limit: Option<usize>,
 ) -> Result<String, u64> {
@@ -42,7 +41,7 @@ pub(in crate::builtins::io) unsafe fn text_backend_readline(
             "text backend missing",
         ));
     };
-    let newline = handle.newline.as_deref();
+    let newline = text_backend.newline.as_deref();
     let max_len = limit.unwrap_or(usize::MAX);
     let mut out = String::new();
     let mut count = 0usize;
@@ -151,7 +150,6 @@ pub(in crate::builtins::io) fn stored_text<'a>(
 
 pub(in crate::builtins::io) unsafe fn text_backend_write(
     _py: &PyToken<'_>,
-    handle: &mut MoltFileHandle,
     backend: &mut MoltFileBackend,
     text: &str,
 ) -> Result<usize, u64> {
@@ -162,8 +160,8 @@ pub(in crate::builtins::io) unsafe fn text_backend_write(
             "text backend missing",
         ));
     };
-    let (stored, kinds) = stored_text(text, handle.newline.as_deref());
-    handle.newlines |= kinds;
+    let (stored, kinds) = stored_text(text, text_backend.newline.as_deref());
+    text_backend.newlines |= kinds;
     let chars: Vec<char> = stored.chars().collect();
     let pos = text_backend.pos;
     if pos > text_backend.data.len() {
@@ -191,80 +189,6 @@ pub(in crate::builtins::io) unsafe fn text_backend_getvalue(
         ));
     };
     Ok(text_backend.data.iter().collect())
-}
-
-pub(in crate::builtins::io) unsafe fn text_backend_seek(
-    _py: &PyToken<'_>,
-    backend: &mut MoltFileBackend,
-    offset: i64,
-    whence: i64,
-) -> Result<i64, u64> {
-    let MoltFileBackend::Text(text_backend) = backend else {
-        return Err(raise_exception::<_>(
-            _py,
-            BuiltinExc::UnsupportedOperation,
-            "text backend missing",
-        ));
-    };
-    let offset = isize::try_from(offset).map_err(|_| {
-        raise_exception::<u64>(
-            _py,
-            BuiltinExc::OverflowError,
-            "Python int too large to convert to C ssize_t",
-        )
-    })?;
-    if !matches!(whence, 0..=2) {
-        return Err(raise_exception::<_>(
-            _py,
-            BuiltinExc::ValueError,
-            "invalid whence",
-        ));
-    }
-    if whence == 0 && offset < 0 {
-        return Err(raise_exception::<_>(
-            _py,
-            BuiltinExc::ValueError,
-            "negative seek position",
-        ));
-    }
-    if whence != 0 && offset != 0 {
-        return Err(raise_exception::<_>(
-            _py,
-            BuiltinExc::OSError,
-            "Can't do nonzero cur-relative seeks",
-        ));
-    }
-    let pos = match whence {
-        0 => offset as usize,
-        1 => text_backend.pos,
-        2 => text_backend.data.len(),
-        _ => unreachable!(),
-    };
-    text_backend.pos = pos;
-    Ok(pos as i64)
-}
-
-pub(in crate::builtins::io) unsafe fn text_backend_truncate(
-    _py: &PyToken<'_>,
-    backend: &mut MoltFileBackend,
-    size: usize,
-) -> Result<(), u64> {
-    let MoltFileBackend::Text(text_backend) = backend else {
-        return Err(raise_exception::<_>(
-            _py,
-            BuiltinExc::UnsupportedOperation,
-            "text backend missing",
-        ));
-    };
-    if size < text_backend.data.len() {
-        text_backend.data.truncate(size);
-    } else if size > text_backend.data.len() {
-        text_backend.data.resize(size, '\0');
-    }
-    if text_backend.pos > text_backend.data.len() {
-        text_backend.pos = text_backend.data.len();
-    }
-    Ok(())
 }
 
 pub(in crate::builtins::io) unsafe fn text_backend_tell(

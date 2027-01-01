@@ -21,9 +21,8 @@ compile_error!("feature `source_extension_loader` is unsupported on wasm32 targe
 // a relocation to exactly one mode/version-specific symbol, so a cached object
 // cannot be linked against a runtime built under the other header concurrency
 // contract. `#[used]` keeps the witness in static archives until link admission.
-#[cfg(not(feature = "free-threaded"))]
 #[used]
-#[unsafe(export_name = molt_codegen_abi::generated_object_abi_link_symbol!("gil"))]
+#[unsafe(export_name = env!("MOLT_GENERATED_OBJECT_ABI_SYMBOL"))]
 pub static MOLT_GENERATED_OBJECT_ABI_LINK_WITNESS: u8 = 0;
 
 const _: () = assert!(
@@ -32,10 +31,24 @@ const _: () = assert!(
     "molt-runtime/free-threaded must exactly match molt-codegen-abi/free-threaded",
 );
 
-#[cfg(feature = "free-threaded")]
-#[used]
-#[unsafe(export_name = molt_codegen_abi::generated_object_abi_link_symbol!("free_threaded"))]
-pub static MOLT_GENERATED_OBJECT_ABI_LINK_WITNESS: u8 = 0;
+// The build script reads the ABI facts of its host build. The generated code
+// imports the name that the target build computes, so the two must be one name.
+const _: () = {
+    let exported = env!("MOLT_GENERATED_OBJECT_ABI_SYMBOL").as_bytes();
+    let imported = molt_codegen_abi::GENERATED_OBJECT_ABI_SYMBOL.as_bytes();
+    assert!(
+        exported.len() == imported.len(),
+        "the generated-object ABI symbol differs between the host and the target build",
+    );
+    let mut index = 0;
+    while index < exported.len() {
+        assert!(
+            exported[index] == imported[index],
+            "the generated-object ABI symbol differs between the host and the target build",
+        );
+        index += 1;
+    }
+};
 
 // A runtime callable's typed identity (HF-881): its `RuntimeCallable` key,
 // never its code address. rustc's merge-functions pass gives byte-identical
@@ -443,15 +456,15 @@ pub(crate) use crate::concurrency::locks::{
     molt_condition_wait_registered, molt_event_clear, molt_event_drop, molt_event_is_set,
     molt_event_is_set_attached_body, molt_event_new, molt_event_new_attached_body, molt_event_set,
     molt_event_set_attached_body, molt_event_wait, molt_event_wait_attached_body, molt_local_drop,
-    molt_local_get_dict, molt_local_new, molt_lock_acquire, molt_lock_acquire_attached_body,
-    molt_lock_drop, molt_lock_locked, molt_lock_new, molt_lock_new_attached_body,
-    molt_lock_release, molt_lock_release_attached_body, molt_queue_drop, molt_queue_empty,
-    molt_queue_full, molt_queue_get, molt_queue_is_shutdown, molt_queue_join, molt_queue_lifo_new,
-    molt_queue_new, molt_queue_priority_new, molt_queue_put, molt_queue_qsize, molt_queue_shutdown,
-    molt_queue_task_done, molt_rlock_acquire, molt_rlock_acquire_restore, molt_rlock_drop,
-    molt_rlock_is_owned, molt_rlock_locked, molt_rlock_new, molt_rlock_release,
-    molt_rlock_release_save, molt_semaphore_acquire, molt_semaphore_drop, molt_semaphore_new,
-    molt_semaphore_release,
+    molt_local_forget_dict, molt_local_get_dict, molt_local_new, molt_lock_acquire,
+    molt_lock_acquire_attached_body, molt_lock_drop, molt_lock_locked, molt_lock_new,
+    molt_lock_new_attached_body, molt_lock_release, molt_lock_release_attached_body,
+    molt_queue_drop, molt_queue_empty, molt_queue_full, molt_queue_get, molt_queue_is_shutdown,
+    molt_queue_join, molt_queue_lifo_new, molt_queue_new, molt_queue_priority_new, molt_queue_put,
+    molt_queue_qsize, molt_queue_shutdown, molt_queue_task_done, molt_rlock_acquire,
+    molt_rlock_acquire_restore, molt_rlock_drop, molt_rlock_is_owned, molt_rlock_locked,
+    molt_rlock_new, molt_rlock_release, molt_rlock_release_save, molt_semaphore_acquire,
+    molt_semaphore_drop, molt_semaphore_new, molt_semaphore_release,
 };
 #[allow(unused_imports)]
 pub(crate) use crate::concurrency::{
@@ -512,6 +525,7 @@ pub use molt_gpu_runtime::{
 };
 #[allow(unused_imports)]
 pub(crate) use molt_obj_model::MoltObject;
+pub(crate) use molt_obj_model::TypeNameForm;
 /// The typed exception identity; runtime raises name a kind, never a spelling.
 pub(crate) use molt_obj_model::{BuiltinExc, ExcKind, ModuleExc};
 pub use {
@@ -614,8 +628,6 @@ pub(crate) use crate::async_rt::{
 };
 pub use crate::builtins::abc::*;
 pub use crate::builtins::array_mod::*;
-#[cfg(feature = "stdlib_ast")]
-pub use crate::builtins::ast::*;
 pub use crate::builtins::ast_nodes::{molt_ast_is_abstract, molt_ast_node_types};
 pub use crate::builtins::atexit::*;
 pub(crate) use crate::builtins::attr::{
@@ -632,8 +644,9 @@ pub use crate::builtins::class_builder::{molt_build_class_builtin, molt_class_bu
 pub(crate) use crate::builtins::classes::{
     BuiltinClasses, builtin_classes, builtin_classes_if_initialized,
     builtin_classes_retire_identities, builtin_classes_shutdown, builtin_type_bits,
-    class_name_for_error, is_builtin_class_bits, molt_builtin_class_lookup,
+    is_builtin_class_bits, molt_builtin_class_lookup,
 };
+pub use crate::builtins::codec_registry::*;
 pub use crate::builtins::codecs::*;
 pub use crate::builtins::codecs_ext::*;
 pub use crate::builtins::collections::*;
@@ -669,7 +682,7 @@ pub(crate) use crate::builtins::exceptions::{
     molt_exception_last, molt_exception_last_attached_body, molt_exception_last_pending,
     molt_exception_last_pending_attached_body, molt_exception_match_handler,
     molt_exception_new_builtin_kw, molt_exception_pending, molt_exception_set_last_attached_body,
-    molt_exception_trace_prepend_attached_body, molt_raise_attached_body,
+    molt_exception_trace_prepend_attached_body, molt_raise_attached_body, molt_thread_excepthook,
     molt_unraisable_hook_args_is_exact, raise_exception, raise_key_error_with_key,
     raise_not_iterable, raise_unicode_decode_error, raise_unicode_encode_error, record_exception,
     record_memory_error_without_allocation, set_generator_raise, set_task_raise_active,
@@ -826,7 +839,7 @@ pub(crate) use crate::object::ops::{
     dict_update_set_via_store, dict_values_method, format_obj, format_obj_str,
     frozenset_from_iter_bits, hash_slice_bits, is_truthy, list_from_iter_bits, set_add_in_place,
     set_clear_in_place, set_del_in_place, set_find_entry, tuple_from_isize_slice,
-    tuple_from_iter_bits, type_name,
+    tuple_from_iter_bits,
 };
 pub use crate::object::ops_arith::*;
 pub use crate::object::ops_builtins::*;

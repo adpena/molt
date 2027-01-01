@@ -53,10 +53,40 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
     "molt_bin_builtin": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "bin", "bin", "builtins"
     ),
+    "molt_codecs_escape_encode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "escape_encode",
+        "escape_encode",
+        "_codecs",
+    ),
+    "molt_codecs_escape_decode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "escape_decode",
+        "escape_decode",
+        "_codecs",
+    ),
+    "molt_codecs_utf_8_encode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "utf_8_encode",
+        "utf_8_encode",
+        "_codecs",
+    ),
+    "molt_codecs_utf_8_decode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "utf_8_decode",
+        "utf_8_decode",
+        "_codecs",
+    ),
     "molt_codecs_utf_7_encode": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
         "utf_7_encode",
         "utf_7_encode",
+        "_codecs",
+    ),
+    "molt_codecs_utf_7_decode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "utf_7_decode",
+        "utf_7_decode",
         "_codecs",
     ),
     "molt_codecs_utf_16_encode": PublicObjectIdentity(
@@ -77,6 +107,30 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
         "utf_16_be_encode",
         "_codecs",
     ),
+    "molt_codecs_utf_16_decode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "utf_16_decode",
+        "utf_16_decode",
+        "_codecs",
+    ),
+    "molt_codecs_utf_16_le_decode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "utf_16_le_decode",
+        "utf_16_le_decode",
+        "_codecs",
+    ),
+    "molt_codecs_utf_16_be_decode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "utf_16_be_decode",
+        "utf_16_be_decode",
+        "_codecs",
+    ),
+    "molt_codecs_utf_16_ex_decode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "utf_16_ex_decode",
+        "utf_16_ex_decode",
+        "_codecs",
+    ),
     "molt_codecs_utf_32_encode": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
         "utf_32_encode",
@@ -95,10 +149,142 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
         "utf_32_be_encode",
         "_codecs",
     ),
-    "molt_codecs_utf_8_encode": PublicObjectIdentity(
+    "molt_codecs_utf_32_decode": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
-        "utf_8_encode",
-        "utf_8_encode",
+        "utf_32_decode",
+        "utf_32_decode",
+        "_codecs",
+    ),
+    "molt_codecs_utf_32_le_decode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "utf_32_le_decode",
+        "utf_32_le_decode",
+        "_codecs",
+    ),
+    "molt_codecs_utf_32_be_decode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "utf_32_be_decode",
+        "utf_32_be_decode",
+        "_codecs",
+    ),
+    "molt_codecs_utf_32_ex_decode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "utf_32_ex_decode",
+        "utf_32_ex_decode",
+        "_codecs",
+    ),
+    "molt_codecs_unicode_escape_encode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "unicode_escape_encode",
+        "unicode_escape_encode",
+        "_codecs",
+    ),
+    "molt_codecs_unicode_escape_decode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "unicode_escape_decode",
+        "unicode_escape_decode",
+        "_codecs",
+    ),
+    "molt_codecs_raw_unicode_escape_encode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "raw_unicode_escape_encode",
+        "raw_unicode_escape_encode",
+        "_codecs",
+    ),
+    "molt_codecs_raw_unicode_escape_decode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "raw_unicode_escape_decode",
+        "raw_unicode_escape_decode",
+        "_codecs",
+    ),
+    "molt_codecs_latin_1_encode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "latin_1_encode",
+        "latin_1_encode",
+        "_codecs",
+    ),
+    "molt_codecs_latin_1_decode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "latin_1_decode",
+        "latin_1_decode",
+        "_codecs",
+    ),
+    "molt_codecs_ascii_encode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "ascii_encode",
+        "ascii_encode",
+        "_codecs",
+    ),
+    "molt_codecs_ascii_decode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "ascii_decode",
+        "ascii_decode",
+        "_codecs",
+    ),
+    "molt_codecs_charmap_encode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "charmap_encode",
+        "charmap_encode",
+        "_codecs",
+    ),
+    "molt_codecs_charmap_decode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "charmap_decode",
+        "charmap_decode",
+        "_codecs",
+    ),
+    "molt_codecs_charmap_build": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "charmap_build",
+        "charmap_build",
+        "_codecs",
+    ),
+    "molt_codecs_readbuffer_encode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "readbuffer_encode",
+        "readbuffer_encode",
+        "_codecs",
+    ),
+    "molt_codecs_register_error": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "register_error",
+        "register_error",
+        "_codecs",
+    ),
+    "molt_codecs_unregister_error": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "_unregister_error",
+        "_unregister_error",
+        "_codecs",
+    ),
+    "molt_codecs_lookup_error": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "lookup_error",
+        "lookup_error",
+        "_codecs",
+    ),
+    "molt_codecs_register": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "register", "register", "_codecs"
+    ),
+    "molt_codecs_unregister": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "unregister",
+        "unregister",
+        "_codecs",
+    ),
+    "molt_codecs_lookup": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "lookup", "lookup", "_codecs"
+    ),
+    "molt_codecs_encode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "encode", "encode", "_codecs"
+    ),
+    "molt_codecs_decode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "decode", "decode", "_codecs"
+    ),
+    "molt_codecs_normalize_encoding": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "_normalize_encoding",
+        "_normalize_encoding",
         "_codecs",
     ),
     "molt_binascii_a2b_base64": PublicObjectIdentity(
@@ -240,6 +426,21 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
         PublicObjectKind.TYPE,
         "_LoaderBasics",
         "_LoaderBasics",
+        "_frozen_importlib_external",
+    ),
+    "molt_importlib_source_loader_type": PublicObjectIdentity(
+        PublicObjectKind.TYPE,
+        "SourceLoader",
+        "SourceLoader",
+        "_frozen_importlib_external",
+    ),
+    "molt_importlib_file_loader_type": PublicObjectIdentity(
+        PublicObjectKind.TYPE, "FileLoader", "FileLoader", "_frozen_importlib_external"
+    ),
+    "molt_importlib_source_file_loader_type": PublicObjectIdentity(
+        PublicObjectKind.TYPE,
+        "SourceFileLoader",
+        "SourceFileLoader",
         "_frozen_importlib_external",
     ),
     "molt_importlib_import_transaction": PublicObjectIdentity(
@@ -1106,6 +1307,18 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
     "molt_os_fsync": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "fsync", "fsync", "posix"
     ),
+    "molt_os_get_blocking": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "get_blocking",
+        "get_blocking",
+        "posix",
+    ),
+    "molt_os_set_blocking": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "set_blocking",
+        "set_blocking",
+        "posix",
+    ),
     "molt_os_dup2": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "dup2", "dup2", "posix"
     ),
@@ -1226,6 +1439,75 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
         "_set_lazy_attributes",
         "_imp",
     ),
+    "molt_warnings_acquire_lock": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "_acquire_lock",
+        "_acquire_lock",
+        "_warnings",
+    ),
+    "molt_warnings_release_lock": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "_release_lock",
+        "_release_lock",
+        "_warnings",
+    ),
+    "molt_warnings_filters_mutated_lock_held": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "_filters_mutated_lock_held",
+        "_filters_mutated_lock_held",
+        "_warnings",
+    ),
+    "molt_heapq_heapify": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "heapify", "heapify", "_heapq"
+    ),
+    "molt_heapq_heappush": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "heappush", "heappush", "_heapq"
+    ),
+    "molt_heapq_heappop": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "heappop", "heappop", "_heapq"
+    ),
+    "molt_heapq_heapreplace": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "heapreplace",
+        "heapreplace",
+        "_heapq",
+    ),
+    "molt_heapq_heappushpop": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "heappushpop",
+        "heappushpop",
+        "_heapq",
+    ),
+    "molt_heapq_heapify_max": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "heapify_max",
+        "heapify_max",
+        "_heapq",
+    ),
+    "molt_heapq_heappush_max": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "heappush_max",
+        "heappush_max",
+        "_heapq",
+    ),
+    "molt_heapq_heappop_max": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "heappop_max",
+        "heappop_max",
+        "_heapq",
+    ),
+    "molt_heapq_heapreplace_max": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "heapreplace_max",
+        "heapreplace_max",
+        "_heapq",
+    ),
+    "molt_heapq_heappushpop_max": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "heappushpop_max",
+        "heappushpop_max",
+        "_heapq",
+    ),
 }
 
 # Public bindings whose call with exactly the intrinsic's positional arity is a
@@ -1239,14 +1521,44 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "builtins.any": "molt_any_builtin",
     "builtins.ascii": "molt_ascii_from_obj",
     "builtins.bin": "molt_bin_builtin",
+    "_codecs.escape_encode": "molt_codecs_escape_encode",
+    "_codecs.escape_decode": "molt_codecs_escape_decode",
+    "_codecs.utf_8_encode": "molt_codecs_utf_8_encode",
+    "_codecs.utf_8_decode": "molt_codecs_utf_8_decode",
     "_codecs.utf_7_encode": "molt_codecs_utf_7_encode",
+    "_codecs.utf_7_decode": "molt_codecs_utf_7_decode",
     "_codecs.utf_16_encode": "molt_codecs_utf_16_encode",
     "_codecs.utf_16_le_encode": "molt_codecs_utf_16_le_encode",
     "_codecs.utf_16_be_encode": "molt_codecs_utf_16_be_encode",
+    "_codecs.utf_16_decode": "molt_codecs_utf_16_decode",
+    "_codecs.utf_16_le_decode": "molt_codecs_utf_16_le_decode",
+    "_codecs.utf_16_be_decode": "molt_codecs_utf_16_be_decode",
+    "_codecs.utf_16_ex_decode": "molt_codecs_utf_16_ex_decode",
     "_codecs.utf_32_encode": "molt_codecs_utf_32_encode",
     "_codecs.utf_32_le_encode": "molt_codecs_utf_32_le_encode",
     "_codecs.utf_32_be_encode": "molt_codecs_utf_32_be_encode",
-    "_codecs.utf_8_encode": "molt_codecs_utf_8_encode",
+    "_codecs.utf_32_decode": "molt_codecs_utf_32_decode",
+    "_codecs.utf_32_le_decode": "molt_codecs_utf_32_le_decode",
+    "_codecs.utf_32_be_decode": "molt_codecs_utf_32_be_decode",
+    "_codecs.utf_32_ex_decode": "molt_codecs_utf_32_ex_decode",
+    "_codecs.unicode_escape_encode": "molt_codecs_unicode_escape_encode",
+    "_codecs.unicode_escape_decode": "molt_codecs_unicode_escape_decode",
+    "_codecs.raw_unicode_escape_encode": "molt_codecs_raw_unicode_escape_encode",
+    "_codecs.raw_unicode_escape_decode": "molt_codecs_raw_unicode_escape_decode",
+    "_codecs.latin_1_encode": "molt_codecs_latin_1_encode",
+    "_codecs.latin_1_decode": "molt_codecs_latin_1_decode",
+    "_codecs.ascii_encode": "molt_codecs_ascii_encode",
+    "_codecs.ascii_decode": "molt_codecs_ascii_decode",
+    "_codecs.charmap_encode": "molt_codecs_charmap_encode",
+    "_codecs.charmap_decode": "molt_codecs_charmap_decode",
+    "_codecs.charmap_build": "molt_codecs_charmap_build",
+    "_codecs.readbuffer_encode": "molt_codecs_readbuffer_encode",
+    "_codecs.register_error": "molt_codecs_register_error",
+    "_codecs._unregister_error": "molt_codecs_unregister_error",
+    "_codecs.lookup_error": "molt_codecs_lookup_error",
+    "_codecs.register": "molt_codecs_register",
+    "_codecs.unregister": "molt_codecs_unregister",
+    "_codecs.lookup": "molt_codecs_lookup",
     "binascii.a2b_hex": "molt_binascii_a2b_hex",
     "binascii.a2b_qp": "molt_binascii_a2b_qp",
     "binascii.a2b_uu": "molt_binascii_a2b_uu",
@@ -1436,8 +1748,12 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "_ast._is_abstract": "molt_ast_is_abstract",
     "posix.setsid": "molt_os_setsid",
     "posix.setpgrp": "molt_os_setpgrp",
+    "posix.get_blocking": "molt_os_get_blocking",
     "posix._create_environ": "molt_os_create_environ",
     "posix._clearenv": "molt_os_clearenv",
+    "_warnings._acquire_lock": "molt_warnings_acquire_lock",
+    "_warnings._release_lock": "molt_warnings_release_lock",
+    "_warnings._filters_mutated_lock_held": "molt_warnings_filters_mutated_lock_held",
 }
 
 
@@ -1455,6 +1771,15 @@ class PublicCallSignature:
 PUBLIC_CALL_SIGNATURES: dict[str, PublicCallSignature] = {
     "molt_build_class_builtin": PublicCallSignature(
         (), (), (), (), (), "args", "kwargs"
+    ),
+    "molt_codecs_encode": PublicCallSignature(
+        (), ("obj", "encoding", "errors"), ("Missing", "Missing"), (), (), None, None
+    ),
+    "molt_codecs_decode": PublicCallSignature(
+        (), ("obj", "encoding", "errors"), ("Missing", "Missing"), (), (), None, None
+    ),
+    "molt_codecs_normalize_encoding": PublicCallSignature(
+        (), ("encoding",), (), (), (), None, None
     ),
     "molt_sys_get_lazy_imports_filter": PublicCallSignature(
         (), (), (), (), (), None, None
@@ -1502,15 +1827,15 @@ PUBLIC_CALL_SIGNATURES: dict[str, PublicCallSignature] = {
         ("fd", "length"), (), (), (), (), None, None
     ),
     "molt_os_truncate": PublicCallSignature(
-        ("path", "length"), (), (), (), (), None, None
+        (), ("path", "length"), (), (), (), None, None
     ),
     "molt_os_sysconf": PublicCallSignature(("name",), (), (), (), (), None, None),
-    "molt_os_wifexited": PublicCallSignature(("status",), (), (), (), (), None, None),
-    "molt_os_wexitstatus": PublicCallSignature(("status",), (), (), (), (), None, None),
-    "molt_os_wifsignaled": PublicCallSignature(("status",), (), (), (), (), None, None),
-    "molt_os_wtermsig": PublicCallSignature(("status",), (), (), (), (), None, None),
-    "molt_os_wifstopped": PublicCallSignature(("status",), (), (), (), (), None, None),
-    "molt_os_wstopsig": PublicCallSignature(("status",), (), (), (), (), None, None),
+    "molt_os_wifexited": PublicCallSignature((), ("status",), (), (), (), None, None),
+    "molt_os_wexitstatus": PublicCallSignature((), ("status",), (), (), (), None, None),
+    "molt_os_wifsignaled": PublicCallSignature((), ("status",), (), (), (), None, None),
+    "molt_os_wtermsig": PublicCallSignature((), ("status",), (), (), (), None, None),
+    "molt_os_wifstopped": PublicCallSignature((), ("status",), (), (), (), None, None),
+    "molt_os_wstopsig": PublicCallSignature((), ("status",), (), (), (), None, None),
     "molt_os_wifcontinued": PublicCallSignature(
         (), ("status",), (), (), (), None, None
     ),
@@ -1521,6 +1846,9 @@ PUBLIC_CALL_SIGNATURES: dict[str, PublicCallSignature] = {
     "molt_os_strerror": PublicCallSignature(("code",), (), (), (), (), None, None),
     "molt_os_getcwdb": PublicCallSignature((), (), (), (), (), None, None),
     "molt_os_fsync": PublicCallSignature((), ("fd",), (), (), (), None, None),
+    "molt_os_set_blocking": PublicCallSignature(
+        ("fd", "blocking"), (), (), (), (), None, None
+    ),
     "molt_os_dup2": PublicCallSignature(
         (), ("fd", "fd2", "inheritable"), ("True",), (), (), None, None
     ),
@@ -1571,5 +1899,31 @@ PUBLIC_CALL_SIGNATURES: dict[str, PublicCallSignature] = {
     ),
     "molt_imp_set_lazy_attributes": PublicCallSignature(
         ("modobj", "name"), (), (), (), (), None, None
+    ),
+    "molt_heapq_heapify": PublicCallSignature(("heap",), (), (), (), (), None, None),
+    "molt_heapq_heappush": PublicCallSignature(
+        ("heap", "item"), (), (), (), (), None, None
+    ),
+    "molt_heapq_heappop": PublicCallSignature(("heap",), (), (), (), (), None, None),
+    "molt_heapq_heapreplace": PublicCallSignature(
+        ("heap", "item"), (), (), (), (), None, None
+    ),
+    "molt_heapq_heappushpop": PublicCallSignature(
+        ("heap", "item"), (), (), (), (), None, None
+    ),
+    "molt_heapq_heapify_max": PublicCallSignature(
+        ("heap",), (), (), (), (), None, None
+    ),
+    "molt_heapq_heappush_max": PublicCallSignature(
+        ("heap", "item"), (), (), (), (), None, None
+    ),
+    "molt_heapq_heappop_max": PublicCallSignature(
+        ("heap",), (), (), (), (), None, None
+    ),
+    "molt_heapq_heapreplace_max": PublicCallSignature(
+        ("heap", "item"), (), (), (), (), None, None
+    ),
+    "molt_heapq_heappushpop_max": PublicCallSignature(
+        ("heap", "item"), (), (), (), (), None, None
     ),
 }

@@ -31,7 +31,7 @@ from molt.cargo_execution_policy import (
 from molt.python_environment_identity import python_capture_authority_paths
 from tools import (
     check_subprocess_guard_coverage,
-    gen_proof_plan,
+    print_proof_plan,
     proof_command_argv,
     proof_executor,
     proof_plan,
@@ -133,7 +133,6 @@ def test_execution_authority_covers_its_transitive_python_imports() -> None:
         "tools/proof_executor.py",
         "tools/guarded_exec.py",
         "tools/memory_guard.py",
-        "tools/gen_proof_plan.py",
         "tools/generator_io.py",
     ]
     seen: set[str] = set()
@@ -368,7 +367,7 @@ def test_local_generator_freshness_has_one_execution_owner() -> None:
 
 
 def test_generated_local_dx_projection_has_stable_command_ids() -> None:
-    projection = json.loads(gen_proof_plan._json_projection(PLAN))
+    projection = json.loads(print_proof_plan._json_projection(PLAN))
     assert projection["schema"] == "molt.proof-plan-projection.v8"
     assert projection["receipt_schema"] == "molt.proof-receipt.v4"
     assert projection["authority_inputs"] == list(PLAN.authority_inputs)
@@ -1342,7 +1341,6 @@ def test_compiler_runtime_partition_preserves_disjoint_test_and_tool_ownership()
         "builtins::io::tests::physical_write_blocking_errno_preserves_target_public_domain",
         "builtins::io::tests::text_tell_adopts_real_file_seek_error_without_treating_bad_fd_as_pipe",
         "builtins::io::tests::append_seek_failure_preserves_caller_fd_but_retires_opener_fd_and_accepts_pipe",
-        "wasm_abi::",
         "async_rt::channels::",
         "concurrency::gil::tests::",
         "numeric_ratio::",
@@ -1352,7 +1350,6 @@ def test_compiler_runtime_partition_preserves_disjoint_test_and_tool_ownership()
     assert {
         "tir::",
         "wasm::",
-        "wasm_binary::reloc::tests::",
         "call::",
         "object::",
         "arena::",
@@ -3221,11 +3218,18 @@ def test_runtime_import_conformance_receivers_execute_both_targets() -> None:
         "--json",
     }
     assert "--warm-cache" not in row.argv
-    assert not row.dependencies
+    # The programs use the compilers and the runtime that the cell's build rows
+    # make. A second compiler would have a second library to build first.
+    builds = (
+        "wasm.build.backend",
+        "wasm.build.native-backend",
+        "wasm.build.shared-runtime",
+    )
+    assert row.dependencies == builds
     assert [
         command.id
         for command in proof_plan._topological_commands(PLAN, command_id=row.id)
-    ] == [row.id]
+    ] == [*builds, row.id]
     assert {"node", "ld.lld", "wasm-ld", "wasm-tools", "wasi-clang"} <= set(
         PLAN.required_toolchains(row)
     )
@@ -3406,7 +3410,7 @@ def test_source_extension_toolchain_requires_target_context_capture() -> None:
 
 
 def test_toolchain_documentation_projects_provider_and_executable_contracts() -> None:
-    markdown = gen_proof_plan._markdown_projection(PLAN)
+    markdown = print_proof_plan._markdown_projection(PLAN)
     for policy in PLAN.toolchain_policies:
         data = policy.data
         prefix = f"| `{policy.name}` | `{policy.identity_kind}` | "
@@ -3435,7 +3439,7 @@ def test_toolchain_documentation_projects_provider_and_executable_contracts() ->
                 f"{len(data['setup_evidence'])} |"
             )
         assert row in markdown.splitlines()
-    projection = json.loads(gen_proof_plan._json_projection(PLAN))
+    projection = json.loads(print_proof_plan._json_projection(PLAN))
     assert projection["toolchain_policies"] == [
         policy.data for policy in PLAN.toolchain_policies
     ]
@@ -4362,7 +4366,7 @@ def test_command_directory_ownership_and_dependency_globs_select_ci() -> None:
         ("llvm", "vendor/llvm/LICENSE.TXT"),
     ):
         assert _classes(path)[family]
-    projection = json.loads(gen_proof_plan._json_projection(PLAN))
+    projection = json.loads(print_proof_plan._json_projection(PLAN))
     assert projection["ci_families"] == [family.data for family in PLAN.families]
     assert projection["scheduled_families"] == [
         family.data for family in PLAN.scheduled_families
@@ -5302,7 +5306,7 @@ def test_source_edits_preserve_policy_projection_but_invalidate_receipts(
     receipts = tmp_path / "receipts"
     receipt = _receipt_for(command, receipts)
     (receipts / "receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
-    projection = gen_proof_plan._json_projection(PLAN)
+    projection = print_proof_plan._json_projection(PLAN)
     source_identity = proof_plan._source_identity()
     snapshot = tmp_path / "authority"
     for relative, raw in authority_input_bytes.items():
@@ -5323,22 +5327,16 @@ def test_source_edits_preserve_policy_projection_but_invalidate_receipts(
     assert proof_plan._authority_sha256(PLAN) != receipt["authority_sha256"]
     errors = _verify_receipts(PLAN, ["nightly_conformance"], receipts)
     assert any("authority digest" in error for error in errors)
-    assert gen_proof_plan._json_projection(PLAN) == projection
+    assert print_proof_plan._json_projection(PLAN) == projection
 
     # A policy edit still changes the generated graph, even when source-only
     # edits no longer do. No content hash may stand in for policy projection.
     changed_policy = replace(PLAN, executor_max_workers=PLAN.executor_max_workers + 1)
-    changed_projection = gen_proof_plan._json_projection(changed_policy)
+    changed_projection = print_proof_plan._json_projection(changed_policy)
     assert changed_projection != projection
     assert json.loads(changed_projection)["executor"]["max_workers"] == (
         PLAN.executor_max_workers + 1
     )
-    from tools.generator_io import stale_outputs
-
-    output = tmp_path / "proof-plan.generated.json"
-    output.write_text(projection, encoding="utf-8")
-    assert stale_outputs({output: projection}) == []
-    assert stale_outputs({output: changed_projection}) == [output]
 
 
 def _three_input_plan() -> tuple[proof_plan.ProofPlan, dict[str, bytes]]:
@@ -6106,7 +6104,7 @@ def test_timeout_envelope_models_dependencies_and_resource_capacity() -> None:
         "resource-a": 30,
         "resource-b": 10,
     }
-    projected = gen_proof_plan._envelope_record(
+    projected = print_proof_plan._envelope_record(
         plan, "synthetic", 60, job_reserve_seconds=10
     )
     assert projected == {
@@ -9400,7 +9398,7 @@ def test_differential_proofs_select_their_host_compiler_profile_explicitly() -> 
     expected = {
         "tir.reference.corpus": "dev",
         "tir.reference.sample": "dev",
-        "wasm.test.runtime-import-conformance": "dev",
+        "wasm.test.runtime-import-conformance": "release",
         "runtime.public-consumers.native": "release",
         "runtime.public-consumers.wasm": "release",
         # The JIT tier is a development tier: its twin gate runs the dev compiler.
@@ -10356,7 +10354,6 @@ def test_frontend_producer_keeps_runtime_routing_and_assembly_consumers():
         "tests/cli/test_runtime_wasm_single_compile.py::test_app_path_fails_closed_when_combined_authority_is_absent",
         "tests/cli/test_runtime_wasm_single_compile.py::test_app_path_freestanding_also_requires_atomic_pair",
         "tests/tools/test_check_ir_structure.py::test_source_runner_real_frontend_to_strict_verifier",
-        "tests/test_gpu_kernel_compiled.py",
     } <= selected
 
 
@@ -11162,6 +11159,55 @@ def test_executor_runs_ready_pytest_beside_cargo_gates_at_their_declared_demand(
     assert [allocations[c.id].memory_bytes for c in cargo] == [8 * gib, 8 * gib]
     assert allocations[tests.id].pytest_cpus == 2
     assert allocations[tests.id].memory_bytes == 4 * gib
+
+
+def test_executor_gives_a_finished_gates_cpus_to_the_next_session(
+    tmp_path: Path,
+) -> None:
+    other = _synthetic_executor_command("synthetic.comparison")
+    sessions = [
+        replace(command, data={**command.data, "pytest": ["t.py"]})
+        for command in (
+            _synthetic_executor_command("synthetic.beside", resource_class="py"),
+            _synthetic_executor_command("synthetic.after", resource_class="py"),
+        )
+    ]
+    plan = _synthetic_executor_plan(
+        (other, *sessions), limits={"resource-a": 1, "py": 1}, max_workers=3
+    )
+    together = threading.Barrier(2)
+    ended = threading.Event()
+    widths: dict[str, int | None] = {}
+
+    def run(
+        _plan: proof_plan.ProofPlan,
+        command: proof_receipts.ReceiptCommand,
+        _event: threading.Event | None,
+        allocation: proof_executor.CommandAllocation,
+    ) -> dict[str, object]:
+        widths[command.id] = allocation.pytest_cpus
+        if command.id != sessions[1].id:
+            together.wait(timeout=10)
+        if command.id == other.id:
+            ended.set()
+        elif command.id == sessions[0].id:
+            # The scheduler must see the comparison end first.
+            assert ended.wait(timeout=10)
+            time.sleep(0.2)
+        return _successful_synthetic_record(command)
+
+    assert (
+        _execute_synthetic_policy_commands(
+            plan,
+            (other, *sessions),
+            tmp_path / "receipt.json",
+            run,
+            granted_cpus=7,
+            _command_cpus=lambda _command: 3,
+        )
+        == 0
+    )
+    assert widths == {other.id: None, sessions[0].id: 4, sessions[1].id: 7}
 
 
 def test_executor_grants_a_pytest_command_its_demand_or_waits_for_it(
@@ -12338,7 +12384,7 @@ def test_local_cargo_target_effects_preserve_tools_commands_and_projection():
         proof_plan.local_gate_commands(
             {"rule": [{**base, "toolchains": ["python"]}]}, memory_units=units
         )
-    projection = json.loads(gen_proof_plan._json_projection(PLAN))["local"]
+    projection = json.loads(print_proof_plan._json_projection(PLAN))["local"]
     assert (
         projection["cargo_target_access"]["local.frontend-ir-assembly.pytest"]
         == "isolated"
@@ -12351,10 +12397,6 @@ def test_local_cargo_target_effects_preserve_tools_commands_and_projection():
             CargoTargetAccess.union([access, CargoTargetAccess.SHARED])
             is CargoTargetAccess.SHARED
         )
-    assert (
-        projection["cargo_target_access"]["local.frontend-ir-assembly.pytest-select-0"]
-        == "none"
-    )
 
 
 def test_local_cargo_target_effects_union_overlapping_requests_and_extra_owners(
@@ -12564,7 +12606,7 @@ def test_receipt_refuses_invalid_explicit_effect_declarations(value):
 def test_repair_is_validated_and_projected_as_always_is(field, value, reason):
     # The committed plan's repairs bind and close over declared toolchains.
     assert PLAN.repair and not [error for error in PLAN.validate() if "repair" in error]
-    projection = json.loads(gen_proof_plan._json_projection(PLAN))["local"]
+    projection = json.loads(print_proof_plan._json_projection(PLAN))["local"]
     assert projection["repair"] == list(PLAN.repair)
     assert [
         projection["commands"][identifier]

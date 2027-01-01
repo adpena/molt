@@ -47,7 +47,6 @@ _PRIOR_ART = "# Prior art\n\n## A. Alpha\n\nx\n\n## B. Beta\n\ny\n"
 def _root(tmp_path: Path, prior_art: str = _PRIOR_ART) -> Path:
     (tmp_path / "docs/agent").mkdir(parents=True)
     (tmp_path / "docs/design").mkdir(parents=True)
-    (tmp_path / "tests/findings").mkdir(parents=True)
     (tmp_path / ledger_edit.LEDGER).write_text(_LEDGER, encoding="utf-8")
     (tmp_path / "docs/design/findings_prior_art.md").write_text(
         prior_art, encoding="utf-8"
@@ -71,10 +70,6 @@ def _status(root: Path) -> finding_status.FindingStatus:
 
 def _family_keys(root: Path) -> dict[str, tuple[str, ...]]:
     return {f.letter: f.keys for f in _status(root).dependency_families}
-
-
-def _identities(root: Path) -> str:
-    return (root / "tests/findings/finding_ids.py").read_text(encoding="utf-8")
 
 
 def test_open_inserts_the_row_joins_its_family_and_projects_it(tmp_path: Path) -> None:
@@ -105,7 +100,6 @@ def test_open_inserts_the_row_joins_its_family_and_projects_it(tmp_path: Path) -
     assert status == 0
     assert _status(root).open_keys == ("HF-1", "HF-2", "HF-3")
     assert _family_keys(root) == {"A": ("HF-1",), "B": ("HF-2", "HF-3")}
-    assert '"HF-3",' in _identities(root).split("FixedFindingId")[0]
     assert (
         ledger_edit.next_key((root / ledger_edit.LEDGER).read_text(encoding="utf-8"))
         == "HF-4"
@@ -148,7 +142,6 @@ def test_close_moves_the_row_to_fixed_and_leaves_its_family(tmp_path: Path) -> N
     )
     assert _status(root).open_keys == ("HF-1",)
     assert _family_keys(root) == {"A": ("HF-1",), "B": ()}
-    assert '"HF-2",' in _identities(root).split("FixedFindingId")[1]
 
 
 def test_merge_folds_the_row_into_its_target(tmp_path: Path) -> None:
@@ -289,7 +282,6 @@ def test_an_edit_that_breaks_family_coverage_writes_nothing(tmp_path: Path) -> N
 
     assert status == 1
     assert (root / ledger_edit.LEDGER).read_text(encoding="utf-8") == _LEDGER
-    assert not (root / "tests/findings/finding_ids.py").exists()
 
 
 def test_family_move_keeps_each_row_in_exactly_one_family(tmp_path: Path) -> None:

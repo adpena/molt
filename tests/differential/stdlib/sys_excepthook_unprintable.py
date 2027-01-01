@@ -1,6 +1,7 @@
 # MOLT_META: stderr=exact
 """Purpose: an exception whose `__str__` raises still gets its whole report, in
-the chain too, and a stream that refuses one write is tried again."""
+the chain too, a stream that refuses one write is tried again, and a value that
+is no exception is named by its type."""
 
 import atexit
 import sys
@@ -60,6 +61,16 @@ report("context", outer)
 # CPython 3.12 does not try again.
 if sys.version_info >= (3, 13):
     report("second try", ValueError("once"), 1)
+
+
+class Plain:
+    pass
+
+
+for value in (3, Plain(), None):
+    sys.stderr = Stream()
+    sys.excepthook(ValueError, value, None)
+    show("no exception", sys.stderr)
 
 sys.stderr = Stream()
 atexit.register(show, "uncaught", sys.stderr)

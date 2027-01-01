@@ -2,6 +2,7 @@
 #ifndef MOLT_MODULE_DEFINITION_ABI_H
 #define MOLT_MODULE_DEFINITION_ABI_H
 #include <stddef.h>
+#include <stdint.h>
 #include "_c_data_model.h"
 #if !defined(Py_LIMITED_API) || Py_LIMITED_API+0 >= 0x030f0000
 #define _MOLT_MODULE_SLOT_ID(OLD, CURRENT) CURRENT
@@ -12,17 +13,30 @@
 #define Py_mod_exec _MOLT_MODULE_SLOT_ID(2, 85)
 #define Py_mod_multiple_interpreters _MOLT_MODULE_SLOT_ID(3, 86)
 #define Py_mod_gil _MOLT_MODULE_SLOT_ID(4, 87)
+#define Py_mod_abi _MOLT_MODULE_SLOT_ID(109, 109)
 #define Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED ((void *)0)
 #define Py_MOD_MULTIPLE_INTERPRETERS_SUPPORTED ((void *)1)
 #define Py_MOD_PER_INTERPRETER_GIL_SUPPORTED ((void *)2)
 #define Py_MOD_GIL_USED ((void *)0)
 #define Py_MOD_GIL_NOT_USED ((void *)1)
+#define PyABIInfo_STABLE 0x0001
+#define PyABIInfo_GIL 0x0002
+#define PyABIInfo_FREETHREADED 0x0004
+#define PyABIInfo_INTERNAL 0x0008
 #define PyModuleDef_HEAD_INIT { PyObject_HEAD_INIT(NULL) NULL, 0, NULL }
 
 typedef struct PyModuleDef_Slot {
     int slot;
     void *value;
 } PyModuleDef_Slot;
+
+typedef struct PyABIInfo {
+    uint8_t abiinfo_major_version;
+    uint8_t abiinfo_minor_version;
+    uint16_t flags;
+    uint32_t build_version;
+    uint32_t abi_version;
+} PyABIInfo;
 
 typedef struct PyModuleDef_Base {
     PyObject_HEAD
@@ -52,6 +66,12 @@ typedef struct PyModuleDef {
 _MOLT_MODULE_ASSERT(sizeof(PyModuleDef_Slot) == 8u, "PyModuleDef_Slot size");
 _MOLT_MODULE_ASSERT(offsetof(PyModuleDef_Slot, slot) == 0u, "PyModuleDef_Slot.slot offset");
 _MOLT_MODULE_ASSERT(offsetof(PyModuleDef_Slot, value) == 4u, "PyModuleDef_Slot.value offset");
+_MOLT_MODULE_ASSERT(sizeof(PyABIInfo) == 12u, "PyABIInfo size");
+_MOLT_MODULE_ASSERT(offsetof(PyABIInfo, abiinfo_major_version) == 0u, "PyABIInfo.abiinfo_major_version offset");
+_MOLT_MODULE_ASSERT(offsetof(PyABIInfo, abiinfo_minor_version) == 1u, "PyABIInfo.abiinfo_minor_version offset");
+_MOLT_MODULE_ASSERT(offsetof(PyABIInfo, flags) == 2u, "PyABIInfo.flags offset");
+_MOLT_MODULE_ASSERT(offsetof(PyABIInfo, build_version) == 4u, "PyABIInfo.build_version offset");
+_MOLT_MODULE_ASSERT(offsetof(PyABIInfo, abi_version) == 8u, "PyABIInfo.abi_version offset");
 _MOLT_MODULE_ASSERT(sizeof(PyModuleDef_Base) == 20u, "PyModuleDef_Base size");
 _MOLT_MODULE_ASSERT(offsetof(PyModuleDef_Base, m_init) == 8u, "PyModuleDef_Base.m_init offset");
 _MOLT_MODULE_ASSERT(offsetof(PyModuleDef_Base, m_index) == 12u, "PyModuleDef_Base.m_index offset");
@@ -70,6 +90,12 @@ _MOLT_MODULE_ASSERT(offsetof(PyModuleDef, m_free) == 48u, "PyModuleDef.m_free of
 _MOLT_MODULE_ASSERT(sizeof(PyModuleDef_Slot) == 16u, "PyModuleDef_Slot size");
 _MOLT_MODULE_ASSERT(offsetof(PyModuleDef_Slot, slot) == 0u, "PyModuleDef_Slot.slot offset");
 _MOLT_MODULE_ASSERT(offsetof(PyModuleDef_Slot, value) == 8u, "PyModuleDef_Slot.value offset");
+_MOLT_MODULE_ASSERT(sizeof(PyABIInfo) == 12u, "PyABIInfo size");
+_MOLT_MODULE_ASSERT(offsetof(PyABIInfo, abiinfo_major_version) == 0u, "PyABIInfo.abiinfo_major_version offset");
+_MOLT_MODULE_ASSERT(offsetof(PyABIInfo, abiinfo_minor_version) == 1u, "PyABIInfo.abiinfo_minor_version offset");
+_MOLT_MODULE_ASSERT(offsetof(PyABIInfo, flags) == 2u, "PyABIInfo.flags offset");
+_MOLT_MODULE_ASSERT(offsetof(PyABIInfo, build_version) == 4u, "PyABIInfo.build_version offset");
+_MOLT_MODULE_ASSERT(offsetof(PyABIInfo, abi_version) == 8u, "PyABIInfo.abi_version offset");
 _MOLT_MODULE_ASSERT(sizeof(PyModuleDef_Base) == 40u, "PyModuleDef_Base size");
 _MOLT_MODULE_ASSERT(offsetof(PyModuleDef_Base, m_init) == 16u, "PyModuleDef_Base.m_init offset");
 _MOLT_MODULE_ASSERT(offsetof(PyModuleDef_Base, m_index) == 24u, "PyModuleDef_Base.m_index offset");

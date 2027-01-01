@@ -244,6 +244,15 @@ that exact leaf with `--include-module encodings.cp1252` or the equivalent
 project configuration. Importing the parent package grants no additional
 dynamic import roots.
 
+The runtime owns `_codecs`: `builtins/codec_registry.rs` holds the search
+functions, the codec cache and the error handlers of one runtime, and
+`object/text_codec.rs` holds one scanner for each codec. `str.encode`,
+`bytes.decode` and every `_codecs` function use them. The module has each name
+of CPython's method table for the target version. The six Windows names
+(`mbcs_`, `oem_` and `code_page_` encode and decode) are open: they need the
+Win32 code-page conversions. A text file resolves only the built-in error
+handlers, because a registered one would run Python while the file is held.
+
 The two public character-map callables belong to the runtime `_codecs`
 module instance. Upstream Python binds those functions on its `Codec` class
 with CPython's nonbinding builtin behavior. The shared Rust operations resolve
@@ -431,7 +440,7 @@ open data. JSON and TOML keys stay at serialization boundaries.
 | Capture, cache and bundle | `src/molt/cli/{module_source,module_graph_cache,module_cache,cache_keys,cache_fingerprints,backend_cache_setup,python_source_closure}.py`, `src/molt/{input_report,artifact_publication}.py`, `src/molt/cli/python_source_closure.toml` and its generated closure projections, `pyproject.toml`, `tools/release/{compiler_payload,execution_root,verify_consumer}.py`. Check every installed-bundle and capture list, wrapper-cache fingerprint role, source record decoder and fake. Extend `tests/cli/test_{cli_cache_fingerprint,cli_module_frontend_shared_cache,frontend_source_snapshot_authority,installed_compiler}.py` and owning release consumer fixtures. |
 | Path family | `src/molt/stdlib/{os,posix,posixpath,genericpath,ntpath,nt,_winapi}.py`, the existing runtime path parser and text/bytes concatenation authorities, capability and intrinsic manifests and generated ABI/name projections when their declared interfaces change. Read `pathlib`, `linecache` and `glob` as siblings of path intrinsics before retirement. Cover the published stdlib surface matrix and every `os_path_*.py` witness. |
 | Email family | `src/molt/stdlib/email/` including MIME and private children, `src/molt/stdlib/http/client.py` and `src/molt/stdlib/urllib/response.py` as consumers. Review the `email_*.py` and `cpython312plus_api_gap_*email*.py` differentials and the HTTP handle/Message witnesses. |
-| Proof and public contract | `tools/proof_plan.toml`, `tools/gen_proof_plan.py`, its generated workflow and JSON, `tools/gen_diff_lanes.py`, `tests/differential/stdlib/TESTS.txt`, `tests/molt_diff.py`, `tools/consumer_gate.py`, and `tools/molt_dev.py`. Update only the owning selectors for changed authorities. Reconcile `README.md`, `docs/getting-started.md`, `docs/agent/V1_HANDOFF_FINDINGS.md` and the existing coverage and lowering docs as each implementation cell qualifies. |
+| Proof and public contract | `tools/proof_plan.toml`, `tools/gen_diff_lanes.py`, `tests/differential/stdlib/TESTS.txt`, `tests/molt_diff.py`, `tools/consumer_gate.py`, and `tools/molt_dev.py`. Update only the owning selectors for changed authorities. Reconcile `README.md`, `docs/getting-started.md`, `docs/agent/V1_HANDOFF_FINDINGS.md` and the existing coverage and lowering docs as each implementation cell qualifies. |
 
 The integrator approved the exact Tier 2 source rows and Windows `ntpath`
 ownership on November 21. The review directed the empty-operand identity fix

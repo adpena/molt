@@ -119,7 +119,7 @@ def checked_python_paths(root: Path, paths: Iterable[str]) -> tuple[Path, ...]:
     return tuple(sorted(set(selected), key=Path.as_posix))
 
 
-_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_HUNK = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
 def _git(root: Path, *args: str) -> str:
@@ -132,32 +132,58 @@ def _git(root: Path, *args: str) -> str:
     ).stdout
 
 
-def added_lines(root: Path, merge_base: str, path: Path) -> frozenset[int]:
-    """Line numbers *path* adds since *merge_base*, working tree included."""
-    diff = _git(root, "diff", "-U0", "--no-color", merge_base, "--", path.as_posix())
-    if not diff and not _tracked(root, path):
+@dataclass(frozen=True, slots=True)
+class AddedLines:
+    """The lines that a change adds, working tree included, by path."""
+
+    root: Path
+    diffed: Mapping[str, frozenset[int]]
+    tracked: frozenset[str]
+
+    def of(self, path: Path) -> frozenset[int]:
+        name = path.as_posix()
+        if name in self.tracked:
+            return self.diffed.get(name, frozenset())
         # An untracked file: every line is new.
-        count = len((root / path).read_text(encoding="utf-8").splitlines())
+        count = len((self.root / path).read_text(encoding="utf-8").splitlines())
         return frozenset(range(1, count + 1))
+
+
+def added_lines(root: Path, base: str) -> AddedLines:
+    """What the checkout adds since its merge base with *base*.
+
+    One diff of the whole tree: a diff limited to one path cannot pair a moved
+    file with its source, so each moved line would be a new line.
+    """
+    merge_base = _git(root, "merge-base", base, "HEAD").strip()
+    # The two indicators keep file text from the shape of a header or a hunk.
+    # Bytes, because a carriage return in a line is not the end of a line.
+    diff = _COMMANDS.run(
+        [
+            *("git", "-C", str(root), "-c", "core.quotePath=false", "diff"),
+            *("-U0", "--no-color", "--no-ext-diff", "--diff-filter=d"),
+            *("--find-renames", "-l0", "--src-prefix=a/", "--dst-prefix=b/"),
+            *("--output-indicator-new=>", "--output-indicator-old=<"),
+            *(merge_base, "--"),
+        ],
+        capture_output=True,
+        check=True,
+    ).stdout
+    diffed: dict[str, set[int]] = {}
     lines: set[int] = set()
-    for line in diff.splitlines():
-        match = _HUNK.match(line)
-        if match is None:
-            continue
-        start = int(match.group(1))
-        length = 1 if match.group(2) is None else int(match.group(2))
-        lines.update(range(start, start + length))
-    return frozenset(lines)
-
-
-def _tracked(root: Path, path: Path) -> bool:
-    return (
-        _COMMANDS.run(
-            ["git", "-C", str(root), "ls-files", "--error-unmatch", path.as_posix()],
-            capture_output=True,
-            check=False,
-        ).returncode
-        == 0
+    for row in diff.split(b"\n"):
+        if row.startswith(b"+++ b/"):
+            # Git ends a name that has a space with a tab.
+            name = row.removeprefix(b"+++ b/").removesuffix(b"\t")
+            lines = diffed.setdefault(name.decode("utf-8", "surrogateescape"), set())
+        elif match := _HUNK.match(row):
+            start = int(match.group(1))
+            length = 1 if match.group(2) is None else int(match.group(2))
+            lines.update(range(start, start + length))
+    return AddedLines(
+        root,
+        {name: frozenset(added) for name, added in diffed.items()},
+        frozenset(_git(root, "ls-files", "-z").split("\0")),
     )
 
 
@@ -275,10 +301,9 @@ def _identity_finding(path: Path, line: int, name: str) -> Finding:
     )
 
 
-def check(root: Path, base: str, paths: Sequence[Path]) -> tuple[Finding, ...]:
-    """Every finding on the lines *paths* add since their merge base with *base*."""
-    merge_base = _git(root, "merge-base", base, "HEAD").strip()
-    added = {path: added_lines(root, merge_base, path) for path in paths}
+def check(root: Path, change: AddedLines, paths: Sequence[Path]) -> tuple[Finding, ...]:
+    """Every finding on the lines that *change* adds to *paths*."""
+    added = {path: change.of(path) for path in paths}
     findings = [
         finding
         for finding in ruff_findings(root, [path for path in paths if added[path]])
@@ -321,7 +346,7 @@ def _abi_declarations(code: str) -> dict[int, set[tuple[str | None, str]]]:
 
 
 def boxed_abi_findings(
-    root: Path, base: str, paths: Iterable[str]
+    root: Path, change: AddedLines, paths: Iterable[str]
 ) -> tuple[Finding, ...]:
     """Reject handwritten representation facts on added Rust and C source lines."""
     from molt.rust_source_scan import mask_rust_comments_and_strings
@@ -622,13 +647,12 @@ def boxed_abi_findings(
         for source in ((root / projection).read_text(encoding="utf-8"),)
         for name in (*c_typedef.findall(source), *c_record.findall(source))
     )
-    merge_base = _git(root, "merge-base", base, "HEAD").strip()
     generated = generated_outputs(root)
     findings = []
     for path in candidates:
         if path.as_posix() in generated or path.as_posix() in c_projections:
             continue
-        added = added_lines(root, merge_base, path)
+        added = change.of(path)
         code = mask_rust_comments_and_strings((root / path).read_text(encoding="utf-8"))
         declarations = _abi_declarations(code)
         lines = code.splitlines()
@@ -905,7 +929,7 @@ def hook_context(root: Path, event: Mapping[str, object]) -> str | None:
     paths = checked_python_paths(root, [relative.as_posix()])
     if not paths:
         return None
-    findings = check(root, "HEAD", paths)
+    findings = check(root, added_lines(root, "HEAD"), paths)
     if not findings:
         return None
     return (
@@ -929,9 +953,10 @@ def main(argv: list[str] | None = None) -> int:
     changed = branch_changed_paths(
         args.base, run_git=lambda git_args: _git(ROOT, *git_args)
     )
+    change = added_lines(ROOT, args.base)
     findings = (
-        *check(ROOT, args.base, checked_python_paths(ROOT, changed)),
-        *boxed_abi_findings(ROOT, args.base, changed),
+        *check(ROOT, change, checked_python_paths(ROOT, changed)),
+        *boxed_abi_findings(ROOT, change, changed),
     )
     blocking = [f for f in findings if f.severity is Severity.BLOCKING]
     for finding in findings:

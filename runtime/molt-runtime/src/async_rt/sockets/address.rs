@@ -1,8 +1,10 @@
 // Socket address conversion authority for native SockAddr and WASM wire buffers.
 // Owns host/service parsing, sockaddr materialization, and runtime tuple encoding.
 
-#[cfg(molt_net)]
 use super::*;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
+#[cfg(molt_net)]
 #[cfg(target_arch = "wasm32")]
 use molt_runtime_platform::wasm_socket_abi::{
     GuestAddressFamily, GuestSocketAddressBytes, GuestSocketAddressError,
@@ -111,7 +113,7 @@ pub(crate) fn port_from_bits(_py: &PyToken<'_>, bits: u64) -> Result<u16, Socket
             .map_err(|_| SocketAddressError::PortNotInteger)?;
         return Ok(port);
     }
-    let obj_type = class_name_for_error(type_of_bits(_py, bits));
+    let obj_type = object_type_name(_py, TypeNameForm::TpName, bits);
     Err(SocketAddressError::InvalidPortType(obj_type))
 }
 
@@ -144,7 +146,7 @@ pub(crate) fn service_from_bits(
             }
         }
     }
-    let obj_type = class_name_for_error(type_of_bits(_py, bits));
+    let obj_type = object_type_name(_py, TypeNameForm::TpName, bits);
     Err(SocketAddressError::InvalidServiceType(obj_type))
 }
 
@@ -168,7 +170,7 @@ fn unix_path_from_bits(
             }
         }
     }
-    let obj_type = class_name_for_error(type_of_bits(_py, addr_bits));
+    let obj_type = object_type_name(_py, TypeNameForm::TpName100, addr_bits);
     Err(SocketAddressError::InvalidUnixPathType(obj_type))
 }
 

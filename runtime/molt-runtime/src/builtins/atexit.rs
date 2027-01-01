@@ -2,12 +2,11 @@ use crate::BuiltinExc;
 use crate::object::ops_sys::runtime_target_minor;
 use crate::state::runtime_state::{AtexitCallbackEntry, ExitRegistry};
 use crate::{
-    MoltObject, PyToken, TYPE_ID_BOUND_METHOD, TYPE_ID_FUNCTION, bound_method_func_bits,
-    bound_method_self_bits, clear_exception, dec_ref_bits, exception_pending,
-    function_closure_bits, function_fn_ptr, inc_ref_bits, int_bits_from_i64, is_truthy,
-    molt_call_bind_attached_body, molt_callargs_expand_kwstar_attached_body,
-    molt_callargs_expand_star_attached_body, molt_callargs_new_attached_body,
-    molt_is_callable_attached_body, obj_from_bits, object_type_id, raise_exception, runtime_state,
+    MoltObject, PyToken, clear_exception, dec_ref_bits, exception_pending, inc_ref_bits,
+    int_bits_from_i64, is_truthy, molt_call_bind_attached_body,
+    molt_callargs_expand_kwstar_attached_body, molt_callargs_expand_star_attached_body,
+    molt_callargs_new_attached_body, molt_is_callable_attached_body, obj_from_bits,
+    raise_exception, runtime_state,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,37 +135,6 @@ fn py_eq_checked(_py: &PyToken<'_>, lhs_bits: u64, rhs_bits: u64) -> Result<bool
         crate::object::ops_compare::CompareBoolOutcome::True => Ok(true),
         crate::object::ops_compare::CompareBoolOutcome::False => Ok(false),
         _ => Err(MoltObject::none().bits()),
-    }
-}
-
-fn callable_identity_eq(lhs_bits: u64, rhs_bits: u64) -> bool {
-    if lhs_bits == rhs_bits {
-        return true;
-    }
-    let Some(lhs_ptr) = obj_from_bits(lhs_bits).as_ptr() else {
-        return false;
-    };
-    let Some(rhs_ptr) = obj_from_bits(rhs_bits).as_ptr() else {
-        return false;
-    };
-    let lhs_type = unsafe { object_type_id(lhs_ptr) };
-    let rhs_type = unsafe { object_type_id(rhs_ptr) };
-    if lhs_type != rhs_type {
-        return false;
-    }
-    match lhs_type {
-        TYPE_ID_FUNCTION => unsafe {
-            function_fn_ptr(lhs_ptr) == function_fn_ptr(rhs_ptr)
-                && function_closure_bits(lhs_ptr) == function_closure_bits(rhs_ptr)
-        },
-        TYPE_ID_BOUND_METHOD => unsafe {
-            let lhs_func = bound_method_func_bits(lhs_ptr);
-            let rhs_func = bound_method_func_bits(rhs_ptr);
-            let lhs_self = bound_method_self_bits(lhs_ptr);
-            let rhs_self = bound_method_self_bits(rhs_ptr);
-            lhs_self == rhs_self && callable_identity_eq(lhs_func, rhs_func)
-        },
-        _ => false,
     }
 }
 
@@ -328,7 +296,10 @@ fn atexit_register_impl(
 }
 
 fn atexit_unregister_impl(_py: &PyToken<'_>, func_bits: u64) -> u64 {
-    let compact_matches = unregister_compacts_for_target(runtime_target_minor(_py));
+    let target_minor = runtime_target_minor(_py);
+    let compact_matches = unregister_compacts_for_target(target_minor);
+    // `func == callback` from 3.14, and `callback == func` before.
+    let argument_is_left = target_minor >= 14;
     let mut candidates: Vec<(u64, u64, bool)> = loop {
         let capacity = runtime_state(_py)
             .exit_registry
@@ -365,10 +336,13 @@ fn atexit_unregister_impl(_py: &PyToken<'_>, func_bits: u64) -> u64 {
 
     let mut comparison_failed = false;
     for candidate in &mut candidates {
-        match py_eq_checked(_py, func_bits, candidate.1) {
-            Ok(equal) => {
-                candidate.2 = equal || callable_identity_eq(func_bits, candidate.1);
-            }
+        let (left, right) = if argument_is_left {
+            (func_bits, candidate.1)
+        } else {
+            (candidate.1, func_bits)
+        };
+        match py_eq_checked(_py, left, right) {
+            Ok(equal) => candidate.2 = equal,
             Err(_) => {
                 comparison_failed = true;
                 break;
@@ -513,6 +487,15 @@ fn atexit_ncallbacks_impl(_py: &PyToken<'_>) -> u64 {
         .len();
     let count = i64::try_from(count).unwrap_or(i64::MAX);
     int_bits_from_i64(_py, count)
+}
+
+pub(crate) fn atexit_has_callbacks(_py: &PyToken<'_>) -> bool {
+    !runtime_state(_py)
+        .exit_registry
+        .lock()
+        .unwrap()
+        .callbacks
+        .is_empty()
 }
 
 pub(crate) fn atexit_run_exitfuncs_teardown(_py: &PyToken<'_>) {

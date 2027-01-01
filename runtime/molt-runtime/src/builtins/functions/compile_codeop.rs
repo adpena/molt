@@ -1,8 +1,8 @@
-//! `compile()` and `codeop`. `compile` is a core builtin: every runtime defines
-//! it, as CPython does. The parser it uses is linked into every runtime anyway
-//! (traceback expression ranges), and the import system (`zipimport`) retains
-//! it, so gating it behind stdlib_ast moved every such program to the full
-//! tier (HF-487). The `ast` module stays behind stdlib_ast.
+//! `compile()`. It is a core builtin: every runtime defines it, as CPython
+//! does. The parser it uses is linked into every runtime anyway (traceback
+//! expression ranges), and the import system (`zipimport`) retains it, so a
+//! feature gate on it moved every such program to the full tier (HF-487).
+//! The pinned `Lib/codeop.py` and `Lib/ast.py` call `compile`.
 
 use super::*;
 use crate::BuiltinExc;
@@ -17,227 +17,6 @@ fn compile_error_type(error: &ParseErrorType) -> crate::BuiltinExc {
         crate::BuiltinExc::IndentationError
     } else {
         crate::BuiltinExc::SyntaxError
-    }
-}
-
-fn codeop_future_flag_for_name(name: &str) -> i64 {
-    match name {
-        "nested_scopes" => 0x0010,
-        "generators" => 0,
-        "division" => 0x20000,
-        "absolute_import" => 0x40000,
-        "with_statement" => 0x80000,
-        "print_function" => 0x100000,
-        "unicode_literals" => 0x200000,
-        "barry_as_FLUFL" => 0x400000,
-        "generator_stop" => 0x800000,
-        "annotations" => 0x1000000,
-        _ => 0,
-    }
-}
-
-fn codeop_is_docstring_stmt(stmt: &pyast::Stmt) -> bool {
-    match stmt {
-        pyast::Stmt::Expr(node) => match node.value.as_ref() {
-            pyast::Expr::Constant(expr) => matches!(expr.value, pyast::Constant::Str(_)),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-fn codeop_future_flags_from_stmts(stmts: &[pyast::Stmt]) -> i64 {
-    let mut idx = 0usize;
-    if let Some(first) = stmts.first()
-        && codeop_is_docstring_stmt(first)
-    {
-        idx = 1;
-    }
-    let mut out = 0i64;
-    for stmt in &stmts[idx..] {
-        let pyast::Stmt::ImportFrom(node) = stmt else {
-            break;
-        };
-        let Some(module) = node.module.as_ref() else {
-            break;
-        };
-        let level_is_zero = match node.level.as_ref() {
-            None => true,
-            Some(value) => value.to_u32() == 0,
-        };
-        if module.as_str() != "__future__" || !level_is_zero {
-            break;
-        }
-        for alias in &node.names {
-            out |= codeop_future_flag_for_name(alias.name.as_str());
-        }
-    }
-    out
-}
-
-fn codeop_future_flags_from_parsed(parsed: &pyast::Mod) -> i64 {
-    match parsed {
-        pyast::Mod::Module(module) => codeop_future_flags_from_stmts(&module.body),
-        pyast::Mod::Interactive(module) => codeop_future_flags_from_stmts(&module.body),
-        _ => 0,
-    }
-}
-
-fn codeop_stmt_is_compound(stmt: &pyast::Stmt) -> bool {
-    matches!(
-        stmt,
-        pyast::Stmt::FunctionDef(_)
-            | pyast::Stmt::AsyncFunctionDef(_)
-            | pyast::Stmt::ClassDef(_)
-            | pyast::Stmt::If(_)
-            | pyast::Stmt::For(_)
-            | pyast::Stmt::AsyncFor(_)
-            | pyast::Stmt::While(_)
-            | pyast::Stmt::With(_)
-            | pyast::Stmt::AsyncWith(_)
-            | pyast::Stmt::Try(_)
-            | pyast::Stmt::TryStar(_)
-            | pyast::Stmt::Match(_)
-    )
-}
-
-fn codeop_source_incomplete_after_success(source: &str, mode: &str, parsed: &pyast::Mod) -> bool {
-    if mode != "single" {
-        return false;
-    }
-    if source.trim_end().ends_with(':') {
-        return true;
-    }
-    if source.contains('\n')
-        && !source.ends_with('\n')
-        && let pyast::Mod::Interactive(module) = parsed
-        && let Some(first) = module.body.first()
-    {
-        return codeop_stmt_is_compound(first);
-    }
-    false
-}
-
-fn codeop_source_has_missing_indented_suite(source: &str) -> bool {
-    let lines: Vec<&str> = source.split('\n').collect();
-    let leading_indent = |line: &str| -> usize {
-        line.chars()
-            .take_while(|ch| *ch == ' ' || *ch == '\t')
-            .count()
-    };
-
-    for (idx, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if !trimmed.ends_with(':') {
-            continue;
-        }
-        let indent = leading_indent(line);
-        let mut next_idx = idx + 1;
-        while next_idx < lines.len() {
-            let next_line = lines[next_idx];
-            let next_trimmed = next_line.trim();
-            if next_trimmed.is_empty() || next_trimmed.starts_with('#') {
-                next_idx += 1;
-                continue;
-            }
-            if leading_indent(next_line) <= indent {
-                return true;
-            }
-            break;
-        }
-    }
-    false
-}
-
-fn codeop_parse_error_is_incomplete(error: &ParseErrorType, source: &str) -> bool {
-    let trimmed = source.trim_end();
-    let trailing_backslash_newline = source.ends_with("\\\n") || source.ends_with("\\\r\n");
-    match error {
-        ParseErrorType::Eof => !trailing_backslash_newline,
-        ParseErrorType::UnrecognizedToken(_, expected) => expected.as_deref() == Some("Indent"),
-        ParseErrorType::Lexical(lex) => {
-            let text = lex.to_string();
-            if text.contains("unexpected EOF") {
-                return true;
-            }
-            if text.contains("line continuation") {
-                return !trailing_backslash_newline;
-            }
-            if text.contains("unexpected string") {
-                return true;
-            }
-            (text.contains("expected an indented block")
-                || text.contains("unindent does not match any outer indentation level"))
-                && trimmed.ends_with(':')
-        }
-        _ => false,
-    }
-}
-
-enum CodeopCompileStatus {
-    Compiled {
-        next_flags: i64,
-    },
-    Incomplete,
-    Error {
-        error_type: crate::BuiltinExc,
-        message: String,
-    },
-}
-
-fn codeop_compile_status(
-    source: &str,
-    filename: &str,
-    mode: &str,
-    flags: i64,
-    incomplete_input: bool,
-) -> CodeopCompileStatus {
-    let parse_mode = match mode {
-        "exec" => ParseMode::Module,
-        "eval" => ParseMode::Expression,
-        "single" => ParseMode::Interactive,
-        _ => {
-            return CodeopCompileStatus::Error {
-                error_type: crate::BuiltinExc::ValueError,
-                message: "compile() mode must be 'exec', 'eval' or 'single'".to_string(),
-            };
-        }
-    };
-    match parse_python(source, parse_mode, filename) {
-        Ok(parsed) => match compile_validate_nonlocal_semantics(&parsed) {
-            Ok(()) => {
-                if codeop_source_has_missing_indented_suite(source) {
-                    return CodeopCompileStatus::Error {
-                        error_type: crate::BuiltinExc::SyntaxError,
-                        message: "expected an indented block".to_string(),
-                    };
-                }
-                if incomplete_input && codeop_source_incomplete_after_success(source, mode, &parsed)
-                {
-                    return CodeopCompileStatus::Incomplete;
-                }
-                CodeopCompileStatus::Compiled {
-                    next_flags: flags | codeop_future_flags_from_parsed(&parsed),
-                }
-            }
-            Err(message) => CodeopCompileStatus::Error {
-                error_type: crate::BuiltinExc::SyntaxError,
-                message,
-            },
-        },
-        Err(err) => {
-            if incomplete_input && codeop_parse_error_is_incomplete(&err.error, source) {
-                CodeopCompileStatus::Incomplete
-            } else {
-                CodeopCompileStatus::Error {
-                    error_type: compile_error_type(&err.error),
-                    message: err.error.to_string(),
-                }
-            }
-        }
     }
 }
 
@@ -790,16 +569,17 @@ fn compile_validate_nonlocal_semantics(parsed: &pyast::Mod) -> Result<(), String
 fn compile_validate_source(
     source: &str,
     filename: &str,
-    mode: &str,
+    mode: CompileMode,
 ) -> Result<(), (crate::BuiltinExc, String)> {
     let parse_mode = match mode {
-        "exec" => ParseMode::Module,
-        "eval" => ParseMode::Expression,
-        "single" => ParseMode::Interactive,
-        _ => {
+        CompileMode::Exec => ParseMode::Module,
+        CompileMode::Eval => ParseMode::Expression,
+        CompileMode::Single => ParseMode::Interactive,
+        // The parser has no start symbol for the comment of a function type.
+        CompileMode::FuncType => {
             return Err((
-                crate::BuiltinExc::ValueError,
-                "compile() mode must be 'exec', 'eval' or 'single'".to_string(),
+                crate::BuiltinExc::NotImplementedError,
+                "compile() mode 'func_type' is not supported".to_string(),
             ));
         }
     };
@@ -812,9 +592,10 @@ fn compile_validate_source(
     }
 }
 
-/// CPython's `_Py_SourceAsString`: the text of a `str`, or of a bytes-like
-/// object decoded by its byte order mark and coding cookie.
+/// CPython's `_Py_SourceAsString`: the text of a `str`, or of an object with a
+/// contiguous buffer, decoded by its byte order mark and coding cookie.
 fn compile_source_text(py: &PyToken<'_>, source_bits: u64) -> Option<String> {
+    use crate::object::buffer_exports::ScopedBuffer;
     let null_byte = || {
         raise_exception(
             py,
@@ -823,39 +604,145 @@ fn compile_source_text(py: &PyToken<'_>, source_bits: u64) -> Option<String> {
         )
     };
     let source = obj_from_bits(source_bits);
-    let pointer = source.as_ptr();
-    let text = if pointer.is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING) {
+    if source
+        .as_ptr()
+        .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING)
+    {
         if !crate::object::ops_string::require_strict_utf8(py, source_bits) {
             return None;
         }
         let text = string_obj_to_owned(source)?;
-        if text.contains('\0') {
-            return null_byte();
+        return if text.contains('\0') {
+            null_byte()
+        } else {
+            Some(text)
+        };
+    }
+    // The bytes of a `bytes` or `bytearray` subclass are its own storage. Any
+    // failure of another exporter becomes the one refusal.
+    let buffer = match source.as_ptr() {
+        Some(ptr)
+            if matches!(
+                unsafe { object_type_id(ptr) },
+                crate::TYPE_ID_BYTES | crate::TYPE_ID_BYTEARRAY
+            ) =>
+        unsafe { ScopedBuffer::physical_byte_storage(py, ptr) },
+        _ => ScopedBuffer::simple(py, source_bits),
+    };
+    let Ok(buffer) = buffer else {
+        if exception_pending(py) {
+            crate::clear_exception(py);
         }
-        text
-    } else if let Some(bytes) =
-        pointer.and_then(|ptr| unsafe { crate::object::memoryview::bytes_like_slice(ptr) })
-    {
-        // The null byte is found before the text is decoded.
-        if bytes.contains(&0) {
-            return null_byte();
-        }
-        match molt_stdlib_text::tokenize::decode_source(&mut bytes.to_vec()) {
-            Ok((text, _)) => text,
-            Err(error) => {
-                return raise_exception(py, BuiltinExc::SyntaxError, &error.to_string());
-            }
-        }
-    } else {
         return raise_exception(
             py,
             BuiltinExc::TypeError,
             "compile() arg 1 must be a string, bytes or AST object",
         );
     };
-    Some(text)
+    // The null byte is found before the text is decoded.
+    if buffer.as_slice().contains(&0) {
+        return null_byte();
+    }
+    match molt_stdlib_text::tokenize::decode_source(&mut buffer.as_slice().to_vec()) {
+        Ok((text, _)) => Some(text),
+        Err(error) => raise_exception(py, BuiltinExc::SyntaxError, &error.to_string()),
+    }
 }
 
+/// CPython's `PyUnicode_FSDecoder`: a `str` as it is, and the text of `bytes`.
+/// The answer is owned.
+fn filename_argument(py: &PyToken<'_>, bits: u64) -> Option<u64> {
+    use crate::builtins::io::{PathFlavor, filesystem_decode, fspath_bits_with_flavor};
+    let (path, flavor) = fspath_bits_with_flavor(py, bits).ok()?;
+    let owner = crate::PtrDropGuard::new(py, obj_from_bits(path).as_ptr()?);
+    let (name, text) = if flavor == PathFlavor::Str {
+        let ptr = obj_from_bits(path).as_ptr()?;
+        let text =
+            unsafe { std::slice::from_raw_parts(crate::string_bytes(ptr), crate::string_len(ptr)) };
+        inc_ref_bits(py, path);
+        (path, text.to_vec())
+    } else {
+        let ptr = obj_from_bits(path).as_ptr()?;
+        let raw =
+            unsafe { std::slice::from_raw_parts(crate::bytes_data(ptr), crate::bytes_len(ptr)) };
+        let text = filesystem_decode(py, raw).ok()?;
+        let name = alloc_string(py, &text);
+        if name.is_null() {
+            return None;
+        }
+        (MoltObject::from_ptr(name).bits(), text)
+    };
+    drop(owner);
+    if text.contains(&0) {
+        dec_ref_bits(py, name);
+        return raise_exception(py, BuiltinExc::ValueError, "embedded null character");
+    }
+    Some(name)
+}
+
+/// The start symbol that the `mode` argument of `compile()` names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompileMode {
+    Exec,
+    Eval,
+    Single,
+    FuncType,
+}
+
+const PYCF_ONLY_AST: i32 = 0x400;
+
+/// The bits that `compile()` accepts in `flags`: the future features, the old
+/// `nested_scopes` bit and the `PyCF_*` options.
+fn compile_flags_mask(py: &PyToken<'_>) -> i32 {
+    const FUTURE_FEATURES: i32 = 0x1fe_0000;
+    const NESTED_SCOPES: i32 = 0x10;
+    const OPTIONS: i32 = 0x7600;
+    const OPTIMIZED_AST: i32 = 0x8000;
+    let mask = FUTURE_FEATURES | NESTED_SCOPES | OPTIONS;
+    if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+        mask | OPTIMIZED_AST
+    } else {
+        mask
+    }
+}
+
+/// The checks of `builtin_compile_impl` before it reads the source.
+///
+/// `module` names the module for syntax warnings, which `compile` does not give.
+fn compile_mode(
+    py: &PyToken<'_>,
+    flags: i32,
+    optimize: i32,
+    module: u64,
+    mode: &str,
+) -> Option<CompileMode> {
+    let tree = flags & PYCF_ONLY_AST != 0;
+    let refusal = if flags & !compile_flags_mask(py) != 0 {
+        "compile(): unrecognised flags"
+    } else if !(-1..=2).contains(&optimize) {
+        "compile(): invalid optimize value"
+    } else if !obj_from_bits(module).is_none()
+        && unsafe { crate::object::ops_format::with_string_bytes(obj_from_bits(module), |_| ()) }
+            .is_none()
+    {
+        let label = "compile() argument 'module'";
+        crate::object::ops_string::bad_argument(py, label, "str or None", module);
+        return None;
+    } else {
+        match mode {
+            "exec" => return Some(CompileMode::Exec),
+            "eval" => return Some(CompileMode::Eval),
+            "single" => return Some(CompileMode::Single),
+            "func_type" if tree => return Some(CompileMode::FuncType),
+            "func_type" => "compile() mode 'func_type' requires flag PyCF_ONLY_AST",
+            _ if tree => "compile() mode must be 'exec', 'eval', 'single' or 'func_type'",
+            _ => "compile() mode must be 'exec', 'eval' or 'single'",
+        }
+    };
+    raise_exception(py, BuiltinExc::ValueError, refusal)
+}
+
+#[allow(clippy::too_many_arguments, reason = "compiler/runtime call ABI")]
 pub(crate) fn molt_compile_builtin_attached_body(
     _py: &crate::PyToken<'_>,
     source_bits: u64,
@@ -864,240 +751,57 @@ pub(crate) fn molt_compile_builtin_attached_body(
     flags_bits: u64,
     dont_inherit_bits: u64,
     optimize_bits: u64,
+    module_bits: u64,
+    feature_version_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let filename = match string_obj_to_owned(obj_from_bits(filename_bits)) {
-            Some(val) => val,
-            None => {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "compile() arg 2 must be a string",
-                );
-            }
+        use crate::builtins::numbers::index_c_int_from_obj;
+        // Each argument converts in the order of the signature. Then the range
+        // checks run, and the source comes last.
+        let Some(filename) = filename_argument(_py, filename_bits) else {
+            return MoltObject::none().bits();
         };
-        let mode = match string_obj_to_owned(obj_from_bits(mode_bits)) {
-            Some(val) => val,
-            None => {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "compile() arg 3 must be a string",
-                );
-            }
+        let filename_ptr = obj_from_bits(filename).as_ptr().expect("a str");
+        let _filename = crate::PtrDropGuard::new(_py, filename_ptr);
+        let Some(mode) = crate::object::ops_string::utf8_argument(
+            _py,
+            mode_bits,
+            "compile() argument 'mode'",
+            "str",
+        ) else {
+            return MoltObject::none().bits();
         };
-        if mode != "exec" && mode != "eval" && mode != "single" {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ValueError,
-                "compile() mode must be 'exec', 'eval' or 'single'",
-            );
-        }
-        if to_i64(obj_from_bits(flags_bits)).is_none() {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "compile() arg 4 must be int");
-        }
-        if to_i64(obj_from_bits(dont_inherit_bits)).is_none() {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "compile() arg 5 must be int");
-        }
-        if to_i64(obj_from_bits(optimize_bits)).is_none() {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "compile() arg 6 must be int");
-        }
-        // CPython reads the source after it has checked every other argument.
-        let source = match compile_source_text(_py, source_bits) {
-            Some(value) => value,
-            None => return MoltObject::none().bits(),
+        let Some(flags) = index_c_int_from_obj(_py, flags_bits) else {
+            return MoltObject::none().bits();
         };
-        if let Err((error_type, message)) = compile_validate_source(&source, &filename, &mode) {
+        is_truthy(_py, obj_from_bits(dont_inherit_bits));
+        if exception_pending(_py) {
+            return MoltObject::none().bits();
+        }
+        let Some(optimize) = index_c_int_from_obj(_py, optimize_bits) else {
+            return MoltObject::none().bits();
+        };
+        // `_feature_version` acts only with the flag for an AST.
+        if index_c_int_from_obj(_py, feature_version_bits).is_none() {
+            return MoltObject::none().bits();
+        }
+        let Some(mode) = compile_mode(_py, flags, optimize, module_bits, &mode) else {
+            return MoltObject::none().bits();
+        };
+        let Some(source) = compile_source_text(_py, source_bits) else {
+            return MoltObject::none().bits();
+        };
+        let name = unsafe {
+            std::slice::from_raw_parts(
+                crate::string_bytes(filename_ptr),
+                crate::string_len(filename_ptr),
+            )
+        };
+        let name = String::from_utf8_lossy(name);
+        if let Err((error_type, message)) = compile_validate_source(&source, &name, mode) {
             return raise_exception::<_>(_py, error_type, &message);
         }
-        codeobj_from_filename_bits(_py, filename_bits)
-    })
-}
-
-pub(crate) fn molt_codeop_compile_attached_body(
-    _py: &crate::PyToken<'_>,
-    source_bits: u64,
-    filename_bits: u64,
-    mode_bits: u64,
-    flags_bits: u64,
-    incomplete_input_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let source = match compile_source_text(_py, source_bits) {
-            Some(value) => value,
-            None => return MoltObject::none().bits(),
-        };
-        let filename = match string_obj_to_owned(obj_from_bits(filename_bits)) {
-            Some(value) => value,
-            None => {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "compile() arg 2 must be a string",
-                );
-            }
-        };
-        let mode = match string_obj_to_owned(obj_from_bits(mode_bits)) {
-            Some(value) => value,
-            None => {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "compile() arg 3 must be a string",
-                );
-            }
-        };
-        let Some(flags) = to_i64(obj_from_bits(flags_bits)) else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "compile() arg 4 must be int");
-        };
-        let incomplete_input = is_truthy(_py, obj_from_bits(incomplete_input_bits));
-        match codeop_compile_status(&source, &filename, &mode, flags, incomplete_input) {
-            CodeopCompileStatus::Compiled { next_flags } => {
-                let code_bits = codeobj_from_filename_bits(_py, filename_bits);
-                if obj_from_bits(code_bits).is_none() {
-                    return MoltObject::none().bits();
-                }
-                let flags_out_bits = MoltObject::from_int(next_flags).bits();
-                let result_ptr = alloc_tuple(_py, &[code_bits, flags_out_bits]);
-                dec_ref_bits(_py, code_bits);
-                if result_ptr.is_null() {
-                    return MoltObject::none().bits();
-                }
-                MoltObject::from_ptr(result_ptr).bits()
-            }
-            CodeopCompileStatus::Incomplete => {
-                raise_exception::<_>(_py, BuiltinExc::SyntaxError, "incomplete input")
-            }
-            CodeopCompileStatus::Error {
-                error_type,
-                message,
-            } => raise_exception::<_>(_py, error_type, &message),
-        }
-    })
-}
-
-pub(crate) fn molt_codeop_compile_command_attached_body(
-    _py: &crate::PyToken<'_>,
-    source_bits: u64,
-    filename_bits: u64,
-    mode_bits: u64,
-    flags_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let mut source = match compile_source_text(_py, source_bits) {
-            Some(value) => value,
-            None => return MoltObject::none().bits(),
-        };
-        let filename = match string_obj_to_owned(obj_from_bits(filename_bits)) {
-            Some(value) => value,
-            None => {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "compile() arg 2 must be a string",
-                );
-            }
-        };
-        let mode = match string_obj_to_owned(obj_from_bits(mode_bits)) {
-            Some(value) => value,
-            None => {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "compile() arg 3 must be a string",
-                );
-            }
-        };
-        let Some(flags) = to_i64(obj_from_bits(flags_bits)) else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "compile() arg 4 must be int");
-        };
-
-        let mut only_blank_or_comment = true;
-        for line in source.split('\n') {
-            let trimmed = line.trim();
-            if !trimmed.is_empty() && !trimmed.starts_with('#') {
-                only_blank_or_comment = false;
-                break;
-            }
-        }
-        if only_blank_or_comment && mode != "eval" {
-            source = "pass".to_string();
-        }
-        if codeop_source_has_missing_indented_suite(&source) {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::SyntaxError,
-                "expected an indented block",
-            );
-        }
-
-        match codeop_compile_status(&source, &filename, &mode, flags, true) {
-            CodeopCompileStatus::Compiled { next_flags } => {
-                let code_bits = codeobj_from_filename_bits(_py, filename_bits);
-                if obj_from_bits(code_bits).is_none() {
-                    return MoltObject::none().bits();
-                }
-                let flags_out_bits = MoltObject::from_int(next_flags).bits();
-                let result_ptr = alloc_tuple(_py, &[code_bits, flags_out_bits]);
-                dec_ref_bits(_py, code_bits);
-                if result_ptr.is_null() {
-                    return MoltObject::none().bits();
-                }
-                return MoltObject::from_ptr(result_ptr).bits();
-            }
-            CodeopCompileStatus::Incomplete => {}
-            CodeopCompileStatus::Error {
-                error_type,
-                message,
-            } => {
-                if error_type != crate::BuiltinExc::SyntaxError {
-                    return raise_exception::<_>(_py, error_type, &message);
-                }
-            }
-        }
-
-        let source_newline = format!("{source}\n");
-        match codeop_compile_status(&source_newline, &filename, &mode, flags, true) {
-            CodeopCompileStatus::Compiled { .. } | CodeopCompileStatus::Incomplete => {
-                let flags_out_bits = MoltObject::from_int(flags).bits();
-                let result_ptr = alloc_tuple(_py, &[MoltObject::none().bits(), flags_out_bits]);
-                if result_ptr.is_null() {
-                    return MoltObject::none().bits();
-                }
-                return MoltObject::from_ptr(result_ptr).bits();
-            }
-            CodeopCompileStatus::Error {
-                error_type: crate::BuiltinExc::SyntaxError,
-                ..
-            } => {}
-            CodeopCompileStatus::Error {
-                error_type,
-                message,
-            } => return raise_exception::<_>(_py, error_type, &message),
-        }
-
-        match codeop_compile_status(&source, &filename, &mode, flags, false) {
-            CodeopCompileStatus::Compiled { next_flags } => {
-                let code_bits = codeobj_from_filename_bits(_py, filename_bits);
-                if obj_from_bits(code_bits).is_none() {
-                    return MoltObject::none().bits();
-                }
-                let flags_out_bits = MoltObject::from_int(next_flags).bits();
-                let result_ptr = alloc_tuple(_py, &[code_bits, flags_out_bits]);
-                dec_ref_bits(_py, code_bits);
-                if result_ptr.is_null() {
-                    return MoltObject::none().bits();
-                }
-                MoltObject::from_ptr(result_ptr).bits()
-            }
-            CodeopCompileStatus::Incomplete => {
-                raise_exception::<_>(_py, BuiltinExc::SyntaxError, "incomplete input")
-            }
-            CodeopCompileStatus::Error {
-                error_type,
-                message,
-            } => raise_exception::<_>(_py, error_type, &message),
-        }
+        codeobj_from_filename_bits(_py, filename)
     })
 }
 

@@ -542,23 +542,12 @@ pub(crate) fn molt_functools_partial_get_attached_body(
             return instance;
         }
         if !crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
-            let message = alloc_string(py, b"functools.partial will be a method descriptor in future Python versions; wrap it in staticmethod() if you want to preserve the old behavior");
-            if message.is_null() {
-                return MoltObject::none().bits();
-            }
-            let message = unsafe {
-                Value::from_owned_bits(py.core_token(), MoltObject::from_ptr(message).bits())
-            };
-            let category =
-                crate::builtins::exceptions::exception_class_bits(py, BuiltinExc::FutureWarning);
-            let result = crate::molt_warnings_warn_attached_body(
+            let message = "functools.partial will be a method descriptor in future Python versions; wrap it in staticmethod() if you want to preserve the old behavior";
+            if !crate::builtins::warnings_ext::emit_runtime_warning(
                 py,
-                message.bits(),
-                category,
-                MoltObject::from_int(1).bits(),
-            );
-            dec_ref_bits(py, result);
-            if exception_pending(py) {
+                message,
+                BuiltinExc::FutureWarning,
+            ) {
                 return MoltObject::none().bits();
             }
             inc_ref_bits(py, instance);

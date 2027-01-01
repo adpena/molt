@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from dataclasses import asdict, replace
 import shlex
@@ -322,9 +322,11 @@ def placement_score(
     cpus: int,
     comparison: bool,
     widest: Demand,
+    declared: int = 0,
 ) -> tuple[int, ...]:
     """Prefer a host that can overlap both arms of a ``comparison``, then
-    immediate admission, then less contention. Name breaks ties."""
+    immediate admission, then less contention. Name breaks ties. ``declared``
+    is the part of ``memory`` that no job starts below."""
     from molt.host_capacity import Demand, HostWorkClass, Refusal, admit
 
     occupied = len(state.busy_slots) if numbered else 0
@@ -340,7 +342,7 @@ def placement_score(
         widest
         if state.enforcement is MemoryEnforcement.CGROUP
         and purpose.work_class is HostWorkClass.TRY_RUN
-        else Demand(1, max(1, memory))
+        else Demand(1, max(1, memory), declared_floor_bytes=declared)
     )
     grant = (
         admit(budget, phase, state.leases, work=purpose.work_class) if memory else None
@@ -519,16 +521,20 @@ def wait_for_holder(
             sleep(limit.remaining(min(FARM_HOLDER_POLL_SECONDS, remaining)))
 
 
-def _farm_history(repo: Path, host: str, commit: str) -> GateHistory:
+def _farm_receipts(repo: Path, host: str, run: str = "*") -> Iterator[Path]:
+    """The heavy receipts of ``host``: one for each run, or with ``*/*`` one
+    for each batch after a run's first."""
     from molt.dx import artifact_root
+
+    return (artifact_root(repo) / "evidence" / "trunk-loop").glob(
+        f"*/{host}/landing/{run}/proof.heavy.json"
+    )
+
+
+def _farm_history(repo: Path, host: str, commit: str) -> GateHistory:
     from tools.molt_dev_gates import recorded_gate_history
 
-    return recorded_gate_history(
-        (artifact_root(repo) / "evidence" / "trunk-loop").glob(
-            f"*/{host}/landing/*/proof.heavy.json"
-        ),
-        commit=commit,
-    )
+    return recorded_gate_history(_farm_receipts(repo, host), commit=commit)
 
 
 def _observations(
@@ -537,20 +543,36 @@ def _observations(
     purpose: FarmPurpose,
     history: GateHistory,
 ) -> tuple[GateObservation | None, ...]:
-    from tools.molt_dev_gates import (
-        _local_command,
-        backend_cargo_profile,
-    )
+    from tools.molt_dev_gates import gate_resource_key
 
+    mode = landing_mode(purpose)
     return tuple(
-        history.resources.get(
-            (
-                "\0".join(_local_command(0, gate, "", repo=repo).argv),
-                backend_cargo_profile(gate, landing_mode(purpose)),
-            )
-        )
+        history.resources.get(gate_resource_key(gate, repo=repo, mode=mode))
         for gate in gates
     )
+
+
+def _farm_passes(
+    repo: Path, host: str, gates: Sequence[SelectedGate]
+) -> tuple[int | None, ...]:
+    """The least peak of each post-submit gate's passes on the farm ``host``."""
+    from itertools import chain
+
+    from molt.dx import artifact_root
+    from tools.molt_dev_gates import passed_peaks
+
+    root = artifact_root(repo) / "evidence" / "trunk-loop"
+    runs = f"*/{host}/landing/*"
+    found = passed_peaks(
+        gates,
+        chain(
+            root.glob(f"{runs}/proof*.heavy.json"),
+            root.glob(f"{runs}/postsubmit-rest-*/proof*.heavy.json"),
+        ),
+        repo=repo,
+        mode=landing_mode(FarmPurpose.POSTSUBMIT),
+    )
+    return tuple(found.get(gate) for gate in gates)
 
 
 def postsubmit_fit(
@@ -569,8 +591,9 @@ def postsubmit_fit(
         (seen,) = _observations(
             repo, [gate], FarmPurpose.POSTSUBMIT, _farm_history(repo, host, commit)
         )
-    needed = _gate_work_demand(gate, repo, 1, seen).memory_for(1)
-    return needed, postsubmit_class(budget).memory_bytes
+    held = postsubmit_class(budget).memory_bytes
+    demand = _gate_work_demand(gate, repo, 1, seen, class_bytes=held)
+    return demand.memory_for(1), held
 
 
 def place_run(
@@ -598,6 +621,10 @@ def place_run(
     from tools.molt_dev_gates import (
         _gate_work_demand,
         farm_worker_limit,
+        postsubmit_class,
+        recorded_gate_work,
+        session_limit,
+        shared_batch,
         widest_batch,
     )
     from molt.dx import artifact_root
@@ -682,6 +709,7 @@ def place_run(
                 demand = FarmDemand.from_gates(
                     gates,
                     [item.build_growth_bytes if item else None for item in observed],
+                    sessions=session_limit(config.resource_limits, len(gates)),
                 )
             growth = demand.backing_bytes(host)
             transient = growth + scratch if demand.builds else 0
@@ -725,22 +753,43 @@ def place_run(
                     backing = host.wsl_disk_gb * 1024**3 - state.used_bytes - growth
             # Peak minimum of independent phases. Actual groups size to
             # the live worker lease, including the pytest worker limit.
+            budget = state.budget()
+            if purpose is FarmPurpose.POSTSUBMIT:
+                budget = postsubmit_class(budget)
             work = [
-                _gate_work_demand(g, repo, 1, seen)
+                _gate_work_demand(g, repo, 1, seen, class_bytes=budget.memory_bytes)
                 for g, seen in zip(gates, observed, strict=True)
             ]
             memory = max((w.memory_for(1) for w in work), default=0)
+            declared = max((w.declared_floor_bytes for w in work), default=0)
             cpus = max((w.cpus for w in work), default=1)
-            limit = farm_worker_limit(state.cpus)
+            stated = purpose.batch_cpus(host.batch_cpus)
+            limit = farm_worker_limit(state.cpus, stated)
             # The farm host decides its differential jobs. The bound assumes
             # the most, whatever this controller's own host can read.
-            widest = widest_batch(
-                [
-                    _gate_work_demand(g, repo, limit, seen, starvation_read=True)
-                    for g, seen in zip(gates, observed, strict=True)
-                ],
-                limit,
-            )
+            demands = [
+                _gate_work_demand(
+                    g,
+                    repo,
+                    limit,
+                    seen,
+                    starvation_read=True,
+                    class_bytes=budget.memory_bytes,
+                )
+                for g, seen in zip(gates, observed, strict=True)
+            ]
+            joined = None
+            if stated is not None:
+                joined = shared_batch(
+                    [(i, g, d) for i, (g, d) in enumerate(zip(gates, demands))],
+                    limit,
+                    host_bytes=budget.memory_bytes,
+                    sessions=session_limit(config.resource_limits, len(gates)),
+                    work=recorded_gate_work(
+                        gates, _farm_receipts(repo, host.name, "*/*"), repo=repo
+                    ),
+                )
+            widest = widest_batch(demands, limit, budget, joined and joined[1])
             try:
                 score = placement_score(
                     host,
@@ -753,6 +802,7 @@ def place_run(
                     cpus=cpus,
                     comparison=comparison,
                     widest=widest,
+                    declared=declared,
                 )
             except ValueError as exc:
                 facts[host.name] = dict(asdict(state), refused=str(exc))
@@ -763,6 +813,7 @@ def place_run(
                 asdict(state),
                 backing_margin=backing,
                 minimum_memory=memory,
+                declared_memory=declared,
                 widest_batch=widest.record(),
                 parallel_comparison=(
                     purpose is FarmPurpose.PRECHECK
@@ -836,6 +887,8 @@ def landing_request(
     keep_going: bool,
     purpose: FarmPurpose,
     gate_resources: Sequence[GateObservation | None] = (),
+    gate_passes: Sequence[int | None] = (),
+    gate_work: Mapping[SelectedGate, float] | None = None,
     base_replay: bool = False,
 ) -> dict[str, object]:
     """The selected gates of one exact commit, as the landing executor reads them.
@@ -844,6 +897,8 @@ def landing_request(
     toolchain closure), the one rule both sides share. ``keep_going``
     runs independent gates after a failure, so one run reports all failures.
     """
+    from tools.molt_dev_gates import session_limit
+
     request: dict[str, object] = {
         "commit": commit,
         "tree": tree,
@@ -851,7 +906,10 @@ def landing_request(
         "toolchains": list(config.admitted_toolchain_names(gates)),
         "keep_going": keep_going,
         "purpose": purpose.value,
+        "sessions": session_limit(config.resource_limits, len(gates)),
     }
+    if gate_work:
+        request["gate_work"] = [gate_work.get(gate) for gate in gates]
     if base_replay:
         if purpose is not FarmPurpose.PRECHECK or not keep_going:
             raise DriverError("base replay requires a complete precheck")
@@ -862,6 +920,10 @@ def landing_request(
         request["gate_resources"] = [
             asdict(item) if item else None for item in gate_resources
         ]
+    if any(gate_passes):
+        if len(gate_passes) != len(gates):
+            raise DriverError("gate passes require the ordered selection")
+        request["gate_passes"] = list(gate_passes)
     return request
 
 
@@ -936,7 +998,11 @@ def _landing_passes(
     runtime: GateRuntime,
 ) -> set[SelectedGate]:
     """Check collected passes against this worker's admitted gate inputs."""
-    from tools.molt_dev_gates import gate_dependency_closure, gate_runs_pytest
+    from tools.molt_dev_gates import (
+        gate_dependency_closure,
+        gate_runs_pytest,
+        shared_cargo_target,
+    )
     from tools.trunk_loop import TerminalStatus
 
     request = record["landing"]
@@ -981,7 +1047,12 @@ def _landing_passes(
         ):
             matches.add(gate)
 
-    needed = gate_dependency_closure(gates, current - matches, repo=runtime.repo)
+    needed = gate_dependency_closure(
+        gates,
+        current - matches,
+        repo=runtime.repo,
+        target=lambda ordinal, gate: shared_cargo_target(ordinal, gate, runtime),
+    )
     return matches.difference(needed)
 
 
@@ -1358,6 +1429,7 @@ def _run_remote(
         cost_order,
         gate_cost_key,
         recorded_gate_history,
+        recorded_gate_work,
     )
 
     inventory_path = _inventory_path(repo)
@@ -1388,6 +1460,12 @@ def _run_remote(
         purpose=purpose,
         base_replay=base_replay,
         gate_resources=gate_resources,
+        gate_passes=_farm_passes(repo, host, gates)
+        if purpose is FarmPurpose.POSTSUBMIT
+        else (),
+        gate_work=recorded_gate_work(
+            gates, _farm_receipts(repo, host, "*/*"), repo=repo
+        ),
     )
     if reclaim_bytes is not None:
         request["reclaim_bytes"] = reclaim_bytes
@@ -1618,6 +1696,15 @@ def execute(
             for gate, measurement in zip(gates, measurements, strict=True)
             if measurement is not None
         }
+        passed = request.get("gate_passes", [None] * len(gates))
+        passes = {
+            gate: peak
+            for gate, peak in zip(gates, passed, strict=True)
+            if peak is not None
+        }
+        recorded = request.get("gate_work", [None] * len(gates))
+        if not isinstance(recorded, list) or len(recorded) != len(gates):
+            raise DriverError("remote gate work differs from gate selection")
         config = GateConfig.load(repo / "tools/proof_plan.toml")
         refused = _refused_toolchains(output)
         deferred = [
@@ -1710,6 +1797,12 @@ def execute(
                 else PhaseRecord(output.parent / PHASE_RECORD).report,
                 pytest_timing_dir=staged_pytest_timing_directory(output, env),
                 observations=observations,
+                passes=passes,
+                work={
+                    gate: seconds
+                    for gate, seconds in zip(gates, recorded, strict=True)
+                    if seconds is not None
+                },
                 recover_farm_capacity=recover_farm_capacity
                 if slot_fd is not None
                 else None,
@@ -1723,6 +1816,7 @@ def execute(
                 ),
                 integration=purpose.integration,
                 work_class=purpose.work_class,
+                batch_cpus=purpose.batch_cpus(record.get("batch_cpus")),
                 place=place,
                 worker_cgroup=WorkerCgroup.current()
                 if trunk_loop.record_enforcement(record) is MemoryEnforcement.CGROUP
@@ -1817,6 +1911,7 @@ def execute(
                 "gate": gates.index(item.gate),
                 "floor_bytes": item.floor_bytes,
                 "class_bytes": item.class_bytes,
+                "stopped_bytes": item.stopped_bytes,
             }
             for item in runtime.not_run
         ]

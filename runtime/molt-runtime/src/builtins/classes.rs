@@ -1,5 +1,6 @@
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::TypeNameForm;
 use crate::{GilGuard, PyToken};
 use std::sync::atomic::{AtomicU8, Ordering as AtomicOrdering};
 use std::sync::{Mutex, TryLockError};
@@ -25,7 +26,7 @@ use crate::{
 
 static BUILTIN_CLASSES_INIT_LOCK: Mutex<()> = Mutex::new(());
 
-struct BuiltinClassAnchorLifecycle(AtomicU8);
+pub(in crate::builtins) struct BuiltinClassAnchorLifecycle(AtomicU8);
 
 impl BuiltinClassAnchorLifecycle {
     fn published() -> Self {
@@ -53,7 +54,7 @@ impl BuiltinClassAnchorLifecycle {
 }
 
 pub(crate) struct BuiltinClasses {
-    anchor_lifecycle: BuiltinClassAnchorLifecycle,
+    pub(in crate::builtins) anchor_lifecycle: BuiltinClassAnchorLifecycle,
     pub(crate) object: u64,
     pub(crate) type_obj: u64,
     pub(crate) none_type: u64,
@@ -114,6 +115,7 @@ pub(crate) struct BuiltinClasses {
     pub(crate) dict_reverseitemiterator: u64,
     pub(crate) list_iterator: u64,
     pub(crate) list_reverseiterator: u64,
+    pub(crate) generic_alias_iterator: u64,
     pub(crate) range_iterator: u64,
     pub(crate) longrange_iterator: u64,
     pub(crate) set_iterator: u64,
@@ -174,7 +176,7 @@ impl BuiltinClasses {
         class == self.proxy_type || class == self.callable_proxy_type
     }
 
-    pub(crate) fn anchors(&self) -> [u64; 91] {
+    pub(crate) fn anchors(&self) -> [u64; 92] {
         [
             self.object,
             self.type_obj,
@@ -236,6 +238,7 @@ impl BuiltinClasses {
             self.dict_reverseitemiterator,
             self.list_iterator,
             self.list_reverseiterator,
+            self.generic_alias_iterator,
             self.range_iterator,
             self.longrange_iterator,
             self.set_iterator,
@@ -370,7 +373,9 @@ fn init_scalar_subclass_layout(
         .as_ptr()
         .expect("validated scalar class");
     unsafe {
-        crate::object::class_storage::class_declare(class, declaration);
+        use crate::object::class_storage::{ClassDeclaration, class_declare};
+        class_declare(class, declaration);
+        class_declare(class, ClassDeclaration::NativeState);
     }
 }
 
@@ -497,6 +502,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
     let dict_reverseitemiterator = make_builtin_class(_py, "dict_reverseitemiterator");
     let list_iterator = make_builtin_class(_py, "list_iterator");
     let list_reverseiterator = make_builtin_class(_py, "list_reverseiterator");
+    let generic_alias_iterator = make_builtin_class(_py, "generic_alias_iterator");
     let range_iterator = make_builtin_class(_py, "range_iterator");
     let longrange_iterator = make_builtin_class(_py, "longrange_iterator");
     let set_iterator = make_builtin_class(_py, "set_iterator");
@@ -591,6 +597,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         dict_reverseitemiterator,
         list_iterator,
         list_reverseiterator,
+        generic_alias_iterator,
         range_iterator,
         longrange_iterator,
         set_iterator,
@@ -856,6 +863,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         dict_reverseitemiterator,
         list_iterator,
         list_reverseiterator,
+        generic_alias_iterator,
         range_iterator,
         longrange_iterator,
         set_iterator,
@@ -886,11 +894,23 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
             .as_ptr()
             .expect("validated intrinsic class");
         unsafe {
-            crate::object::class_storage::class_declare(
-                class,
-                crate::object::class_storage::ClassDeclaration::IntrinsicLayout,
-            );
+            use crate::object::class_storage::{ClassDeclaration, class_declare};
+            class_declare(class, ClassDeclaration::IntrinsicLayout);
+            class_declare(class, ClassDeclaration::NativeState);
         }
+    }
+    // Native state that the storage of a plain object holds.
+    for bits in [
+        io_base,
+        encoding_map,
+        coroutine_wrapper,
+        async_generator_asend,
+        async_generator_athrow,
+        builtin_method,
+    ] {
+        use crate::object::class_storage::{ClassDeclaration, class_declare};
+        let class = obj_from_bits(bits).as_ptr().expect("validated class");
+        unsafe { class_declare(class, ClassDeclaration::NativeState) };
     }
 
     let _ = molt_class_set_base_attached_body(_py, object, MoltObject::none().bits());
@@ -975,6 +995,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
     let _ = molt_class_set_base_attached_body(_py, dict_reverseitemiterator, object);
     let _ = molt_class_set_base_attached_body(_py, list_iterator, object);
     let _ = molt_class_set_base_attached_body(_py, list_reverseiterator, object);
+    let _ = molt_class_set_base_attached_body(_py, generic_alias_iterator, object);
     let _ = molt_class_set_base_attached_body(_py, range_iterator, object);
     let _ = molt_class_set_base_attached_body(_py, longrange_iterator, object);
     let _ = molt_class_set_base_attached_body(_py, set_iterator, object);
@@ -1023,6 +1044,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         (frozenset, TYPE_ID_FROZENSET),
         (frozendict, crate::TYPE_ID_FROZENDICT),
         (complex, TYPE_ID_COMPLEX),
+        (generic_alias, crate::TYPE_ID_GENERIC_ALIAS),
         (module, TYPE_ID_MODULE),
         (classmethod, TYPE_ID_CLASSMETHOD),
         (staticmethod, TYPE_ID_STATICMETHOD),
@@ -1232,36 +1254,6 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         generic_alias,
         reference_type,
     ];
-    for &bits in &all_classes {
-        use crate::object::class_storage::ClassSemanticPolicy;
-        let basetype = basetypes.contains(&bits);
-        let semantics = if let Some((_, policy)) =
-            exception_policies.iter().find(|(class, _)| *class == bits)
-        {
-            *policy
-        } else if immutable_heap.contains(&bits) {
-            if unsafe {
-                crate::object::class_storage::class_capture_native_module(
-                    _py,
-                    obj_from_bits(bits).as_ptr().unwrap(),
-                    false,
-                )
-            }
-            .is_err()
-            {
-                release_failed_builtin_classes(_py, &all_classes);
-                return None;
-            }
-            ClassSemanticPolicy::heap(true, basetype)
-        } else {
-            ClassSemanticPolicy::static_type(basetype)
-        };
-        if !unsafe { semantics.apply(_py, obj_from_bits(bits).as_ptr().unwrap()) } {
-            release_failed_builtin_classes(_py, &all_classes);
-            return None;
-        }
-    }
-
     let builtins = BuiltinClasses {
         anchor_lifecycle: BuiltinClassAnchorLifecycle::published(),
         object,
@@ -1324,6 +1316,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         dict_reverseitemiterator,
         list_iterator,
         list_reverseiterator,
+        generic_alias_iterator,
         range_iterator,
         longrange_iterator,
         set_iterator,
@@ -1356,6 +1349,39 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         proxy_type,
         callable_proxy_type,
     };
+    for &bits in &all_classes {
+        use crate::object::class_storage::ClassSemanticPolicy;
+        let basetype = basetypes.contains(&bits);
+        let semantics = if let Some((_, policy)) =
+            exception_policies.iter().find(|(class, _)| *class == bits)
+        {
+            *policy
+        } else if immutable_heap.contains(&bits) {
+            if unsafe {
+                crate::object::class_storage::class_capture_native_module(
+                    _py,
+                    obj_from_bits(bits).as_ptr().unwrap(),
+                    false,
+                )
+            }
+            .is_err()
+            {
+                release_failed_builtin_classes(_py, &all_classes);
+                return None;
+            }
+            ClassSemanticPolicy::heap(true, basetype)
+        } else {
+            ClassSemanticPolicy::static_type(basetype)
+        };
+        let declares_new =
+            crate::builtins::types::native_constructors::declares_constructor(&builtins, bits);
+        if !unsafe {
+            semantics.apply_builtin(_py, obj_from_bits(bits).as_ptr().unwrap(), declares_new)
+        } {
+            release_failed_builtin_classes(_py, &all_classes);
+            return None;
+        }
+    }
     builtins.assert_anchor_family_live("publication");
     Some(builtins)
 }
@@ -1601,22 +1627,6 @@ pub(crate) fn builtin_type_bits(_py: &PyToken<'_>, tag: BuiltinTypeTag) -> Optio
     }
 }
 
-pub(crate) fn class_name_for_error(class_bits: u64) -> String {
-    let obj = obj_from_bits(class_bits);
-    let Some(ptr) = obj.as_ptr() else {
-        return "<class>".to_string();
-    };
-    unsafe {
-        if object_type_id(ptr) != TYPE_ID_TYPE {
-            return "<class>".to_string();
-        }
-        string_obj_to_owned(obj_from_bits(
-            crate::object::layout::class_native_name_bits(ptr),
-        ))
-        .unwrap_or_else(|| "<class>".to_string())
-    }
-}
-
 /// `_PyType_Name`: the text after the last dot of the class's name.
 pub(crate) fn class_short_name(class_bits: u64) -> Vec<u8> {
     let mut name = crate::object::ops_format::format_class_name_bytes(class_bits);
@@ -1642,21 +1652,6 @@ pub(crate) fn class_tp_name(py: &PyToken<'_>, class_bits: u64) -> Vec<u8> {
         .unwrap_or_else(|| format_class_name_bytes(class_bits))
 }
 
-/// [`class_tp_name`] as text for a message.
-pub(crate) fn class_tp_name_text(py: &PyToken<'_>, class_bits: u64) -> String {
-    String::from_utf8_lossy(&class_tp_name(py, class_bits)).into_owned()
-}
-
-/// A name in a message that CPython formats with `%.200s`.
-pub(crate) fn c_message_name(name: impl AsRef<[u8]>) -> String {
-    molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(name.as_ref(), 200)
-}
-
-/// [`class_tp_name`] in a message that CPython formats with `%.200s`.
-pub(crate) fn class_c_message_name(py: &PyToken<'_>, class_bits: u64) -> String {
-    c_message_name(class_tp_name(py, class_bits))
-}
-
 /// CPython's `%T` (`_PyType_GetFullyQualifiedName`): a static type shows its
 /// `tp_name`; a heap type shows `module.qualname`, without the module when it
 /// is `builtins`, `__main__` or not a str. Bytes, so a lone surrogate stays.
@@ -1668,6 +1663,11 @@ pub(crate) fn class_fully_qualified_name(py: &PyToken<'_>, class_bits: u64) -> V
         return format_class_name_bytes(class_bits);
     };
     let _class = molt_runtime_core::ProtectedRuntimeValue::retain(py.core_token(), class_bits);
+    // A C type has its own `%T`.
+    if super::type_names::foreign_object(class_bits).is_some() {
+        return super::type_names::class_type_name(py, TypeNameForm::FullName, class_bits)
+            .into_bytes();
+    }
     unsafe {
         if object_type_id(ptr) != TYPE_ID_TYPE
             || !crate::object::class_storage::class_is_heap_type(ptr)
@@ -1696,29 +1696,12 @@ pub(crate) fn class_fully_qualified_name(py: &PyToken<'_>, class_bits: u64) -> V
 /// message, in full: its `tp_name` before 3.15 (a foreign object's native
 /// type names itself), its fully qualified name from 3.15.
 pub(crate) fn slot_owner_name(py: &PyToken<'_>, object: u64, modern: bool) -> Vec<u8> {
-    if let Some(ptr) = obj_from_bits(object)
-        .as_ptr()
-        .filter(|&ptr| unsafe { object_type_id(ptr) == crate::TYPE_ID_FOREIGN })
-    {
-        let native: *mut molt_cpython_abi::abi_types::PyObject =
-            std::ptr::with_exposed_provenance_mut(unsafe {
-                crate::object::foreign::foreign_ptr_from_obj(ptr)
-            });
-        let name = if modern {
-            unsafe { molt_cpython_abi::api::typeobj::type_fully_qualified_name((*native).ob_type) }
-        } else {
-            unsafe {
-                molt_cpython_abi::api::typeobj::object_type_name_with_precision(native, usize::MAX)
-            }
-        };
-        return name.into_bytes();
+    use super::type_names::{foreign_object, object_type_name};
+    // Bytes, so a lone surrogate of `__qualname__` stays.
+    if modern && foreign_object(object).is_none() {
+        return class_fully_qualified_name(py, crate::type_of_bits(py, object));
     }
-    let class = crate::type_of_bits(py, object);
-    if modern {
-        class_fully_qualified_name(py, class)
-    } else {
-        crate::object::ops_format::format_class_name_bytes(class)
-    }
+    object_type_name(py, TypeNameForm::TpName.or_full_name(modern), object).into_bytes()
 }
 
 /// Whether the target uses the 3.15 texts, and the two type names.
@@ -1883,6 +1866,7 @@ builtin_class_names! {
         "dict_reverseitemiterator" => dict_reverseitemiterator,
         "list_iterator" => list_iterator,
         "list_reverseiterator" => list_reverseiterator,
+        "generic_alias_iterator" => generic_alias_iterator,
         "range_iterator" => range_iterator,
         "longrange_iterator" => longrange_iterator,
         "set_iterator" => set_iterator,

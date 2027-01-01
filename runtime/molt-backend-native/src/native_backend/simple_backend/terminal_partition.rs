@@ -587,9 +587,11 @@ impl SimpleBackend {
             app_callable_manifest: self.app_callable_manifest.take().unwrap_or_default(),
             final_functions,
             late_tir: None,
+            phases: None,
         };
         let timing = backend_timing_enabled(&self.environment);
-        Ok(self.emit_prepared_object(program, backend, timing, std::time::Instant::now()))
+        self.emit_prepared_object(program, backend, timing, std::time::Instant::now())
+            .map_err(|error| error.to_string())
     }
 }
 

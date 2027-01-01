@@ -23,14 +23,47 @@ pub(crate) enum PublicObjectId {
     AnyBuiltin,
     AsciiFromObj,
     BinBuiltin,
+    CodecsEscapeEncode,
+    CodecsEscapeDecode,
+    CodecsUtf8Encode,
+    CodecsUtf8Decode,
     CodecsUtf7Encode,
+    CodecsUtf7Decode,
     CodecsUtf16Encode,
     CodecsUtf16LeEncode,
     CodecsUtf16BeEncode,
+    CodecsUtf16Decode,
+    CodecsUtf16LeDecode,
+    CodecsUtf16BeDecode,
+    CodecsUtf16ExDecode,
     CodecsUtf32Encode,
     CodecsUtf32LeEncode,
     CodecsUtf32BeEncode,
-    CodecsUtf8Encode,
+    CodecsUtf32Decode,
+    CodecsUtf32LeDecode,
+    CodecsUtf32BeDecode,
+    CodecsUtf32ExDecode,
+    CodecsUnicodeEscapeEncode,
+    CodecsUnicodeEscapeDecode,
+    CodecsRawUnicodeEscapeEncode,
+    CodecsRawUnicodeEscapeDecode,
+    CodecsLatin1Encode,
+    CodecsLatin1Decode,
+    CodecsAsciiEncode,
+    CodecsAsciiDecode,
+    CodecsCharmapEncode,
+    CodecsCharmapDecode,
+    CodecsCharmapBuild,
+    CodecsReadbufferEncode,
+    CodecsRegisterError,
+    CodecsUnregisterError,
+    CodecsLookupError,
+    CodecsRegister,
+    CodecsUnregister,
+    CodecsLookup,
+    CodecsEncode,
+    CodecsDecode,
+    CodecsNormalizeEncoding,
     BinasciiA2BBase64,
     BinasciiA2BHex,
     BinasciiA2BQp,
@@ -70,6 +103,9 @@ pub(crate) enum PublicObjectId {
     ImportlibModuleSpecType,
     ImportlibPathFinderType,
     ImportlibLoaderBasicsType,
+    ImportlibSourceLoaderType,
+    ImportlibFileLoaderType,
+    ImportlibSourceFileLoaderType,
     ImportlibImportTransaction,
     Isinstance,
     Issubclass,
@@ -313,6 +349,8 @@ pub(crate) enum PublicObjectId {
     OsStrerror,
     OsGetcwdb,
     OsFsync,
+    OsGetBlocking,
+    OsSetBlocking,
     OsDup2,
     OsChmod,
     OsUtimeAt,
@@ -346,6 +384,19 @@ pub(crate) enum PublicObjectId {
     ImpFindFrozen,
     ImpOverrideMultiInterpExtensionsCheck,
     ImpSetLazyAttributes,
+    WarningsAcquireLock,
+    WarningsReleaseLock,
+    WarningsFiltersMutatedLockHeld,
+    HeapqHeapify,
+    HeapqHeappush,
+    HeapqHeappop,
+    HeapqHeapreplace,
+    HeapqHeappushpop,
+    HeapqHeapifyMax,
+    HeapqHeappushMax,
+    HeapqHeappopMax,
+    HeapqHeapreplaceMax,
+    HeapqHeappushpopMax,
 }
 impl PublicObjectId {
     pub(crate) const fn identity(self) -> PublicObjectIdentity {
@@ -404,10 +455,40 @@ impl PublicObjectId {
                 qualname: crate::NameId::Bin,
                 module: crate::NameId::Builtins,
             },
+            Self::CodecsEscapeEncode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::EscapeEncode,
+                qualname: crate::NameId::EscapeEncode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsEscapeDecode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::EscapeDecode,
+                qualname: crate::NameId::EscapeDecode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsUtf8Encode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Utf8Encode,
+                qualname: crate::NameId::Utf8Encode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsUtf8Decode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Utf8Decode,
+                qualname: crate::NameId::Utf8Decode,
+                module: crate::NameId::CodecsModule,
+            },
             Self::CodecsUtf7Encode => PublicObjectIdentity {
                 kind: PublicObjectKind::BuiltinFunctionOrMethod,
                 name: crate::NameId::Utf7Encode,
                 qualname: crate::NameId::Utf7Encode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsUtf7Decode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Utf7Decode,
+                qualname: crate::NameId::Utf7Decode,
                 module: crate::NameId::CodecsModule,
             },
             Self::CodecsUtf16Encode => PublicObjectIdentity {
@@ -428,6 +509,30 @@ impl PublicObjectId {
                 qualname: crate::NameId::Utf16BeEncode,
                 module: crate::NameId::CodecsModule,
             },
+            Self::CodecsUtf16Decode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Utf16Decode,
+                qualname: crate::NameId::Utf16Decode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsUtf16LeDecode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Utf16LeDecode,
+                qualname: crate::NameId::Utf16LeDecode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsUtf16BeDecode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Utf16BeDecode,
+                qualname: crate::NameId::Utf16BeDecode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsUtf16ExDecode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Utf16ExDecode,
+                qualname: crate::NameId::Utf16ExDecode,
+                module: crate::NameId::CodecsModule,
+            },
             Self::CodecsUtf32Encode => PublicObjectIdentity {
                 kind: PublicObjectKind::BuiltinFunctionOrMethod,
                 name: crate::NameId::Utf32Encode,
@@ -446,10 +551,154 @@ impl PublicObjectId {
                 qualname: crate::NameId::Utf32BeEncode,
                 module: crate::NameId::CodecsModule,
             },
-            Self::CodecsUtf8Encode => PublicObjectIdentity {
+            Self::CodecsUtf32Decode => PublicObjectIdentity {
                 kind: PublicObjectKind::BuiltinFunctionOrMethod,
-                name: crate::NameId::Utf8Encode,
-                qualname: crate::NameId::Utf8Encode,
+                name: crate::NameId::Utf32Decode,
+                qualname: crate::NameId::Utf32Decode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsUtf32LeDecode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Utf32LeDecode,
+                qualname: crate::NameId::Utf32LeDecode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsUtf32BeDecode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Utf32BeDecode,
+                qualname: crate::NameId::Utf32BeDecode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsUtf32ExDecode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Utf32ExDecode,
+                qualname: crate::NameId::Utf32ExDecode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsUnicodeEscapeEncode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::UnicodeEscapeEncode,
+                qualname: crate::NameId::UnicodeEscapeEncode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsUnicodeEscapeDecode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::UnicodeEscapeDecode,
+                qualname: crate::NameId::UnicodeEscapeDecode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsRawUnicodeEscapeEncode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::RawUnicodeEscapeEncode,
+                qualname: crate::NameId::RawUnicodeEscapeEncode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsRawUnicodeEscapeDecode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::RawUnicodeEscapeDecode,
+                qualname: crate::NameId::RawUnicodeEscapeDecode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsLatin1Encode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Latin1Encode,
+                qualname: crate::NameId::Latin1Encode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsLatin1Decode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Latin1Decode,
+                qualname: crate::NameId::Latin1Decode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsAsciiEncode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::AsciiEncode,
+                qualname: crate::NameId::AsciiEncode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsAsciiDecode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::AsciiDecode,
+                qualname: crate::NameId::AsciiDecode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsCharmapEncode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::CharmapEncode,
+                qualname: crate::NameId::CharmapEncode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsCharmapDecode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::CharmapDecode,
+                qualname: crate::NameId::CharmapDecode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsCharmapBuild => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::CharmapBuild,
+                qualname: crate::NameId::CharmapBuild,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsReadbufferEncode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::ReadbufferEncode,
+                qualname: crate::NameId::ReadbufferEncode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsRegisterError => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::CodecRegisterError,
+                qualname: crate::NameId::CodecRegisterError,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsUnregisterError => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::PrivateUnregisterError,
+                qualname: crate::NameId::PrivateUnregisterError,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsLookupError => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::CodecLookupError,
+                qualname: crate::NameId::CodecLookupError,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsRegister => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Register,
+                qualname: crate::NameId::Register,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsUnregister => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Unregister,
+                qualname: crate::NameId::Unregister,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsLookup => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Lookup,
+                qualname: crate::NameId::Lookup,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsEncode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Encode,
+                qualname: crate::NameId::Encode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsDecode => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Decode,
+                qualname: crate::NameId::Decode,
+                module: crate::NameId::CodecsModule,
+            },
+            Self::CodecsNormalizeEncoding => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::PrivateNormalizeEncoding,
+                qualname: crate::NameId::PrivateNormalizeEncoding,
                 module: crate::NameId::CodecsModule,
             },
             Self::BinasciiA2BBase64 => PublicObjectIdentity {
@@ -684,6 +933,24 @@ impl PublicObjectId {
                 kind: PublicObjectKind::Type,
                 name: crate::NameId::PrivateLoaderBasics,
                 qualname: crate::NameId::PrivateLoaderBasics,
+                module: crate::NameId::FrozenImportlibExternal,
+            },
+            Self::ImportlibSourceLoaderType => PublicObjectIdentity {
+                kind: PublicObjectKind::Type,
+                name: crate::NameId::SourceLoader,
+                qualname: crate::NameId::SourceLoader,
+                module: crate::NameId::FrozenImportlibExternal,
+            },
+            Self::ImportlibFileLoaderType => PublicObjectIdentity {
+                kind: PublicObjectKind::Type,
+                name: crate::NameId::FileLoader,
+                qualname: crate::NameId::FileLoader,
+                module: crate::NameId::FrozenImportlibExternal,
+            },
+            Self::ImportlibSourceFileLoaderType => PublicObjectIdentity {
+                kind: PublicObjectKind::Type,
+                name: crate::NameId::SourceFileLoader,
+                qualname: crate::NameId::SourceFileLoader,
                 module: crate::NameId::FrozenImportlibExternal,
             },
             Self::ImportlibImportTransaction => PublicObjectIdentity {
@@ -2144,6 +2411,18 @@ impl PublicObjectId {
                 qualname: crate::NameId::Fsync,
                 module: crate::NameId::Posix,
             },
+            Self::OsGetBlocking => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::GetBlocking,
+                qualname: crate::NameId::GetBlocking,
+                module: crate::NameId::Posix,
+            },
+            Self::OsSetBlocking => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::SetBlocking,
+                qualname: crate::NameId::SetBlocking,
+                module: crate::NameId::Posix,
+            },
             Self::OsDup2 => PublicObjectIdentity {
                 kind: PublicObjectKind::BuiltinFunctionOrMethod,
                 name: crate::NameId::Dup2,
@@ -2342,6 +2621,84 @@ impl PublicObjectId {
                 qualname: crate::NameId::SetLazyAttributesPrivate,
                 module: crate::NameId::ImpModule,
             },
+            Self::WarningsAcquireLock => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::AcquireLockPrivate,
+                qualname: crate::NameId::AcquireLockPrivate,
+                module: crate::NameId::WarningsModule,
+            },
+            Self::WarningsReleaseLock => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::ReleaseLockPrivate,
+                qualname: crate::NameId::ReleaseLockPrivate,
+                module: crate::NameId::WarningsModule,
+            },
+            Self::WarningsFiltersMutatedLockHeld => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::FiltersMutatedLockHeldPrivate,
+                qualname: crate::NameId::FiltersMutatedLockHeldPrivate,
+                module: crate::NameId::WarningsModule,
+            },
+            Self::HeapqHeapify => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Heapify,
+                qualname: crate::NameId::Heapify,
+                module: crate::NameId::HeapqModule,
+            },
+            Self::HeapqHeappush => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Heappush,
+                qualname: crate::NameId::Heappush,
+                module: crate::NameId::HeapqModule,
+            },
+            Self::HeapqHeappop => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Heappop,
+                qualname: crate::NameId::Heappop,
+                module: crate::NameId::HeapqModule,
+            },
+            Self::HeapqHeapreplace => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Heapreplace,
+                qualname: crate::NameId::Heapreplace,
+                module: crate::NameId::HeapqModule,
+            },
+            Self::HeapqHeappushpop => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::Heappushpop,
+                qualname: crate::NameId::Heappushpop,
+                module: crate::NameId::HeapqModule,
+            },
+            Self::HeapqHeapifyMax => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::HeapifyMax,
+                qualname: crate::NameId::HeapifyMax,
+                module: crate::NameId::HeapqModule,
+            },
+            Self::HeapqHeappushMax => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::HeappushMax,
+                qualname: crate::NameId::HeappushMax,
+                module: crate::NameId::HeapqModule,
+            },
+            Self::HeapqHeappopMax => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::HeappopMax,
+                qualname: crate::NameId::HeappopMax,
+                module: crate::NameId::HeapqModule,
+            },
+            Self::HeapqHeapreplaceMax => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::HeapreplaceMax,
+                qualname: crate::NameId::HeapreplaceMax,
+                module: crate::NameId::HeapqModule,
+            },
+            Self::HeapqHeappushpopMax => PublicObjectIdentity {
+                kind: PublicObjectKind::BuiltinFunctionOrMethod,
+                name: crate::NameId::HeappushpopMax,
+                qualname: crate::NameId::HeappushpopMax,
+                module: crate::NameId::HeapqModule,
+            },
         }
     }
     pub(crate) fn identity_at(self, py: &crate::PyToken<'_>) -> PublicObjectIdentity {
@@ -2421,14 +2778,44 @@ pub(crate) const DIRECT_CALL_PUBLIC_OBJECTS: &[PublicObjectId] = &[
     PublicObjectId::AnyBuiltin,
     PublicObjectId::AsciiFromObj,
     PublicObjectId::BinBuiltin,
+    PublicObjectId::CodecsEscapeEncode,
+    PublicObjectId::CodecsEscapeDecode,
+    PublicObjectId::CodecsUtf8Encode,
+    PublicObjectId::CodecsUtf8Decode,
     PublicObjectId::CodecsUtf7Encode,
+    PublicObjectId::CodecsUtf7Decode,
     PublicObjectId::CodecsUtf16Encode,
     PublicObjectId::CodecsUtf16LeEncode,
     PublicObjectId::CodecsUtf16BeEncode,
+    PublicObjectId::CodecsUtf16Decode,
+    PublicObjectId::CodecsUtf16LeDecode,
+    PublicObjectId::CodecsUtf16BeDecode,
+    PublicObjectId::CodecsUtf16ExDecode,
     PublicObjectId::CodecsUtf32Encode,
     PublicObjectId::CodecsUtf32LeEncode,
     PublicObjectId::CodecsUtf32BeEncode,
-    PublicObjectId::CodecsUtf8Encode,
+    PublicObjectId::CodecsUtf32Decode,
+    PublicObjectId::CodecsUtf32LeDecode,
+    PublicObjectId::CodecsUtf32BeDecode,
+    PublicObjectId::CodecsUtf32ExDecode,
+    PublicObjectId::CodecsUnicodeEscapeEncode,
+    PublicObjectId::CodecsUnicodeEscapeDecode,
+    PublicObjectId::CodecsRawUnicodeEscapeEncode,
+    PublicObjectId::CodecsRawUnicodeEscapeDecode,
+    PublicObjectId::CodecsLatin1Encode,
+    PublicObjectId::CodecsLatin1Decode,
+    PublicObjectId::CodecsAsciiEncode,
+    PublicObjectId::CodecsAsciiDecode,
+    PublicObjectId::CodecsCharmapEncode,
+    PublicObjectId::CodecsCharmapDecode,
+    PublicObjectId::CodecsCharmapBuild,
+    PublicObjectId::CodecsReadbufferEncode,
+    PublicObjectId::CodecsRegisterError,
+    PublicObjectId::CodecsUnregisterError,
+    PublicObjectId::CodecsLookupError,
+    PublicObjectId::CodecsRegister,
+    PublicObjectId::CodecsUnregister,
+    PublicObjectId::CodecsLookup,
     PublicObjectId::BinasciiA2BHex,
     PublicObjectId::BinasciiA2BQp,
     PublicObjectId::BinasciiA2BUu,
@@ -2614,8 +3001,12 @@ pub(crate) const DIRECT_CALL_PUBLIC_OBJECTS: &[PublicObjectId] = &[
     PublicObjectId::AstIsAbstract,
     PublicObjectId::OsSetsid,
     PublicObjectId::OsSetpgrp,
+    PublicObjectId::OsGetBlocking,
     PublicObjectId::OsCreateEnviron,
     PublicObjectId::OsClearenv,
+    PublicObjectId::WarningsAcquireLock,
+    PublicObjectId::WarningsReleaseLock,
+    PublicObjectId::WarningsFiltersMutatedLockHeld,
 ];
 #[derive(Clone, Copy)]
 pub(crate) struct PublicSignatureSpec {
@@ -2627,6 +3018,16 @@ pub(crate) struct PublicSignatureSpec {
     pub defaults: &'static [super::generated::IntrinsicDefaultValue],
     pub kwonly: &'static [&'static str],
     pub kwdefaults: &'static [super::generated::IntrinsicDefaultValue],
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CallConvention {
+    NoArguments,
+    OneObject,
+    Positional,
+    UnpackTuple,
+    ParseStack,
+    Keywords,
+    Variadic,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct PublicConstructorSpec {
@@ -2645,14 +3046,47 @@ impl PublicObjectId {
             Self::AnyBuiltin => None,
             Self::AsciiFromObj => None,
             Self::BinBuiltin => None,
+            Self::CodecsEscapeEncode => None,
+            Self::CodecsEscapeDecode => None,
+            Self::CodecsUtf8Encode => None,
+            Self::CodecsUtf8Decode => None,
             Self::CodecsUtf7Encode => None,
+            Self::CodecsUtf7Decode => None,
             Self::CodecsUtf16Encode => None,
             Self::CodecsUtf16LeEncode => None,
             Self::CodecsUtf16BeEncode => None,
+            Self::CodecsUtf16Decode => None,
+            Self::CodecsUtf16LeDecode => None,
+            Self::CodecsUtf16BeDecode => None,
+            Self::CodecsUtf16ExDecode => None,
             Self::CodecsUtf32Encode => None,
             Self::CodecsUtf32LeEncode => None,
             Self::CodecsUtf32BeEncode => None,
-            Self::CodecsUtf8Encode => None,
+            Self::CodecsUtf32Decode => None,
+            Self::CodecsUtf32LeDecode => None,
+            Self::CodecsUtf32BeDecode => None,
+            Self::CodecsUtf32ExDecode => None,
+            Self::CodecsUnicodeEscapeEncode => None,
+            Self::CodecsUnicodeEscapeDecode => None,
+            Self::CodecsRawUnicodeEscapeEncode => None,
+            Self::CodecsRawUnicodeEscapeDecode => None,
+            Self::CodecsLatin1Encode => None,
+            Self::CodecsLatin1Decode => None,
+            Self::CodecsAsciiEncode => None,
+            Self::CodecsAsciiDecode => None,
+            Self::CodecsCharmapEncode => None,
+            Self::CodecsCharmapDecode => None,
+            Self::CodecsCharmapBuild => None,
+            Self::CodecsReadbufferEncode => None,
+            Self::CodecsRegisterError => None,
+            Self::CodecsUnregisterError => None,
+            Self::CodecsLookupError => None,
+            Self::CodecsRegister => None,
+            Self::CodecsUnregister => None,
+            Self::CodecsLookup => None,
+            Self::CodecsEncode => None,
+            Self::CodecsDecode => None,
+            Self::CodecsNormalizeEncoding => None,
             Self::BinasciiA2BBase64 => None,
             Self::BinasciiA2BHex => None,
             Self::BinasciiA2BQp => None,
@@ -2713,6 +3147,9 @@ impl PublicObjectId {
             Self::ImportlibModuleSpecType => None,
             Self::ImportlibPathFinderType => None,
             Self::ImportlibLoaderBasicsType => None,
+            Self::ImportlibSourceLoaderType => None,
+            Self::ImportlibFileLoaderType => None,
+            Self::ImportlibSourceFileLoaderType => None,
             Self::ImportlibImportTransaction => None,
             Self::Isinstance => None,
             Self::Issubclass => None,
@@ -3279,6 +3716,8 @@ impl PublicObjectId {
             Self::OsStrerror => None,
             Self::OsGetcwdb => None,
             Self::OsFsync => None,
+            Self::OsGetBlocking => None,
+            Self::OsSetBlocking => None,
             Self::OsDup2 => None,
             Self::OsChmod => None,
             Self::OsUtimeAt => None,
@@ -3312,6 +3751,19 @@ impl PublicObjectId {
             Self::ImpFindFrozen => None,
             Self::ImpOverrideMultiInterpExtensionsCheck => None,
             Self::ImpSetLazyAttributes => None,
+            Self::WarningsAcquireLock => None,
+            Self::WarningsReleaseLock => None,
+            Self::WarningsFiltersMutatedLockHeld => None,
+            Self::HeapqHeapify => None,
+            Self::HeapqHeappush => None,
+            Self::HeapqHeappop => None,
+            Self::HeapqHeapreplace => None,
+            Self::HeapqHeappushpop => None,
+            Self::HeapqHeapifyMax => None,
+            Self::HeapqHeappushMax => None,
+            Self::HeapqHeappopMax => None,
+            Self::HeapqHeapreplaceMax => None,
+            Self::HeapqHeappushpopMax => None,
         }
     }
     pub(crate) fn call_signature(self, python_314: bool) -> Option<PublicSignatureSpec> {
@@ -3322,6 +3774,42 @@ impl PublicObjectId {
                 posonly: 0,
                 vararg: true,
                 varkw: true,
+                defaults: &[],
+                kwonly: &[],
+                kwdefaults: &[],
+            }),
+            Self::CodecsEncode => Some(PublicSignatureSpec {
+                arity: 3,
+                positional: &[b"obj", b"encoding", b"errors"],
+                posonly: 0,
+                vararg: false,
+                varkw: false,
+                defaults: &[
+                    super::generated::IntrinsicDefaultValue::Missing,
+                    super::generated::IntrinsicDefaultValue::Missing,
+                ],
+                kwonly: &[],
+                kwdefaults: &[],
+            }),
+            Self::CodecsDecode => Some(PublicSignatureSpec {
+                arity: 3,
+                positional: &[b"obj", b"encoding", b"errors"],
+                posonly: 0,
+                vararg: false,
+                varkw: false,
+                defaults: &[
+                    super::generated::IntrinsicDefaultValue::Missing,
+                    super::generated::IntrinsicDefaultValue::Missing,
+                ],
+                kwonly: &[],
+                kwdefaults: &[],
+            }),
+            Self::CodecsNormalizeEncoding => Some(PublicSignatureSpec {
+                arity: 1,
+                positional: &[b"encoding"],
+                posonly: 0,
+                vararg: false,
+                varkw: false,
                 defaults: &[],
                 kwonly: &[],
                 kwdefaults: &[],
@@ -3572,7 +4060,7 @@ impl PublicObjectId {
             Self::OsTruncate => Some(PublicSignatureSpec {
                 arity: 2,
                 positional: &[b"path", b"length"],
-                posonly: 2,
+                posonly: 0,
                 vararg: false,
                 varkw: false,
                 defaults: &[],
@@ -3592,7 +4080,7 @@ impl PublicObjectId {
             Self::OsWifexited => Some(PublicSignatureSpec {
                 arity: 1,
                 positional: &[b"status"],
-                posonly: 1,
+                posonly: 0,
                 vararg: false,
                 varkw: false,
                 defaults: &[],
@@ -3602,7 +4090,7 @@ impl PublicObjectId {
             Self::OsWexitstatus => Some(PublicSignatureSpec {
                 arity: 1,
                 positional: &[b"status"],
-                posonly: 1,
+                posonly: 0,
                 vararg: false,
                 varkw: false,
                 defaults: &[],
@@ -3612,7 +4100,7 @@ impl PublicObjectId {
             Self::OsWifsignaled => Some(PublicSignatureSpec {
                 arity: 1,
                 positional: &[b"status"],
-                posonly: 1,
+                posonly: 0,
                 vararg: false,
                 varkw: false,
                 defaults: &[],
@@ -3622,7 +4110,7 @@ impl PublicObjectId {
             Self::OsWtermsig => Some(PublicSignatureSpec {
                 arity: 1,
                 positional: &[b"status"],
-                posonly: 1,
+                posonly: 0,
                 vararg: false,
                 varkw: false,
                 defaults: &[],
@@ -3632,7 +4120,7 @@ impl PublicObjectId {
             Self::OsWifstopped => Some(PublicSignatureSpec {
                 arity: 1,
                 positional: &[b"status"],
-                posonly: 1,
+                posonly: 0,
                 vararg: false,
                 varkw: false,
                 defaults: &[],
@@ -3642,7 +4130,7 @@ impl PublicObjectId {
             Self::OsWstopsig => Some(PublicSignatureSpec {
                 arity: 1,
                 positional: &[b"status"],
-                posonly: 1,
+                posonly: 0,
                 vararg: false,
                 varkw: false,
                 defaults: &[],
@@ -3703,6 +4191,16 @@ impl PublicObjectId {
                 arity: 1,
                 positional: &[b"fd"],
                 posonly: 0,
+                vararg: false,
+                varkw: false,
+                defaults: &[],
+                kwonly: &[],
+                kwdefaults: &[],
+            }),
+            Self::OsSetBlocking => Some(PublicSignatureSpec {
+                arity: 2,
+                positional: &[b"fd", b"blocking"],
+                posonly: 2,
                 vararg: false,
                 varkw: false,
                 defaults: &[],
@@ -3886,7 +4384,1005 @@ impl PublicObjectId {
                 kwonly: &[],
                 kwdefaults: &[],
             }),
+            Self::HeapqHeapify => Some(PublicSignatureSpec {
+                arity: 1,
+                positional: &[b"heap"],
+                posonly: 1,
+                vararg: false,
+                varkw: false,
+                defaults: &[],
+                kwonly: &[],
+                kwdefaults: &[],
+            }),
+            Self::HeapqHeappush => Some(PublicSignatureSpec {
+                arity: 2,
+                positional: &[b"heap", b"item"],
+                posonly: 2,
+                vararg: false,
+                varkw: false,
+                defaults: &[],
+                kwonly: &[],
+                kwdefaults: &[],
+            }),
+            Self::HeapqHeappop => Some(PublicSignatureSpec {
+                arity: 1,
+                positional: &[b"heap"],
+                posonly: 1,
+                vararg: false,
+                varkw: false,
+                defaults: &[],
+                kwonly: &[],
+                kwdefaults: &[],
+            }),
+            Self::HeapqHeapreplace => Some(PublicSignatureSpec {
+                arity: 2,
+                positional: &[b"heap", b"item"],
+                posonly: 2,
+                vararg: false,
+                varkw: false,
+                defaults: &[],
+                kwonly: &[],
+                kwdefaults: &[],
+            }),
+            Self::HeapqHeappushpop => Some(PublicSignatureSpec {
+                arity: 2,
+                positional: &[b"heap", b"item"],
+                posonly: 2,
+                vararg: false,
+                varkw: false,
+                defaults: &[],
+                kwonly: &[],
+                kwdefaults: &[],
+            }),
+            Self::HeapqHeapifyMax => Some(PublicSignatureSpec {
+                arity: 1,
+                positional: &[b"heap"],
+                posonly: 1,
+                vararg: false,
+                varkw: false,
+                defaults: &[],
+                kwonly: &[],
+                kwdefaults: &[],
+            }),
+            Self::HeapqHeappushMax => Some(PublicSignatureSpec {
+                arity: 2,
+                positional: &[b"heap", b"item"],
+                posonly: 2,
+                vararg: false,
+                varkw: false,
+                defaults: &[],
+                kwonly: &[],
+                kwdefaults: &[],
+            }),
+            Self::HeapqHeappopMax => Some(PublicSignatureSpec {
+                arity: 1,
+                positional: &[b"heap"],
+                posonly: 1,
+                vararg: false,
+                varkw: false,
+                defaults: &[],
+                kwonly: &[],
+                kwdefaults: &[],
+            }),
+            Self::HeapqHeapreplaceMax => Some(PublicSignatureSpec {
+                arity: 2,
+                positional: &[b"heap", b"item"],
+                posonly: 2,
+                vararg: false,
+                varkw: false,
+                defaults: &[],
+                kwonly: &[],
+                kwdefaults: &[],
+            }),
+            Self::HeapqHeappushpopMax => Some(PublicSignatureSpec {
+                arity: 2,
+                positional: &[b"heap", b"item"],
+                posonly: 2,
+                vararg: false,
+                varkw: false,
+                defaults: &[],
+                kwonly: &[],
+                kwdefaults: &[],
+            }),
             _ => None,
         }
     }
+    /// None: a C function that writes its own error text or takes `*args`
+    /// with keywords, or a release without a captured C source between two
+    /// that differ.
+    pub(crate) const fn call_convention(self, python_minor: i64) -> Option<CallConvention> {
+        match (self, python_minor) {
+            (Self::AbsBuiltin, 12..=15) => Some(CallConvention::OneObject),
+            (Self::Aiter, 12..=15) => Some(CallConvention::OneObject),
+            (Self::AllBuiltin, 12..=15) => Some(CallConvention::OneObject),
+            (Self::AnextBuiltin, 12..=15) => Some(CallConvention::Positional),
+            (Self::AnyBuiltin, 12..=15) => Some(CallConvention::OneObject),
+            (Self::AsciiFromObj, 12..=15) => Some(CallConvention::OneObject),
+            (Self::BinBuiltin, 12..=15) => Some(CallConvention::OneObject),
+            (Self::CallableBuiltin, 12..=15) => Some(CallConvention::OneObject),
+            (Self::Chr, 12..=15) => Some(CallConvention::OneObject),
+            (Self::CodecsDecode, 12..=15) => Some(CallConvention::Keywords),
+            (Self::CodecsEncode, 12..=15) => Some(CallConvention::Keywords),
+            (Self::CodecsNormalizeEncoding, 15) => Some(CallConvention::Keywords),
+            (Self::CompileBuiltin, 12..=15) => Some(CallConvention::Keywords),
+            (Self::DelAttrName, 12..=15) => Some(CallConvention::Positional),
+            (Self::DirBuiltin, 12..=15) => Some(CallConvention::UnpackTuple),
+            (Self::DivmodBuiltin, 12..=15) => Some(CallConvention::Positional),
+            (Self::EnvPutenv, 12..=15) => Some(CallConvention::Positional),
+            (Self::EnvUnsetenv, 12..=15) => Some(CallConvention::OneObject),
+            (Self::EvalBuiltin, 13..=15) => Some(CallConvention::Keywords),
+            (Self::EvalBuiltin, 12) => Some(CallConvention::Positional),
+            (Self::ExecBuiltin, 12..=15) => Some(CallConvention::Keywords),
+            (Self::FormatBuiltin, 12..=15) => Some(CallConvention::Positional),
+            (Self::FunctoolsReduce, 14..=15) => Some(CallConvention::Keywords),
+            (Self::FunctoolsReduce, 12..=13) => Some(CallConvention::UnpackTuple),
+            (Self::GetattrBuiltin, 12..=15) => Some(CallConvention::Positional),
+            (Self::GlobalsBuiltin, 12..=15) => Some(CallConvention::NoArguments),
+            (Self::HasAttrName, 12..=15) => Some(CallConvention::Positional),
+            (Self::HashBuiltin, 12..=15) => Some(CallConvention::OneObject),
+            (Self::HeapqHeapify, 12..=15) => Some(CallConvention::OneObject),
+            (Self::HeapqHeapifyMax, 15) => Some(CallConvention::OneObject),
+            (Self::HeapqHeappop, 12..=15) => Some(CallConvention::OneObject),
+            (Self::HeapqHeappopMax, 15) => Some(CallConvention::OneObject),
+            (Self::HeapqHeappush, 12..=15) => Some(CallConvention::Positional),
+            (Self::HeapqHeappushMax, 15) => Some(CallConvention::Positional),
+            (Self::HeapqHeappushpop, 12..=15) => Some(CallConvention::Positional),
+            (Self::HeapqHeappushpopMax, 15) => Some(CallConvention::Positional),
+            (Self::HeapqHeapreplace, 12..=15) => Some(CallConvention::Positional),
+            (Self::HeapqHeapreplaceMax, 15) => Some(CallConvention::Positional),
+            (Self::HexBuiltin, 12..=15) => Some(CallConvention::OneObject),
+            (Self::Id, 12..=15) => Some(CallConvention::OneObject),
+            (Self::ImpFindFrozen, 12..=15) => Some(CallConvention::Keywords),
+            (Self::ImpOverrideMultiInterpExtensionsCheck, 12..=15) => {
+                Some(CallConvention::OneObject)
+            }
+            (Self::ImpSetLazyAttributes, 15) => Some(CallConvention::Positional),
+            (Self::ImportlibImportTransaction, 12..=15) => Some(CallConvention::Keywords),
+            (Self::ImportlibLazyImport, 15) => Some(CallConvention::Keywords),
+            (Self::Isinstance, 12..=15) => Some(CallConvention::Positional),
+            (Self::Issubclass, 12..=15) => Some(CallConvention::Positional),
+            (Self::IterBuiltin, 12..=15) => Some(CallConvention::Positional),
+            (Self::Len, 12..=15) => Some(CallConvention::OneObject),
+            (Self::LocalsBuiltin, 12..=15) => Some(CallConvention::NoArguments),
+            (Self::MathFma, 15) => Some(CallConvention::Positional),
+            (Self::MathGcd, 12..=15) => Some(CallConvention::Variadic),
+            (Self::MathHypot, 12..=15) => Some(CallConvention::Variadic),
+            (Self::MathIsclose, 12..=15) => Some(CallConvention::Keywords),
+            (Self::MathLcm, 12..=15) => Some(CallConvention::Variadic),
+            (Self::MathProd, 12..=15) => Some(CallConvention::Keywords),
+            (Self::NextBuiltin, 12..=15) => Some(CallConvention::Positional),
+            (Self::OctBuiltin, 12..=15) => Some(CallConvention::OneObject),
+            (Self::OpenBuiltin, 12..=15) => Some(CallConvention::Keywords),
+            (Self::Ord, 12..=15) => Some(CallConvention::OneObject),
+            (Self::OsAccess, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsChdir, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsChmod, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsDup2, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsExit, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsFspath, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsFstat, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsFsync, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsFtruncate, 12..=15) => Some(CallConvention::Positional),
+            (Self::OsGetcwdb, 12..=15) => Some(CallConvention::NoArguments),
+            (Self::OsKill, 12) => Some(CallConvention::ParseStack),
+            (Self::OsKill, 15) => Some(CallConvention::Positional),
+            (Self::OsLseek, 12..=15) => Some(CallConvention::Positional),
+            (Self::OsMkdir, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsOpenAt, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsRead, 12..=15) => Some(CallConvention::Positional),
+            (Self::OsReadlinkAt, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsSendfile, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsSetBlocking, 12..=15) => Some(CallConvention::Positional),
+            (Self::OsSetInheritable, 12..=15) => Some(CallConvention::Positional),
+            (Self::OsStrerror, 12..=15) => Some(CallConvention::OneObject),
+            (Self::OsSysconf, 12..=15) => Some(CallConvention::OneObject),
+            (Self::OsTruncate, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsUmask, 12..=15) => Some(CallConvention::OneObject),
+            (Self::OsUrandom, 12..=15) => Some(CallConvention::OneObject),
+            (Self::OsWaitpid, 12) => Some(CallConvention::ParseStack),
+            (Self::OsWaitpid, 15) => Some(CallConvention::Positional),
+            (Self::OsWaitstatusToExitcode, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsWcoredump, 12..=15) => Some(CallConvention::OneObject),
+            (Self::OsWexitstatus, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsWifcontinued, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsWifexited, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsWifsignaled, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsWifstopped, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsWrite, 12..=15) => Some(CallConvention::Positional),
+            (Self::OsWstopsig, 12..=15) => Some(CallConvention::Keywords),
+            (Self::OsWtermsig, 12..=15) => Some(CallConvention::Keywords),
+            (Self::PathNormpath, 12..=15) => Some(CallConvention::Keywords),
+            (Self::PowMod, 12..=15) => Some(CallConvention::Keywords),
+            (Self::ReprBuiltin, 12..=15) => Some(CallConvention::OneObject),
+            (Self::RoundBuiltin, 12..=15) => Some(CallConvention::Keywords),
+            (Self::SetAttrName, 12..=15) => Some(CallConvention::Positional),
+            (Self::SumBuiltin, 12..=15) => Some(CallConvention::Keywords),
+            (Self::SysGetLazyImportsFilter, 15) => Some(CallConvention::NoArguments),
+            (Self::SysSetLazyImportsFilter, 15) => Some(CallConvention::Keywords),
+            (Self::TypingIdfunc, 12..=15) => Some(CallConvention::OneObject),
+            (Self::VarsBuiltin, 12..=15) => Some(CallConvention::UnpackTuple),
+            (Self::WeakrefCount, 12..=15) => Some(CallConvention::OneObject),
+            (Self::WeakrefProxy, 12..=15) => Some(CallConvention::Positional),
+            (Self::WeakrefRefs, 12..=15) => Some(CallConvention::OneObject),
+            (Self::WeakrefRemoveDead, 12..=15) => Some(CallConvention::Positional),
+            _ => None,
+        }
+    }
+}
+/// The arguments a pinned C method accepts, without its receiver.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MethodArguments {
+    NoArguments,
+    OneObject,
+    Range(usize, usize),
+    /// The C method takes keywords or any count, or writes its own error text.
+    Other,
+}
+/// None: no captured C source gives the parser of this method in this release.
+pub(crate) fn method_arguments(
+    classes: &crate::builtins::classes::BuiltinClasses,
+    owner: u64,
+    name: crate::NameId,
+    python_minor: i64,
+) -> Option<MethodArguments> {
+    use crate::NameId as N;
+    use MethodArguments::*;
+    if owner == classes.async_generator {
+        return Some(match (name, python_minor) {
+            (N::Aclose, 12..=15) => NoArguments,
+            (N::Asend, 12..=15) => OneObject,
+            (N::Athrow, 12..=15) => Other,
+            (N::DunderClassGetitem, 12..=15) => OneObject,
+            (N::DunderSizeof, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.async_generator_asend {
+        return Some(match (name, python_minor) {
+            (N::Close, 12..=15) => NoArguments,
+            (N::Send, 12..=15) => OneObject,
+            (N::Throw, 12..=15) => Other,
+            _ => return None,
+        });
+    }
+    if owner == classes.async_generator_athrow {
+        return Some(match (name, python_minor) {
+            (N::Close, 12..=15) => NoArguments,
+            (N::Send, 12..=15) => OneObject,
+            (N::Throw, 12..=15) => Other,
+            _ => return None,
+        });
+    }
+    if owner == classes.base_exception {
+        return Some(match (name, python_minor) {
+            (N::AddNote, 12..=15) => OneObject,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderSetstate, 12..=15) => OneObject,
+            (N::WithTraceback, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.builtin_function_or_method {
+        return Some(match (name, python_minor) {
+            (N::DunderReduce, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.bytearray {
+        return Some(match (name, python_minor) {
+            (N::Append, 12..=15) => OneObject,
+            (N::Capitalize, 12..=15) => NoArguments,
+            (N::Center, 15) => Other,
+            (N::Clear, 12..=15) => NoArguments,
+            (N::Copy, 12..=15) => NoArguments,
+            (N::Count, 12) => Other,
+            (N::Count, 15) => Range(1, 3),
+            (N::Decode, 12..=15) => Other,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderReduceEx, 12..=15) => Range(0, 1),
+            (N::DunderSizeof, 12..=15) => NoArguments,
+            (N::Endswith, 12) => Other,
+            (N::Endswith, 15) => Range(1, 3),
+            (N::Expandtabs, 15) => Other,
+            (N::Extend, 12..=15) => OneObject,
+            (N::Find, 12) => Other,
+            (N::Find, 15) => Range(1, 3),
+            (N::Fromhex, 12..=15) => OneObject,
+            (N::Hex, 12..=15) => Other,
+            (N::Index, 12) => Other,
+            (N::Index, 15) => Range(1, 3),
+            (N::Insert, 12..=15) => Range(2, 2),
+            (N::Isalnum, 12..=15) => NoArguments,
+            (N::Isalpha, 12..=15) => NoArguments,
+            (N::Isascii, 12..=15) => NoArguments,
+            (N::Isdigit, 12..=15) => NoArguments,
+            (N::Islower, 12..=15) => NoArguments,
+            (N::Isspace, 12..=15) => NoArguments,
+            (N::Istitle, 12..=15) => NoArguments,
+            (N::Isupper, 12..=15) => NoArguments,
+            (N::Join, 12..=15) => OneObject,
+            (N::Ljust, 15) => Other,
+            (N::Lower, 12..=15) => NoArguments,
+            (N::Lstrip, 12..=15) => Range(0, 1),
+            (N::Maketrans, 12..=15) => Range(2, 2),
+            (N::Partition, 12..=15) => OneObject,
+            (N::Pop, 12..=15) => Range(0, 1),
+            (N::Remove, 12..=15) => OneObject,
+            (N::Removeprefix, 12..=15) => OneObject,
+            (N::Removesuffix, 12..=15) => OneObject,
+            (N::Replace, 15) => Other,
+            (N::Replace, 12) => Range(2, 3),
+            (N::Resize, 15) => OneObject,
+            (N::Reverse, 12..=15) => NoArguments,
+            (N::Rfind, 12) => Other,
+            (N::Rfind, 15) => Range(1, 3),
+            (N::Rindex, 12) => Other,
+            (N::Rindex, 15) => Range(1, 3),
+            (N::Rjust, 15) => Other,
+            (N::Rpartition, 12..=15) => OneObject,
+            (N::Rsplit, 12..=15) => Other,
+            (N::Rstrip, 12..=15) => Range(0, 1),
+            (N::Split, 12..=15) => Other,
+            (N::Splitlines, 12..=15) => Other,
+            (N::Startswith, 12) => Other,
+            (N::Startswith, 15) => Range(1, 3),
+            (N::Strip, 12..=15) => Range(0, 1),
+            (N::Swapcase, 12..=15) => NoArguments,
+            (N::TakeBytes, 15) => Range(0, 1),
+            (N::Title, 12..=15) => NoArguments,
+            (N::Translate, 12..=15) => Other,
+            (N::Upper, 12..=15) => NoArguments,
+            (N::Zfill, 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.bytearray_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderSetstate, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.bytes {
+        return Some(match (name, python_minor) {
+            (N::Capitalize, 12..=15) => NoArguments,
+            (N::Count, 12) => Other,
+            (N::Count, 15) => Range(1, 3),
+            (N::Decode, 12..=15) => Other,
+            (N::DunderBytes, 12..=15) => NoArguments,
+            (N::DunderGetnewargs, 12..=15) => NoArguments,
+            (N::Endswith, 12) => Other,
+            (N::Endswith, 15) => Range(1, 3),
+            (N::Find, 12) => Other,
+            (N::Find, 15) => Range(1, 3),
+            (N::Fromhex, 12..=15) => OneObject,
+            (N::Hex, 12..=15) => Other,
+            (N::Index, 12) => Other,
+            (N::Index, 15) => Range(1, 3),
+            (N::Isalnum, 12..=15) => NoArguments,
+            (N::Isalpha, 12..=15) => NoArguments,
+            (N::Isascii, 12..=15) => NoArguments,
+            (N::Isdigit, 12..=15) => NoArguments,
+            (N::Islower, 12..=15) => NoArguments,
+            (N::Isspace, 12..=15) => NoArguments,
+            (N::Istitle, 12..=15) => NoArguments,
+            (N::Isupper, 12..=15) => NoArguments,
+            (N::Join, 12..=15) => OneObject,
+            (N::Lower, 12..=15) => NoArguments,
+            (N::Lstrip, 12..=15) => Range(0, 1),
+            (N::Maketrans, 12..=15) => Range(2, 2),
+            (N::Partition, 12..=15) => OneObject,
+            (N::Removeprefix, 12..=15) => OneObject,
+            (N::Removesuffix, 12..=15) => OneObject,
+            (N::Replace, 15) => Other,
+            (N::Replace, 12) => Range(2, 3),
+            (N::Rfind, 12) => Other,
+            (N::Rfind, 15) => Range(1, 3),
+            (N::Rindex, 12) => Other,
+            (N::Rindex, 15) => Range(1, 3),
+            (N::Rpartition, 12..=15) => OneObject,
+            (N::Rsplit, 12..=15) => Other,
+            (N::Rstrip, 12..=15) => Range(0, 1),
+            (N::Split, 12..=15) => Other,
+            (N::Splitlines, 12..=15) => Other,
+            (N::Startswith, 12) => Other,
+            (N::Startswith, 15) => Range(1, 3),
+            (N::Strip, 12..=15) => Range(0, 1),
+            (N::Swapcase, 12..=15) => NoArguments,
+            (N::Title, 12..=15) => NoArguments,
+            (N::Translate, 12..=15) => Other,
+            (N::Upper, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.bytes_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderSetstate, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.callable_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderReduce, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.classmethod {
+        return Some(match (name, python_minor) {
+            (N::DunderClassGetitem, 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.code {
+        return Some(match (name, python_minor) {
+            (N::CoPositions, 12..=15) => NoArguments,
+            (N::DunderReplace, 15) => Other,
+            (N::DunderSizeof, 12..=15) => NoArguments,
+            (N::Replace, 12..=15) => Other,
+            _ => return None,
+        });
+    }
+    if owner == classes.complex {
+        return Some(match (name, python_minor) {
+            (N::Conjugate, 12..=15) => NoArguments,
+            (N::DunderComplex, 12..=15) => NoArguments,
+            (N::DunderFormat, 12..=15) => OneObject,
+            (N::DunderGetnewargs, 12..=15) => NoArguments,
+            (N::FromNumber, 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.coroutine {
+        return Some(match (name, python_minor) {
+            (N::Close, 12..=15) => NoArguments,
+            (N::DunderClassGetitem, 15) => OneObject,
+            (N::DunderSizeof, 12..=15) => NoArguments,
+            (N::Send, 12..=15) => OneObject,
+            (N::Throw, 12..=15) => Range(1, 3),
+            _ => return None,
+        });
+    }
+    if owner == classes.coroutine_wrapper {
+        return Some(match (name, python_minor) {
+            (N::Close, 12..=15) => NoArguments,
+            (N::Send, 12..=15) => OneObject,
+            (N::Throw, 12..=15) => Other,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict {
+        return Some(match (name, python_minor) {
+            (N::Clear, 12..=15) => NoArguments,
+            (N::Copy, 12..=15) => NoArguments,
+            (N::DunderClassGetitem, 12..=15) => OneObject,
+            (N::DunderContains, 12..=15) => OneObject,
+            (N::DunderGetitem, 12..=15) => OneObject,
+            (N::DunderReversed, 12..=15) => NoArguments,
+            (N::DunderSizeof, 12..=15) => NoArguments,
+            (N::Fromkeys, 12..=15) => Range(1, 2),
+            (N::Get, 12..=15) => Range(1, 2),
+            (N::Items, 12..=15) => NoArguments,
+            (N::Keys, 12..=15) => NoArguments,
+            (N::Pop, 12..=15) => Range(1, 2),
+            (N::Popitem, 12..=15) => NoArguments,
+            (N::Setdefault, 12..=15) => Range(1, 2),
+            (N::Update, 12..=15) => Other,
+            (N::Values, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict_itemiterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict_items {
+        return Some(match (name, python_minor) {
+            (N::DunderReversed, 12..=15) => NoArguments,
+            (N::Isdisjoint, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict_keyiterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict_keys {
+        return Some(match (name, python_minor) {
+            (N::DunderReversed, 12..=15) => NoArguments,
+            (N::Isdisjoint, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict_reverseitemiterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict_reversekeyiterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict_reversevalueiterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict_valueiterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.dict_values {
+        return Some(match (name, python_minor) {
+            (N::DunderReversed, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.ellipsis_type {
+        return Some(match (name, python_minor) {
+            (N::DunderReduce, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.enumerate {
+        return Some(match (name, python_minor) {
+            (N::DunderClassGetitem, 12..=15) => OneObject,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.filter {
+        return Some(match (name, python_minor) {
+            (N::DunderReduce, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.float {
+        return Some(match (name, python_minor) {
+            (N::AsIntegerRatio, 12..=15) => NoArguments,
+            (N::Conjugate, 12..=15) => NoArguments,
+            (N::DunderCeil, 12..=15) => NoArguments,
+            (N::DunderFloor, 12..=15) => NoArguments,
+            (N::DunderFormat, 12..=15) => OneObject,
+            (N::DunderGetformat, 12..=15) => OneObject,
+            (N::DunderGetnewargs, 12..=15) => NoArguments,
+            (N::DunderRound, 12..=15) => Range(0, 1),
+            (N::DunderTrunc, 12..=15) => NoArguments,
+            (N::FromNumber, 15) => OneObject,
+            (N::Fromhex, 12..=15) => OneObject,
+            (N::Hex, 12..=15) => NoArguments,
+            (N::IsInteger, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.frame {
+        return Some(match (name, python_minor) {
+            (N::Clear, 12..=15) => NoArguments,
+            (N::DunderSizeof, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.frozendict {
+        return Some(match (name, python_minor) {
+            (N::Copy, 15) => NoArguments,
+            (N::DunderClassGetitem, 15) => OneObject,
+            (N::DunderContains, 15) => OneObject,
+            (N::DunderGetitem, 15) => OneObject,
+            (N::DunderGetnewargs, 15) => NoArguments,
+            (N::DunderReversed, 15) => NoArguments,
+            (N::DunderSizeof, 15) => NoArguments,
+            (N::Fromkeys, 15) => Range(1, 2),
+            (N::Get, 15) => Range(1, 2),
+            (N::Items, 15) => NoArguments,
+            (N::Keys, 15) => NoArguments,
+            (N::Values, 15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.frozenset {
+        return Some(match (name, python_minor) {
+            (N::Copy, 12..=15) => NoArguments,
+            (N::Difference, 12 | 15) => Other,
+            (N::DunderClassGetitem, 12..=15) => OneObject,
+            (N::DunderContains, 12..=15) => OneObject,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderSizeof, 12..=15) => NoArguments,
+            (N::Intersection, 12 | 15) => Other,
+            (N::Isdisjoint, 12..=15) => OneObject,
+            (N::Issubset, 12..=15) => OneObject,
+            (N::Issuperset, 12..=15) => OneObject,
+            (N::LowerUnion, 12 | 15) => Other,
+            (N::SymmetricDifference, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.generator {
+        return Some(match (name, python_minor) {
+            (N::Close, 12..=15) => NoArguments,
+            (N::DunderClassGetitem, 15) => OneObject,
+            (N::DunderSizeof, 12..=15) => NoArguments,
+            (N::Send, 12..=15) => OneObject,
+            (N::Throw, 12..=15) => Range(1, 3),
+            _ => return None,
+        });
+    }
+    if owner == classes.generic_alias {
+        return Some(match (name, python_minor) {
+            (N::DunderDir, 12..=15) => NoArguments,
+            (N::DunderInstancecheck, 12..=15) => OneObject,
+            (N::DunderMroEntries, 12..=15) => OneObject,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderSubclasscheck, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.int {
+        return Some(match (name, python_minor) {
+            (N::AsIntegerRatio, 12..=15) => NoArguments,
+            (N::BitCount, 12..=15) => NoArguments,
+            (N::BitLength, 12..=15) => NoArguments,
+            (N::Conjugate, 12..=15) => NoArguments,
+            (N::DunderCeil, 12..=15) => NoArguments,
+            (N::DunderFloor, 12..=15) => NoArguments,
+            (N::DunderFormat, 12..=15) => OneObject,
+            (N::DunderGetnewargs, 12..=15) => NoArguments,
+            (N::DunderRound, 12..=15) => Range(0, 1),
+            (N::DunderSizeof, 12..=15) => NoArguments,
+            (N::DunderTrunc, 12..=15) => NoArguments,
+            (N::FromBytes, 12..=15) => Other,
+            (N::IsInteger, 12..=15) => NoArguments,
+            (N::ToBytes, 12..=15) => Other,
+            _ => return None,
+        });
+    }
+    if owner == classes.iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderSetstate, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.list {
+        return Some(match (name, python_minor) {
+            (N::Append, 12..=15) => OneObject,
+            (N::Clear, 12..=15) => NoArguments,
+            (N::Copy, 12..=15) => NoArguments,
+            (N::Count, 12..=15) => OneObject,
+            (N::DunderClassGetitem, 12..=15) => OneObject,
+            (N::DunderGetitem, 12..=15) => OneObject,
+            (N::DunderReversed, 12..=15) => NoArguments,
+            (N::DunderSizeof, 12..=15) => NoArguments,
+            (N::Extend, 12..=15) => OneObject,
+            (N::Index, 12..=15) => Range(1, 3),
+            (N::Insert, 12..=15) => Range(2, 2),
+            (N::Pop, 12..=15) => Range(0, 1),
+            (N::Remove, 12..=15) => OneObject,
+            (N::Reverse, 12..=15) => NoArguments,
+            (N::Sort, 12..=15) => Other,
+            _ => return None,
+        });
+    }
+    if owner == classes.list_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderSetstate, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.list_reverseiterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderSetstate, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.longrange_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderSetstate, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.map {
+        return Some(match (name, python_minor) {
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderSetstate, 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.memoryview {
+        return Some(match (name, python_minor) {
+            (N::Cast, 12..=15) => Other,
+            (N::Count, 15) => OneObject,
+            (N::DunderClassGetitem, 15) => OneObject,
+            (N::DunderEnter, 12..=15) => NoArguments,
+            (N::DunderExit, 12..=15) => Other,
+            (N::Hex, 12..=15) => Other,
+            (N::Index, 15) => Range(1, 3),
+            (N::PrivateFromFlags, 12..=15) => Other,
+            (N::Release, 12..=15) => NoArguments,
+            (N::Tobytes, 12..=15) => Other,
+            (N::Tolist, 12..=15) => NoArguments,
+            (N::Toreadonly, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.method_descriptor {
+        return Some(match (name, python_minor) {
+            (N::DunderReduce, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.module {
+        return Some(match (name, python_minor) {
+            (N::DunderDir, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.not_implemented_type {
+        return Some(match (name, python_minor) {
+            (N::DunderReduce, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.object {
+        return Some(match (name, python_minor) {
+            (N::DunderDir, 12..=15) => NoArguments,
+            (N::DunderFormat, 12..=15) => OneObject,
+            (N::DunderGetstate, 12..=15) => NoArguments,
+            (N::DunderInitSubclass, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderReduceEx, 12..=15) => OneObject,
+            (N::DunderSizeof, 12..=15) => NoArguments,
+            (N::DunderSubclasshook, 15) => OneObject,
+            (N::DunderSubclasshook, 12) => Other,
+            _ => return None,
+        });
+    }
+    if owner == classes.property {
+        return Some(match (name, python_minor) {
+            (N::Deleter, 12..=15) => OneObject,
+            (N::DunderSetName, 12..=15) => Other,
+            (N::Getter, 12..=15) => OneObject,
+            (N::Setter, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.proxy_type {
+        return Some(match (name, python_minor) {
+            (N::DunderBytes, 12..=15) => NoArguments,
+            (N::DunderReversed, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.range {
+        return Some(match (name, python_minor) {
+            (N::Count, 12..=15) => OneObject,
+            (N::DunderReduce, 15) => NoArguments,
+            (N::DunderReduce, 12) => Other,
+            (N::DunderReversed, 12..=15) => NoArguments,
+            (N::Index, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.range_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderSetstate, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.reference_type {
+        return Some(match (name, python_minor) {
+            (N::DunderClassGetitem, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.reversed {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderSetstate, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.set {
+        return Some(match (name, python_minor) {
+            (N::Add, 12..=15) => OneObject,
+            (N::Clear, 12..=15) => NoArguments,
+            (N::Copy, 12..=15) => NoArguments,
+            (N::Difference, 12 | 15) => Other,
+            (N::DifferenceUpdate, 12 | 15) => Other,
+            (N::Discard, 12..=15) => OneObject,
+            (N::DunderClassGetitem, 12..=15) => OneObject,
+            (N::DunderContains, 12..=15) => OneObject,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderSizeof, 12..=15) => NoArguments,
+            (N::Intersection, 12 | 15) => Other,
+            (N::IntersectionUpdate, 12 | 15) => Other,
+            (N::Isdisjoint, 12..=15) => OneObject,
+            (N::Issubset, 12..=15) => OneObject,
+            (N::Issuperset, 12..=15) => OneObject,
+            (N::LowerUnion, 12 | 15) => Other,
+            (N::Pop, 12..=15) => NoArguments,
+            (N::Remove, 12..=15) => OneObject,
+            (N::SymmetricDifference, 12..=15) => OneObject,
+            (N::SymmetricDifferenceUpdate, 12..=15) => OneObject,
+            (N::Update, 12 | 15) => Other,
+            _ => return None,
+        });
+    }
+    if owner == classes.set_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.slice {
+        return Some(match (name, python_minor) {
+            (N::DunderClassGetitem, 15) => OneObject,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::Indices, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.staticmethod {
+        return Some(match (name, python_minor) {
+            (N::DunderClassGetitem, 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.str {
+        return Some(match (name, python_minor) {
+            (N::Capitalize, 12..=15) => NoArguments,
+            (N::Casefold, 12..=15) => NoArguments,
+            (N::Center, 12..=15) => Range(1, 2),
+            (N::Count, 12) => Other,
+            (N::Count, 15) => Range(1, 3),
+            (N::DunderFormat, 12..=15) => OneObject,
+            (N::DunderGetnewargs, 12..=15) => NoArguments,
+            (N::DunderSizeof, 12..=15) => NoArguments,
+            (N::Encode, 12..=15) => Other,
+            (N::Endswith, 12) => Other,
+            (N::Endswith, 15) => Range(1, 3),
+            (N::Expandtabs, 12..=15) => Other,
+            (N::Find, 12) => Other,
+            (N::Find, 15) => Range(1, 3),
+            (N::Format, 12..=15) => Other,
+            (N::FormatMap, 12..=15) => OneObject,
+            (N::Index, 12) => Other,
+            (N::Index, 15) => Range(1, 3),
+            (N::Isalnum, 12..=15) => NoArguments,
+            (N::Isalpha, 12..=15) => NoArguments,
+            (N::Isascii, 12..=15) => NoArguments,
+            (N::Isdecimal, 12..=15) => NoArguments,
+            (N::Isdigit, 12..=15) => NoArguments,
+            (N::Isidentifier, 12..=15) => NoArguments,
+            (N::Islower, 12..=15) => NoArguments,
+            (N::Isnumeric, 12..=15) => NoArguments,
+            (N::Isprintable, 12..=15) => NoArguments,
+            (N::Isspace, 12..=15) => NoArguments,
+            (N::Istitle, 12..=15) => NoArguments,
+            (N::Isupper, 12..=15) => NoArguments,
+            (N::Join, 12..=15) => OneObject,
+            (N::Ljust, 12..=15) => Range(1, 2),
+            (N::Lower, 12..=15) => NoArguments,
+            (N::Lstrip, 12..=15) => Range(0, 1),
+            (N::Maketrans, 12..=15) => Range(1, 3),
+            (N::Partition, 12..=15) => OneObject,
+            (N::Removeprefix, 12..=15) => OneObject,
+            (N::Removesuffix, 12..=15) => OneObject,
+            (N::Replace, 15) => Other,
+            (N::Replace, 12) => Range(2, 3),
+            (N::Rfind, 12) => Other,
+            (N::Rfind, 15) => Range(1, 3),
+            (N::Rindex, 12) => Other,
+            (N::Rindex, 15) => Range(1, 3),
+            (N::Rjust, 12..=15) => Range(1, 2),
+            (N::Rpartition, 12..=15) => OneObject,
+            (N::Rsplit, 12..=15) => Other,
+            (N::Rstrip, 12..=15) => Range(0, 1),
+            (N::Split, 12..=15) => Other,
+            (N::Splitlines, 12..=15) => Other,
+            (N::Startswith, 12) => Other,
+            (N::Startswith, 15) => Range(1, 3),
+            (N::Strip, 12..=15) => Range(0, 1),
+            (N::Swapcase, 12..=15) => NoArguments,
+            (N::Title, 12..=15) => NoArguments,
+            (N::Translate, 12..=15) => OneObject,
+            (N::Upper, 12..=15) => NoArguments,
+            (N::Zfill, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.str_ascii_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderSetstate, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.str_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderSetstate, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.tuple {
+        return Some(match (name, python_minor) {
+            (N::Count, 12..=15) => OneObject,
+            (N::DunderClassGetitem, 12..=15) => OneObject,
+            (N::DunderGetnewargs, 12..=15) => NoArguments,
+            (N::Index, 12..=15) => Range(1, 3),
+            _ => return None,
+        });
+    }
+    if owner == classes.tuple_iterator {
+        return Some(match (name, python_minor) {
+            (N::DunderLengthHint, 12..=15) => NoArguments,
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderSetstate, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.type_obj {
+        return Some(match (name, python_minor) {
+            (N::DunderDir, 12..=15) => NoArguments,
+            (N::DunderInstancecheck, 12..=15) => OneObject,
+            (N::DunderPrepare, 12..=15) => Other,
+            (N::DunderSizeof, 12..=15) => NoArguments,
+            (N::DunderSubclasscheck, 12..=15) => OneObject,
+            (N::DunderSubclasses, 12..=15) => NoArguments,
+            (N::Mro, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.union_type {
+        return Some(match (name, python_minor) {
+            (N::DunderClassGetitem, 15) => OneObject,
+            (N::DunderMroEntries, 15) => OneObject,
+            _ => return None,
+        });
+    }
+    if owner == classes.wrapper_descriptor {
+        return Some(match (name, python_minor) {
+            (N::DunderReduce, 12..=15) => NoArguments,
+            _ => return None,
+        });
+    }
+    if owner == classes.zip {
+        return Some(match (name, python_minor) {
+            (N::DunderReduce, 12..=15) => NoArguments,
+            (N::DunderSetstate, 12..=15) => OneObject,
+            _ => return None,
+        });
+    }
+    None
 }

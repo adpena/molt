@@ -8,7 +8,8 @@ pub(super) fn dict(
     op: RichCompareOp,
 ) -> CompareValueOutcome {
     if !op.is_equality()
-        || !(BuiltinComparison::Dict.accepts(right) || BuiltinComparison::Frozendict.accepts(right))
+        || !(BuiltinComparison::Dict.accepts(py, right)
+            || BuiltinComparison::Frozendict.accepts(py, right))
     {
         return CompareValueOutcome::NotComparable;
     }

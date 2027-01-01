@@ -43,7 +43,7 @@ fn install(
         ManagedView::Type {
             object: ManagedTypeAllocation::new(object),
             _name: name,
-            structseq: None,
+            storage: None,
         }
     } else {
         ManagedView::Tuple {

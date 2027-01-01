@@ -76,8 +76,9 @@ if TYPE_CHECKING:
 # v4: the record's host snapshot carries gate_purposes and lima_vm, not
 # default_gate. A controller reads only its own schema's records: another
 # version's host snapshot does not construct its Host. ``memory_enforcement``
-# stands beside the snapshot, so a version without it reads the record. A
-# record without it is from a controller that knows only the guard.
+# and ``batch_cpus`` stand beside the snapshot, so a version without them reads
+# the record. A record without them is from a controller that knows only the
+# guard and half of the CPUs.
 SCHEMA = "molt.trunk-run.v4"
 
 
@@ -194,10 +195,17 @@ def farm_work_dir(host: cross_run.Host) -> Path:
     return Path(host.custody_root) / SCRATCH_DIRNAME / HOST_WORK_DIRNAME
 
 
-def placed_minimum(record: dict, host: str) -> int:
+def placed_minimum(record: dict, host: str) -> Demand:
     """The largest one-worker phase that placement projected for a run."""
+    from molt.host_capacity import Demand
+
     placement = record.get("placement") or {}
-    return placement.get("candidates", {}).get(host, {}).get("minimum_memory", 0)
+    facts = placement.get("candidates", {}).get(host, {})
+    return Demand(
+        1,
+        max(1, facts.get("minimum_memory", 0)),
+        declared_floor_bytes=facts.get("declared_memory", 0),
+    )
 
 
 def placed_batch(record: dict, host: str) -> Demand:
@@ -825,6 +833,140 @@ def completion_shells(name: str, *, install: bool) -> str:
         raise ValueError(f"{name}: missing {', '.join(needed)}")
     versions = transport.shell_command("fish --version && zsh --version")
     return f"{name}\n{versions}"
+
+
+def cargo_tools(name: str, *, install: bool) -> str:
+    """Inspect or install the approved Cargo tools of a named farm host.
+
+    They live alone in ``cargo-tools`` under the custody root, which no farm
+    shell has on its PATH. Cargo replaces a tool there when its pin moves.
+    """
+    cross = authorities()
+    hosts = cross.parse_inventory(_REPO_ROOT / "tools/cross_hosts.toml")
+    host = next((item for item in hosts if item.name == name), None)
+    if host is None or not host.cargo_tools:
+        raise ValueError(f"{name}: expected a farm host approved for Cargo tools")
+    unpinned = [tool for tool, version in host.cargo_tools if not version]
+    if unpinned:
+        raise ValueError(
+            f"{name}: no pinned version for {', '.join(unpinned)}; state the newest "
+            "release that is at least 7 days old in tools/cross_hosts.toml"
+        )
+    transport = cross.SSHTransport(host)
+    root = str(PurePosixPath(host.custody_root) / "cargo-tools")
+
+    def missing() -> list[tuple[str, str]]:
+        listed = transport.shell_command(
+            remote_argv(host, ["cargo", "install", "--list", "--root", root])
+        ).splitlines()
+        return [
+            (tool, version)
+            for tool, version in host.cargo_tools
+            if f"{tool} v{version}:" not in listed
+        ]
+
+    needed = missing()
+    if install:
+        for tool, version in needed:
+            print(f"{name}: installing {tool} {version}", file=sys.stderr, flush=True)
+            # The checkout selects the pinned Rust toolchain.
+            build = remote_argv(
+                host,
+                [
+                    *("cargo", "install", "--locked", "--root", root),
+                    *("--version", version, tool),
+                ],
+                cwd=host.checkout,
+            )
+            transport.shell_command(
+                worker_slots_idle_script(host, command=("sh", "-c", build)),
+                timeout=3600,
+            )
+        needed = missing()
+    if needed:
+        raise ValueError(
+            f"{name}: missing {', '.join(' '.join(tool) for tool in needed)}"
+        )
+    versions = "\n".join(" ".join(tool) for tool in host.cargo_tools)
+    return f"{name}: {root}/bin\n{versions}"
+
+
+def miri(name: str, *, install: bool) -> str:
+    """Inspect or install Miri on a named farm host.
+
+    rustup installs the nightly of ``config/rust_nightly_toolchain.txt`` beside
+    the host's other toolchains and removes each other dated nightly, so a moved
+    pin leaves nothing behind. ``cargo miri setup`` then builds the standard
+    library that Miri interprets. rustup itself and the default stay as they are.
+    """
+    cross = authorities()
+    hosts = cross.parse_inventory(_REPO_ROOT / "tools/cross_hosts.toml")
+    host = next((item for item in hosts if item.name == name), None)
+    if host is None or not host.install_miri:
+        raise ValueError(f"{name}: expected a farm host approved for Miri")
+    pin = _REPO_ROOT / "config/rust_nightly_toolchain.txt"
+    nightly = pin.read_text(encoding="utf-8").strip()
+    dated = r"nightly-\d{4}-\d{2}-\d{2}"
+    if re.fullmatch(dated, nightly) is None:
+        raise ValueError(f"{pin}: expected one dated nightly, found {nightly!r}")
+    transport = cross.SSHTransport(host)
+    components = ("miri", "rust-src")
+    listing = remote_argv(
+        host, ["rustup", "component", "list", "--toolchain", nightly, "--installed"]
+    )
+
+    def rustup(*argv: str) -> str:
+        return transport.shell_command(remote_argv(host, ["rustup", *argv])).strip()
+
+    def missing() -> list[str]:
+        # rustup exits 1 when the toolchain itself is absent.
+        installed = transport.shell_command(f"{listing} 2>/dev/null || test $? = 1")
+        names = installed.split()
+        return [
+            component
+            for component in components
+            if not any(
+                item == component or item.startswith(component + "-") for item in names
+            )
+        ]
+
+    def stale() -> list[str]:
+        return [
+            toolchain
+            for line in rustup("toolchain", "list").splitlines()
+            if re.match(dated, toolchain := line.split()[0])
+            and not toolchain.startswith(nightly + "-")
+        ]
+
+    state = (rustup("--version").splitlines()[0], rustup("default"))
+    needed, old = missing(), stale()
+    if install:
+        steps = [["rustup", "toolchain", "uninstall", toolchain] for toolchain in old]
+        if needed:
+            fetch = ["rustup", "toolchain", "install", nightly, "--no-self-update"]
+            fetch += ["--profile", "minimal"]
+            for component in components:
+                fetch += ["--component", component]
+            steps.append(fetch)
+        steps.append(["cargo", f"+{nightly}", "miri", "setup"])
+        for step in steps:
+            print(f"{name}: {shlex.join(step)}", file=sys.stderr, flush=True)
+            build = remote_argv(host, step, cwd=host.checkout)
+            transport.shell_command(
+                worker_slots_idle_script(host, command=("sh", "-c", build)),
+                timeout=3600,
+            )
+        needed, old = missing(), stale()
+        after = (rustup("--version").splitlines()[0], rustup("default"))
+        if after != state:
+            raise ValueError(f"{name}: rustup changed from {state} to {after}")
+    if needed or old:
+        raise ValueError(
+            f"{name}: {nightly} lacks {', '.join(needed) or 'nothing'}; "
+            f"stale nightlies: {', '.join(old) or 'none'}"
+        )
+    version = rustup("run", nightly, "cargo", "miri", "--version")
+    return f"{name}: {nightly}\n{version}\n{state[0]}\ndefault: {state[1]}"
 
 
 def wsl_packages_script() -> str:
@@ -1978,12 +2120,20 @@ class FarmDemand:
         return cls.from_gates(
             gates,
             [item.get("build_growth_bytes") if item else None for item in measurements],
+            # A record from before this fact asks for one session.
+            sessions=landing.get("sessions", 1),
         )
 
     @classmethod
     def from_gates(
-        cls, gates: Sequence[SelectedGate], sizes: Sequence[int | None] | None = None
+        cls,
+        gates: Sequence[SelectedGate],
+        sizes: Sequence[int | None] | None = None,
+        *,
+        sessions: int = 1,
     ) -> FarmDemand:
+        """``sizes`` are the recorded growths. ``sessions`` is how many pytest
+        sessions run at once."""
         from tools.proof_plan import CargoTargetAccess
         from tools.molt_dev_gates import gate_build_bytes
 
@@ -1991,17 +2141,20 @@ class FarmDemand:
             return cls(CargoTargetAccess.SHARED)
         if sizes is not None and len(gates) != len(sizes):
             raise ValueError("growth observations differ from gate selection")
-        # Each sample is a delta of the entire slot, including concurrent
-        # writers. Charge that filesystem once. Guard closure retires each
-        # private workspace, and nested writes still face live admission.
-        peak = max(
-            (
-                gate_build_bytes(sizes[i] if sizes is not None else None)
-                for i, gate in enumerate(gates)
-                if gate.cargo_target_access is not CargoTargetAccess.NONE
-            ),
-            default=0,
-        )
+        # Guard closure retires each private workspace, so only gates that run
+        # at once add up: a comparison and the pytest sessions beside it
+        # (``shared_batch``). A sample is a delta of the entire slot, so it can
+        # count a peer twice: the sum is a bound. Nested writes still face live
+        # admission.
+        growths = [
+            (gate, gate_build_bytes(sizes[i] if sizes is not None else None))
+            for i, gate in enumerate(gates)
+            if gate.cargo_target_access is not CargoTargetAccess.NONE
+        ]
+        pytest = sorted(size for gate, size in growths if gate.pytest)
+        compared = [size for gate, size in growths if gate.changed_differential]
+        together = max(compared, default=0) + sum(pytest[-sessions:])
+        peak = max([together, *(size for _gate, size in growths)])
         return cls(
             CargoTargetAccess.union([gate.cargo_target_access for gate in gates]),
             build_bytes=peak,
@@ -2151,6 +2304,11 @@ def start(
         created = datetime.now(UTC)
         snapshot = asdict(host)
         enforcement = snapshot.pop("memory_enforcement")
+        batch_cpus = snapshot.pop("batch_cpus")
+        # Setup alone reads the provisioning approvals. A record without them
+        # stays readable by a controller that predates an approval.
+        for approval in ("cargo_tools", "install_miri"):
+            snapshot.pop(approval)
         record = {
             "schema": SCHEMA,
             "commit": subject,
@@ -2158,6 +2316,7 @@ def start(
             "controller_commit": controller,
             "host": snapshot,
             "memory_enforcement": enforcement,
+            "batch_cpus": batch_cpus,
             "nonce": transport._nonce,
             "stage": transport.execution_dir,
             "checkout": checkout,
@@ -2455,6 +2614,7 @@ def record_host(record: dict):
     data["proof_cells"] = tuple(data["proof_cells"])
     data["gate_purposes"] = tuple(map(cross.FarmPurpose, data["gate_purposes"]))
     data["memory_enforcement"] = record_enforcement(record)
+    data["batch_cpus"] = record.get("batch_cpus")
     return cross.Host(**data)
 
 
@@ -4654,7 +4814,7 @@ POSTSUBMIT_RUN_LOCK = "trunk-worker.postsubmit.lock"
 
 class WorkerAdmission(NamedTuple):
     work_dir: Path
-    minimum_memory: int
+    minimum: Demand
     commitment: int
     enforcement: MemoryEnforcement
 
@@ -4712,7 +4872,6 @@ def _acquire_worker_slot(
         _try_acquire_file_lock,
     )
     from molt.host_capacity import (
-        Demand,
         HostWorkClass,
         MemoryEnforcement,
         _claim,
@@ -4768,7 +4927,7 @@ def _acquire_worker_slot(
         else min(cost_seconds, int(ORPHANED_RUN_AGE.total_seconds())),
         claim=b""
         if admission is None
-        else _claim(purpose.work_class, Demand(1, max(1, admission.minimum_memory))),
+        else _claim(purpose.work_class, admission.minimum),
     )
     passes = try_passes(enforcement, purpose.work_class)
 
@@ -4789,7 +4948,7 @@ def _acquire_worker_slot(
             development_window(
                 admission.work_dir,
                 purpose.work_class,
-                admission.minimum_memory,
+                admission.minimum,
                 enforcement,
                 on_locked,
             )

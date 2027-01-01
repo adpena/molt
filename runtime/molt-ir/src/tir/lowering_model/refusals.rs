@@ -9,8 +9,8 @@
 //!
 //! Three outcomes stay distinct:
 //! - a refusal here: the target CPython rejects the source too;
-//! - a missing emitter or TIR primitive: a readiness failure that blocks the
-//!   cutover (`super::ops::MissingPrimitive`), never a refusal;
+//! - a missing emitter: a readiness failure that blocks the cutover, never a
+//!   refusal;
 //! - a contract 0216 exclusion: every current 0216 clause (source
 //!   `eval`/`exec`, `__bases__` reassignment, `__build_class__` replacement,
 //!   elided class-frame `f_locals`, changed code-object execution fields) is
@@ -24,6 +24,8 @@ use super::Minors;
 pub enum Phase {
     /// The grammar of one target minor rejects syntax a later minor accepts.
     Grammar,
+    /// `Python/ast_preprocess.c` (3.14+), before the symbol table.
+    Preprocess,
     /// `Python/symtable.c`.
     Symtable,
     /// `Python/codegen.c` (3.13+) / `Python/compile.c` (3.12).
@@ -129,6 +131,7 @@ impl RefusalKind {
             | K::UnparenthesizedExceptTypesBefore314
             | K::TemplateStringBefore314
             | K::ComprehensionUnpackingBefore315 => Phase::Grammar,
+            K::FinallyControlFlow => Phase::Preprocess,
             K::NonlocalAtModuleLevel
             | K::ParameterAndGlobal
             | K::ParameterAndNonlocal
@@ -167,7 +170,6 @@ impl RefusalKind {
             | K::ExceptStarBreak
             | K::ExceptStarContinue
             | K::ExceptStarReturn
-            | K::FinallyControlFlow
             | K::MultipleStarredTargets
             | K::StarredTargetOutsideSequence
             | K::StarredExpressionHere
