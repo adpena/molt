@@ -349,15 +349,6 @@ impl ModuleRegistryIR {
             .filter_map(|(id, row)| Some((id, row.static_cells?)))
     }
 
-    /// Initializers reached by the installed registry's function-address relocations.
-    /// Bind the registry's relocation symbols to the receiving document.
-    pub fn initializer_roots(
-        &self,
-        mut bind: impl FnMut(&str) -> Option<crate::FunctionId>,
-    ) -> crate::FunctionSet {
-        self.relocation_roots().filter_map(&mut bind).collect()
-    }
-
     pub fn relocation_roots(&self) -> impl Iterator<Item = &str> {
         self.relocs.iter().map(|(_, symbol)| symbol.as_str())
     }
@@ -366,6 +357,23 @@ impl ModuleRegistryIR {
         self.rows_with_ids()
             .filter_map(|(id, row)| Some((id, row.init_symbol.as_deref()?)))
     }
+}
+
+/// The bodies that code outside the program starts: the initializers, which only
+/// the registry names, and each of `compiled_bodies`, which the resolver gives to
+/// the runtime or a host. `bind` finds a body in the receiving function table.
+pub fn application_roots<'a>(
+    registry: Option<&'a ModuleRegistryIR>,
+    compiled_bodies: impl IntoIterator<Item = &'a String>,
+    bind: impl FnMut(&'a str) -> Option<crate::FunctionId>,
+) -> crate::FunctionSet {
+    let initializers = registry
+        .into_iter()
+        .flat_map(ModuleRegistryIR::relocation_roots);
+    initializers
+        .chain(compiled_bodies.into_iter().map(String::as_str))
+        .filter_map(bind)
+        .collect()
 }
 
 /// Full-program admission shared by transports and direct backend entrypoints.

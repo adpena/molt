@@ -216,11 +216,13 @@ impl SimpleBackend {
                     .collect();
             }
         });
-        let mut module_registry_roots = crate::application_ir::application_roots(
-            &ir.functions,
+        let ids = molt_ir::function_table::function_ids_by_symbol(&ir.functions);
+        let mut module_registry_roots = molt_ir::ir::application_roots(
             self.module_registry.as_ref(),
-            self.app_callable_manifest.as_ref(),
+            (self.app_callable_manifest.iter()).flat_map(|row| &row.compiled_bodies),
+            |symbol| ids.get(symbol).copied(),
         );
+        drop(ids);
         // Whole-program reachability is the first backend custody boundary for
         // app objects. The frontend/stdlib transport may carry the full
         // importable stdlib graph, but TIR optimization and codegen must only

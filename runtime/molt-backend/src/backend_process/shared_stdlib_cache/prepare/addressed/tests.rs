@@ -222,6 +222,7 @@ fn native_request(
         explicit_stdlib_modules: None,
         log_prefix: "test",
         module_registry: None,
+        callables: None,
     }
 }
 

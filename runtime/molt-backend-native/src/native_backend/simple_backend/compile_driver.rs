@@ -589,11 +589,13 @@ impl SimpleBackend {
             .module_context
             .take()
             .ok_or("missing JIT linkage context")?;
-        let roots = crate::application_ir::application_roots(
-            &final_functions.ir().functions,
+        let ids = molt_ir::function_table::function_ids_by_symbol(&final_functions.ir().functions);
+        let roots = molt_ir::ir::application_roots(
             Some(&registry),
-            Some(&program.app_callable_manifest),
+            &program.app_callable_manifest.compiled_bodies,
+            |symbol| ids.get(symbol).copied(),
         );
+        drop(ids);
         final_functions.retain_reachable(&self.environment, &roots);
         final_functions.validate_extern_calls()?;
         final_functions.into_jit_artifact(registry, linkage, program.app_callable_manifest)
