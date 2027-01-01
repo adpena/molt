@@ -1,5 +1,6 @@
 use crate::BuiltinExc;
 use crate::RuntimeName;
+use crate::builtins::exceptions::ExceptionValue;
 #[cfg(test)]
 use crate::dynamic_attr_name_bits;
 use crate::object::native_base::is_class;
@@ -16,18 +17,19 @@ use crate::{
     obj_from_bits, object_type_id, raise_exception, runtime_state, type_of_bits,
 };
 
-fn get_attr_default(
-    _py: &crate::PyToken<'_>,
+/// The attribute, or a new reference to the default. The guard owns either one.
+fn get_attr_default<'a, 'py>(
+    _py: &'a crate::PyToken<'py>,
     obj_bits: u64,
     name: crate::NameId,
     default_bits: u64,
-) -> u64 {
+) -> ExceptionValue<'a, 'py> {
     let Some(name_bits) = name.owned_bits(_py) else {
-        return MoltObject::none().bits();
+        return ExceptionValue::adopt(_py, MoltObject::none().bits());
     };
     let out = crate::molt_getattr_builtin_attached_body(_py, obj_bits, name_bits, default_bits);
     dec_ref_bits(_py, name_bits);
-    out
+    ExceptionValue::adopt(_py, out)
 }
 
 fn set_attr_name(
@@ -133,20 +135,6 @@ fn set_contains(_py: &crate::PyToken<'_>, set_bits: u64, value_bits: u64) -> Res
     Ok(found)
 }
 
-fn truthy_owned(_py: &crate::PyToken<'_>, bits: u64) -> Result<bool, u64> {
-    if obj_from_bits(bits).is_none() {
-        return Ok(false);
-    }
-    let truthy = is_truthy(_py, obj_from_bits(bits));
-    let pending = exception_pending(_py);
-    dec_ref_bits(_py, bits);
-    if pending {
-        Err(MoltObject::none().bits())
-    } else {
-        Ok(truthy)
-    }
-}
-
 /// A class with a runtime namespace and bases. A C type is never the subject of
 /// `ABCMeta.__new__`, so it declares no abstract method.
 fn is_managed_class(bits: u64) -> bool {
@@ -217,18 +205,6 @@ fn owned_return(_py: &crate::PyToken<'_>, bits: u64) -> u64 {
 }
 
 #[inline(always)]
-fn owned_default_get_attr(
-    _py: &crate::PyToken<'_>,
-    obj_bits: u64,
-    attr_name: crate::NameId,
-    default_bits: u64,
-) -> u64 {
-    let out_bits = get_attr_default(_py, obj_bits, attr_name, default_bits);
-    dec_ref_bits(_py, default_bits);
-    out_bits
-}
-
-#[inline(always)]
 fn new_empty_tuple_bits(_py: &crate::PyToken<'_>) -> u64 {
     let ptr = alloc_tuple(_py, &[]);
     if ptr.is_null() {
@@ -254,7 +230,11 @@ fn is_abstract_value(_py: &crate::PyToken<'_>, value_bits: u64) -> Result<bool, 
     if exception_pending(_py) {
         return Err(MoltObject::none().bits());
     }
-    truthy_owned(_py, is_abs)
+    let truthy = is_truthy(_py, obj_from_bits(is_abs.bits()));
+    if exception_pending(_py) {
+        return Err(MoltObject::none().bits());
+    }
+    Ok(truthy)
 }
 
 fn mro_contains(subclass_bits: u64, needle_bits: u64) -> bool {
@@ -400,10 +380,10 @@ fn abc_add_abstract_names(
         if exception_pending(_py) {
             return Err(none);
         }
-        if obj_from_bits(base_abstracts).is_none() {
+        if obj_from_bits(base_abstracts.bits()).is_none() {
             continue;
         }
-        let visited = for_each_iter_value(_py, base_abstracts, |name_bits| {
+        for_each_iter_value(_py, base_abstracts.bits(), |name_bits| {
             let value_bits =
                 crate::molt_getattr_builtin_attached_body(_py, cls_bits, name_bits, none);
             if exception_pending(_py) {
@@ -415,9 +395,7 @@ fn abc_add_abstract_names(
                 set_add(_py, abstracts_bits, name_bits)?;
             }
             Ok(IterVisit::Continue)
-        });
-        dec_ref_bits(_py, base_abstracts);
-        visited?;
+        })?;
     }
     Ok(())
 }
@@ -430,15 +408,16 @@ fn abc_init_impl(_py: &crate::PyToken<'_>, cls_bits: u64) -> Result<(), u64> {
             "abc init expects class",
         ));
     }
-    let frozen_bits = abc_collect_abstractmethods_frozenset(_py, cls_bits)?;
-    let registry_bits = crate::molt_set_new_attached_body(_py, 0);
-    let cache_bits = crate::molt_set_new_attached_body(_py, 0);
-    let neg_cache_bits = crate::molt_set_new_attached_body(_py, 0);
-    let direct_subclasses_bits = crate::molt_set_new_attached_body(_py, 0);
-    if obj_from_bits(registry_bits).is_none()
-        || obj_from_bits(cache_bits).is_none()
-        || obj_from_bits(neg_cache_bits).is_none()
-        || obj_from_bits(direct_subclasses_bits).is_none()
+    let adopt = |bits| ExceptionValue::adopt(_py, bits);
+    let frozen = adopt(abc_collect_abstractmethods_frozenset(_py, cls_bits)?);
+    let registry = adopt(crate::molt_set_new_attached_body(_py, 0));
+    let cache = adopt(crate::molt_set_new_attached_body(_py, 0));
+    let neg_cache = adopt(crate::molt_set_new_attached_body(_py, 0));
+    let direct_subclasses = adopt(crate::molt_set_new_attached_body(_py, 0));
+    if obj_from_bits(registry.bits()).is_none()
+        || obj_from_bits(cache.bits()).is_none()
+        || obj_from_bits(neg_cache.bits()).is_none()
+        || obj_from_bits(direct_subclasses.bits()).is_none()
     {
         return Err(MoltObject::none().bits());
     }
@@ -448,20 +427,20 @@ fn abc_init_impl(_py: &crate::PyToken<'_>, cls_bits: u64) -> Result<(), u64> {
         _py,
         cls_bits,
         crate::NameId::DunderAbstractmethods,
-        frozen_bits,
+        frozen.bits(),
     )?;
     set_attr_name(
         _py,
         cls_bits,
         crate::NameId::PrivateAbcRegistry,
-        registry_bits,
+        registry.bits(),
     )?;
-    set_attr_name(_py, cls_bits, crate::NameId::PrivateAbcCache, cache_bits)?;
+    set_attr_name(_py, cls_bits, crate::NameId::PrivateAbcCache, cache.bits())?;
     set_attr_name(
         _py,
         cls_bits,
         crate::NameId::PrivateAbcNegativeCache,
-        neg_cache_bits,
+        neg_cache.bits(),
     )?;
     set_attr_name(
         _py,
@@ -473,17 +452,10 @@ fn abc_init_impl(_py: &crate::PyToken<'_>, cls_bits: u64) -> Result<(), u64> {
         _py,
         cls_bits,
         ABC_DIRECT_SUBCLASSES_ATTR,
-        direct_subclasses_bits,
+        direct_subclasses.bits(),
     )?;
     abc_register_direct_subclass_with_bases(_py, cls_bits)?;
 
-    if !obj_from_bits(frozen_bits).is_none() {
-        dec_ref_bits(_py, frozen_bits);
-    }
-    dec_ref_bits(_py, registry_bits);
-    dec_ref_bits(_py, cache_bits);
-    dec_ref_bits(_py, neg_cache_bits);
-    dec_ref_bits(_py, direct_subclasses_bits);
     // ABCMeta consumes the flag even if it is not an exact int.
     let class = maybe_ptr_from_bits(cls_bits).expect("validated ABC");
     let none = MoltObject::none().bits();
@@ -499,7 +471,7 @@ fn abc_init_impl(_py: &crate::PyToken<'_>, cls_bits: u64) -> Result<(), u64> {
     {
         let [key, flags] = entry.into_owned_storage();
         dec_ref_bits(_py, key);
-        let flags = crate::builtins::exceptions::ExceptionValue::adopt(_py, flags);
+        let flags = ExceptionValue::adopt(_py, flags);
         if type_of_bits(_py, flags.bits()) == builtin_classes(_py).int {
             use crate::object::class_storage::{
                 COLLECTION_FLAGS, PatternFlags, class_register_collection,
@@ -540,7 +512,7 @@ fn abc_update_abstractmethods_impl(_py: &crate::PyToken<'_>, cls_bits: u64) -> R
     if exception_pending(_py) {
         return Err(MoltObject::none().bits());
     }
-    if obj_from_bits(current).is_none() {
+    if obj_from_bits(current.bits()).is_none() {
         return Ok(owned_return(_py, cls_bits));
     }
     let frozen_bits = abc_collect_abstractmethods_frozenset(_py, cls_bits)?;
@@ -638,7 +610,7 @@ fn abc_subclasscheck_impl_inner(
         return Ok(false);
     }
 
-    let hook_bits = get_attr_default(
+    let hook = get_attr_default(
         _py,
         cls_bits,
         crate::NameId::DunderSubclasshook,
@@ -647,13 +619,13 @@ fn abc_subclasscheck_impl_inner(
     if exception_pending(_py) {
         return Err(MoltObject::none().bits());
     }
-    if !obj_from_bits(hook_bits).is_none() {
+    if !obj_from_bits(hook.bits()).is_none() {
         let callable_ok = is_truthy(
             _py,
-            obj_from_bits(crate::molt_is_callable_attached_body(_py, hook_bits)),
+            obj_from_bits(crate::molt_is_callable_attached_body(_py, hook.bits())),
         );
         if callable_ok {
-            let hook_res = unsafe { call_callable1(_py, hook_bits, subclass_bits) };
+            let hook_res = unsafe { call_callable1(_py, hook.bits(), subclass_bits) };
             if exception_pending(_py) {
                 return Err(MoltObject::none().bits());
             }
@@ -1055,7 +1027,7 @@ pub(crate) fn molt_abc_instancecheck_attached_body(
     instance_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let class_attr_bits = get_attr_default(
+        let class_attr = get_attr_default(
             _py,
             instance_bits,
             crate::NameId::DunderClass,
@@ -1064,6 +1036,7 @@ pub(crate) fn molt_abc_instancecheck_attached_body(
         if exception_pending(_py) {
             return MoltObject::none().bits();
         }
+        let class_attr_bits = class_attr.bits();
         if is_class(class_attr_bits) {
             match abc_subclasscheck_impl(_py, cls_bits, class_attr_bits) {
                 Ok(true) => return MoltObject::from_bool(true).bits(),
@@ -1313,7 +1286,7 @@ fn protocol_collect_own_members(
     use crate::object::ops_format::with_string_bytes;
 
     // Collect names from __annotations__
-    let ann_bits = get_attr_default(
+    let annotations = get_attr_default(
         _py,
         cls_bits,
         crate::NameId::DunderAnnotations,
@@ -1322,10 +1295,11 @@ fn protocol_collect_own_members(
     if exception_pending(_py) {
         return Err(MoltObject::none().bits());
     }
-    if !obj_from_bits(ann_bits).is_none() {
-        let keys_bits = crate::molt_dict_keys_attached_body(_py, ann_bits);
-        if !exception_pending(_py) && !obj_from_bits(keys_bits).is_none() {
-            for_each_iter_value(_py, keys_bits, |name_bits| {
+    if !obj_from_bits(annotations.bits()).is_none() {
+        let keys = crate::molt_dict_keys_attached_body(_py, annotations.bits());
+        let keys = ExceptionValue::adopt(_py, keys);
+        if !exception_pending(_py) && !obj_from_bits(keys.bits()).is_none() {
+            for_each_iter_value(_py, keys.bits(), |name_bits| {
                 let skip = unsafe {
                     with_string_bytes(obj_from_bits(name_bits), protocol_excludes_member)
                 }
@@ -1335,7 +1309,6 @@ fn protocol_collect_own_members(
                 }
                 Ok(IterVisit::Continue)
             })?;
-            dec_ref_bits(_py, keys_bits);
         }
     }
 
@@ -1410,7 +1383,7 @@ fn protocol_collect_structural_members(
             dec_ref_bits(_py, members_bits);
             return Err(MoltObject::none().bits());
         }
-        if !is_truthy(_py, obj_from_bits(is_proto_flag)) {
+        if !is_truthy(_py, obj_from_bits(is_proto_flag.bits())) {
             continue;
         }
         // If the parent protocol already has __protocol_attrs__, merge them
@@ -1425,8 +1398,8 @@ fn protocol_collect_structural_members(
             dec_ref_bits(_py, members_bits);
             return Err(MoltObject::none().bits());
         }
-        if !obj_from_bits(parent_attrs).is_none() {
-            for_each_iter_value(_py, parent_attrs, |name_bits| {
+        if !obj_from_bits(parent_attrs.bits()).is_none() {
+            for_each_iter_value(_py, parent_attrs.bits(), |name_bits| {
                 set_add(_py, members_bits, name_bits)?;
                 Ok(IterVisit::Continue)
             })?;
@@ -1507,7 +1480,7 @@ fn protocol_check_impl(
     if exception_pending(_py) {
         return Err(MoltObject::none().bits());
     }
-    if !is_truthy(_py, obj_from_bits(rt_flag)) {
+    if !is_truthy(_py, obj_from_bits(rt_flag.bits())) {
         return Err(raise_exception::<_>(
             _py,
             BuiltinExc::TypeError,
@@ -1516,7 +1489,7 @@ fn protocol_check_impl(
     }
 
     // Get protocol attrs
-    let attrs_bits = get_attr_default(
+    let attrs = get_attr_default(
         _py,
         proto_bits,
         crate::NameId::DunderProtocolAttrs,
@@ -1525,14 +1498,14 @@ fn protocol_check_impl(
     if exception_pending(_py) {
         return Err(MoltObject::none().bits());
     }
-    if obj_from_bits(attrs_bits).is_none() {
+    if obj_from_bits(attrs.bits()).is_none() {
         // No protocol attrs means everything satisfies the protocol
         return Ok(true);
     }
 
     // Iterate over protocol attrs and check hasattr on the object
     let mut missing_attr = false;
-    for_each_iter_value(_py, attrs_bits, |name_bits| {
+    for_each_iter_value(_py, attrs.bits(), |name_bits| {
         let has = crate::molt_has_attr_name_attached_body(_py, obj_bits, name_bits);
         if exception_pending(_py) {
             return Err(MoltObject::none().bits());
@@ -1607,14 +1580,15 @@ pub(crate) fn molt_typing_get_origin_attached_body(_py: &crate::PyToken<'_>, tp_
             crate::NameId::DunderOrigin,
             MoltObject::none().bits(),
         )
+        .into_bits()
     })
 }
 
 /// `typing.get_args(tp)` → `tp.__args__` or `()`.
 pub(crate) fn molt_typing_get_args_attached_body(_py: &crate::PyToken<'_>, tp_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let empty_tuple = new_empty_tuple_bits(_py);
-        owned_default_get_attr(_py, tp_bits, crate::NameId::DunderArgs, empty_tuple)
+        let empty = ExceptionValue::adopt(_py, new_empty_tuple_bits(_py));
+        get_attr_default(_py, tp_bits, crate::NameId::DunderArgs, empty.bits()).into_bits()
     })
 }
 
@@ -1749,6 +1723,52 @@ mod tests {
                 assert_eq!(ref_count(sub_bits), before);
 
                 dec_ref_bits(_py, sub_bits);
+                dec_ref_bits(_py, abc_bits);
+            }
+        });
+    }
+
+    #[test]
+    fn abc_checks_keep_no_reference_to_the_abc_or_the_class_of_the_instance() {
+        let _test = crate::test_support::RuntimeTestTransaction::new();
+        let fixture_execution = crate::concurrency::RuntimeExecutionGuard::enter();
+        let py = fixture_execution.token();
+
+        init_runtime(py);
+
+        crate::with_gil_entry_nopanic!(_py, {
+            unsafe {
+                let no = MoltObject::from_bool(false).bits();
+                let abc_bits = test_class(_py, b"CheckedABC", &[]);
+                abc_init_impl(_py, abc_bits).expect("abc init failed");
+                // Each class is new to the cache, so each check asks the hook.
+                let classes = [b"First", b"Other"].map(|name| test_class(_py, name, &[]));
+                let held = classes.map(|class| {
+                    assert_eq!(
+                        molt_abc_subclasscheck_attached_body(_py, abc_bits, class),
+                        no
+                    );
+                    ref_count(abc_bits)
+                });
+                assert_eq!(held[0], held[1], "a check must release the bound hook");
+
+                let class = maybe_ptr_from_bits(classes[0]).expect("class pointer");
+                let instance = crate::call::class_init::alloc_instance_for_class(_py, class);
+                let before = ref_count(classes[0]);
+                assert_eq!(
+                    molt_abc_instancecheck_attached_body(_py, abc_bits, instance),
+                    no
+                );
+                assert_eq!(
+                    ref_count(classes[0]),
+                    before,
+                    "a check must release the class of the instance",
+                );
+
+                dec_ref_bits(_py, instance);
+                for class in classes {
+                    dec_ref_bits(_py, class);
+                }
                 dec_ref_bits(_py, abc_bits);
             }
         });
@@ -1997,7 +2017,8 @@ mod tests {
                         child_bits,
                         crate::NameId::Append,
                         MoltObject::none().bits(),
-                    );
+                    )
+                    .into_bits();
 
                     dec_ref_bits(_py, child_bits);
                     dec_ref_bits(_py, base_bits);
