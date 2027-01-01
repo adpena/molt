@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import MutableSequence
+
 from _intrinsics import require_intrinsic as _require_intrinsic
 
 _MOLT_ARRAY_DECLARE_BUFFER = _require_intrinsic("molt_array_declare_buffer")
@@ -209,5 +211,9 @@ class array:
 _MOLT_ARRAY_DECLARE_BUFFER(array)
 
 ArrayType = array
+
+# As `array_modexec` of CPython: the module imports `collections.abc`.
+MutableSequence.register(array)
+del MutableSequence
 
 globals().pop("_require_intrinsic", None)
