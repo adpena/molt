@@ -279,16 +279,6 @@ fn math_sqrt(x: f64) -> f64 {
     x.sqrt()
 }
 
-#[cfg(target_arch = "wasm32")]
-fn math_hypot(x: f64, y: f64) -> f64 {
-    libm::hypot(x, y)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn math_hypot(x: f64, y: f64) -> f64 {
-    x.hypot(y)
-}
-
 fn math_nextafter(x: f64, y: f64) -> f64 {
     libm::nextafter(x, y)
 }
@@ -653,23 +643,90 @@ fn sum_f64_simd(values: &[f64]) -> f64 {
     kahan_sum(values)
 }
 
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-unsafe fn sum_squares_f64_simd_aarch64(values: &[f64]) -> (f64, usize) {
-    unsafe {
-        use std::arch::aarch64::*;
-        let mut index = 0usize;
-        let mut vector_sum = vdupq_n_f64(0.0);
-        while index + 2 <= values.len() {
-            // SAFETY: the loop condition proves two f64 lanes are in bounds.
-            let value = vld1q_f64(values.as_ptr().add(index));
-            vector_sum = vfmaq_f64(vector_sum, value, value);
-            index += 2;
+/// A product and its rounding error, `x * x == hi + lo` exactly (Dekker). It uses
+/// no fused operation, so every processor gives the same two values.
+fn square_exact(x: f64) -> (f64, f64) {
+    const VELTKAMP: f64 = 134_217_729.0; // 2**27 + 1
+    let t = x * VELTKAMP;
+    let hi = t - (t - x);
+    let lo = x - hi;
+    let p = hi * hi;
+    let q = 2.0 * (hi * lo);
+    let z = p + q;
+    (z, p - z + q + lo * lo)
+}
+
+/// The Euclidean norm of `values`, as CPython's `vector_norm`
+/// (`Modules/mathmodule.c`, 3.12 to 3.15) gives it: the largest magnitude scales
+/// to [0.5, 1) by a power of two, the squares and their sum keep their rounding
+/// errors, and the square root gets one correction. Nothing overflows or
+/// vanishes on the way.
+fn vector_norm(values: impl ExactSizeIterator<Item = f64> + Clone) -> f64 {
+    let mut max = 0.0_f64;
+    let mut found_nan = false;
+    for value in values.clone() {
+        let magnitude = value.abs();
+        found_nan |= magnitude.is_nan();
+        if magnitude > max {
+            max = magnitude;
         }
-        let mut lanes = [0.0_f64; 2];
-        // SAFETY: `lanes` provides writable storage for both vector lanes.
-        vst1q_f64(lanes.as_mut_ptr(), vector_sum);
-        (lanes[0] + lanes[1], index)
+    }
+    if max.is_infinite() {
+        return max;
+    }
+    if found_nan {
+        return f64::NAN;
+    }
+    if max == 0.0 || values.len() <= 1 {
+        return max;
+    }
+    // The inverse of a subnormal power of two has no finite value, so lift such
+    // values into the normal range first. The lift is exact.
+    let (_, exponent) = math_frexp(max);
+    let (lift, drop) = if exponent < -1023 {
+        (1.0 / f64::MIN_POSITIVE, f64::MIN_POSITIVE)
+    } else {
+        (1.0, 1.0)
+    };
+    let (_, exponent) = math_frexp(max * lift);
+    let scale = math_ldexp(1.0, -exponent);
+
+    let mut total = SquareSum::START;
+    for value in values {
+        let (hi, lo) = square_exact(value * lift * scale);
+        total.add(hi, lo);
+    }
+    let root = total.value().sqrt();
+    let (hi, lo) = square_exact(root);
+    total.add(-hi, -lo);
+    (root + total.value() / (2.0 * root)) / scale * drop
+}
+
+/// A running sum of squares that are at most 1, with the rounding errors that it
+/// and the squares lost. It starts at 1, so the sum is always the larger operand of
+/// the next addition and the error term is exact.
+struct SquareSum {
+    sum: f64,
+    square_error: f64,
+    sum_error: f64,
+}
+
+impl SquareSum {
+    const START: Self = Self {
+        sum: 1.0,
+        square_error: 0.0,
+        sum_error: 0.0,
+    };
+
+    fn add(&mut self, hi: f64, lo: f64) {
+        let sum = self.sum + hi;
+        self.sum_error += hi - (sum - self.sum);
+        self.square_error += lo;
+        self.sum = sum;
+    }
+
+    fn value(&self) -> f64 {
+        self.sum - 1.0 + (self.square_error + self.sum_error)
     }
 }
 
@@ -1640,85 +1697,14 @@ pub fn molt_math_hypot_attached_body(_py: &molt_runtime_core::PyToken, args_bits
         let Some(elems) = (unsafe { seq_snapshot(_py, args_ptr) }) else {
             return MoltObject::none().bits();
         };
-        if elems.is_empty() {
-            return molt_runtime_core::rt_float_result_bits(_py, 0.0);
-        }
-        // Pre-extract all f64 values for SIMD processing
-        let mut vals: Vec<f64> = Vec::with_capacity(elems.len());
-        for &val_bits in elems.iter() {
-            let Some(f) = float_as_double(_py, val_bits) else {
+        let mut values: Vec<f64> = Vec::with_capacity(elems.len());
+        for &value in elems.iter() {
+            let Some(value) = float_as_double(_py, value) else {
                 return MoltObject::none().bits();
             };
-            vals.push(f);
+            values.push(value);
         }
-        // SIMD-accelerated sum-of-squares with sqrt
-        let n = vals.len();
-        let mut sum_sq = 0.0_f64;
-        let mut i = 0usize;
-        #[cfg(target_arch = "aarch64")]
-        {
-            if n >= 2 && std::arch::is_aarch64_feature_detected!("neon") {
-                // SAFETY: runtime feature detection proves NEON is available.
-                (sum_sq, i) = unsafe { sum_squares_f64_simd_aarch64(&vals) };
-            }
-        }
-        #[cfg(target_arch = "x86_64")]
-        {
-            if n >= 4 && std::arch::is_x86_feature_detected!("avx2") {
-                unsafe {
-                    use std::arch::x86_64::*;
-                    let mut vec_sum = _mm256_setzero_pd();
-                    while i + 4 <= n {
-                        let v = _mm256_loadu_pd(vals.as_ptr().add(i));
-                        vec_sum = _mm256_add_pd(vec_sum, _mm256_mul_pd(v, v));
-                        i += 4;
-                    }
-                    let mut lanes = [0.0f64; 4];
-                    _mm256_storeu_pd(lanes.as_mut_ptr(), vec_sum);
-                    sum_sq = lanes[0] + lanes[1] + lanes[2] + lanes[3];
-                }
-            } else if n >= 2 && std::arch::is_x86_feature_detected!("sse2") {
-                unsafe {
-                    use std::arch::x86_64::*;
-                    let mut vec_sum = _mm_setzero_pd();
-                    while i + 2 <= n {
-                        let v = _mm_loadu_pd(vals.as_ptr().add(i));
-                        vec_sum = _mm_add_pd(vec_sum, _mm_mul_pd(v, v));
-                        i += 2;
-                    }
-                    let mut lanes = [0.0f64; 2];
-                    _mm_storeu_pd(lanes.as_mut_ptr(), vec_sum);
-                    sum_sq = lanes[0] + lanes[1];
-                }
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if n >= 2 {
-                unsafe {
-                    use std::arch::wasm32::*;
-                    let mut vec_sum = f64x2_splat(0.0);
-                    while i + 2 <= n {
-                        let v = v128_load(vals.as_ptr().add(i) as *const v128);
-                        vec_sum = f64x2_add(vec_sum, f64x2_mul(v, v));
-                        i += 2;
-                    }
-                    sum_sq = f64x2_extract_lane::<0>(vec_sum) + f64x2_extract_lane::<1>(vec_sum);
-                }
-            }
-        }
-        for &val in vals.iter().take(n).skip(i) {
-            sum_sq += val * val;
-        }
-        if !sum_sq.is_finite() {
-            // Fallback to iterative hypot for numerical stability
-            let mut total = 0.0_f64;
-            for &f in &vals {
-                total = math_hypot(total, f);
-            }
-            return molt_runtime_core::rt_float_result_bits(_py, total);
-        }
-        molt_runtime_core::rt_float_result_bits(_py, sum_sq.sqrt())
+        molt_runtime_core::rt_float_result_bits(_py, vector_norm(values.iter().copied()))
     })
 }
 
@@ -1728,113 +1714,32 @@ pub fn molt_math_dist_attached_body(
     q_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        let Some(p_vals) = collect_real_vec(_py, p_bits) else {
+        // CPython takes both points first, then compares their lengths, then
+        // converts the coordinates in pairs.
+        let Some(p) = collect_values_vec(_py, p_bits) else {
             return MoltObject::none().bits();
         };
-        let Some(q_vals) = collect_real_vec(_py, q_bits) else {
+        let Some(q) = collect_values_vec(_py, q_bits) else {
             return MoltObject::none().bits();
         };
-        if p_vals.len() != q_vals.len() {
+        if p.len() != q.len() {
             return raise_exception::<_>(
                 _py,
                 BuiltinExc::ValueError,
                 "both points must have the same number of dimensions",
             );
         }
-        // SIMD-accelerated squared-difference sum for Euclidean distance.
-        // For numerical stability, we use the sqrt(sum-of-squares) approach
-        // which is safe when values are finite and not near overflow/underflow.
-        let n = p_vals.len();
-        let mut sum_sq = 0.0_f64;
-        let mut i = 0usize;
-        #[cfg(target_arch = "aarch64")]
-        {
-            if n >= 2 && std::arch::is_aarch64_feature_detected!("neon") {
-                unsafe {
-                    use std::arch::aarch64::*;
-                    let mut vec_sum = vdupq_n_f64(0.0);
-                    while i + 2 <= n {
-                        let vp = vld1q_f64([p_vals[i], p_vals[i + 1]].as_ptr());
-                        let vq = vld1q_f64([q_vals[i], q_vals[i + 1]].as_ptr());
-                        let diff = vsubq_f64(vp, vq);
-                        vec_sum = vfmaq_f64(vec_sum, diff, diff);
-                        i += 2;
-                    }
-                    let mut lanes = [0.0f64; 2];
-                    vst1q_f64(lanes.as_mut_ptr(), vec_sum);
-                    sum_sq = lanes[0] + lanes[1];
-                }
-            }
+        let mut differences: Vec<f64> = Vec::with_capacity(p.len());
+        for (&p, &q) in p.as_bits_slice().iter().zip(q.as_bits_slice()) {
+            let Some(p) = float_as_double(_py, p) else {
+                return MoltObject::none().bits();
+            };
+            let Some(q) = float_as_double(_py, q) else {
+                return MoltObject::none().bits();
+            };
+            differences.push(p - q);
         }
-        #[cfg(target_arch = "x86_64")]
-        {
-            if n >= 4 && std::arch::is_x86_feature_detected!("avx2") {
-                unsafe {
-                    use std::arch::x86_64::*;
-                    let mut vec_sum = _mm256_setzero_pd();
-                    while i + 4 <= n {
-                        let vp = _mm256_loadu_pd(
-                            [p_vals[i], p_vals[i + 1], p_vals[i + 2], p_vals[i + 3]].as_ptr(),
-                        );
-                        let vq = _mm256_loadu_pd(
-                            [q_vals[i], q_vals[i + 1], q_vals[i + 2], q_vals[i + 3]].as_ptr(),
-                        );
-                        let diff = _mm256_sub_pd(vp, vq);
-                        vec_sum = _mm256_add_pd(vec_sum, _mm256_mul_pd(diff, diff));
-                        i += 4;
-                    }
-                    let mut lanes = [0.0f64; 4];
-                    _mm256_storeu_pd(lanes.as_mut_ptr(), vec_sum);
-                    sum_sq = lanes[0] + lanes[1] + lanes[2] + lanes[3];
-                }
-            } else if n >= 2 && std::arch::is_x86_feature_detected!("sse2") {
-                unsafe {
-                    use std::arch::x86_64::*;
-                    let mut vec_sum = _mm_setzero_pd();
-                    while i + 2 <= n {
-                        let vp = _mm_loadu_pd([p_vals[i], p_vals[i + 1]].as_ptr());
-                        let vq = _mm_loadu_pd([q_vals[i], q_vals[i + 1]].as_ptr());
-                        let diff = _mm_sub_pd(vp, vq);
-                        vec_sum = _mm_add_pd(vec_sum, _mm_mul_pd(diff, diff));
-                        i += 2;
-                    }
-                    let mut lanes = [0.0f64; 2];
-                    _mm_storeu_pd(lanes.as_mut_ptr(), vec_sum);
-                    sum_sq = lanes[0] + lanes[1];
-                }
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if n >= 2 {
-                unsafe {
-                    use std::arch::wasm32::*;
-                    let mut vec_sum = f64x2_splat(0.0);
-                    while i + 2 <= n {
-                        let vp = v128_load([p_vals[i], p_vals[i + 1]].as_ptr() as *const v128);
-                        let vq = v128_load([q_vals[i], q_vals[i + 1]].as_ptr() as *const v128);
-                        let diff = f64x2_sub(vp, vq);
-                        vec_sum = f64x2_add(vec_sum, f64x2_mul(diff, diff));
-                        i += 2;
-                    }
-                    sum_sq = f64x2_extract_lane::<0>(vec_sum) + f64x2_extract_lane::<1>(vec_sum);
-                }
-            }
-        }
-        // Scalar tail
-        for j in i..n {
-            let d = p_vals[j] - q_vals[j];
-            sum_sq += d * d;
-        }
-        // Check for inf/nan: if overflow happened, fall back to iterative hypot
-        if !sum_sq.is_finite() {
-            let mut total = 0.0_f64;
-            for (lhs, rhs) in p_vals.iter().zip(q_vals.iter()) {
-                total = math_hypot(total, lhs - rhs);
-            }
-            return molt_runtime_core::rt_float_result_bits(_py, total);
-        }
-        molt_runtime_core::rt_float_result_bits(_py, sum_sq.sqrt())
+        molt_runtime_core::rt_float_result_bits(_py, vector_norm(differences.iter().copied()))
     })
 }
 
