@@ -140,17 +140,32 @@ pub(crate) enum SearchFault {
 }
 
 impl ProviderGap {
-    /// What failed, if it is the compiler or its toolchain and not the program.
-    pub(crate) fn fault(&self, module: &str) -> Option<String> {
+    /// The compiler or its toolchain failed, and not the program.
+    pub(crate) fn is_fault(&self) -> bool {
         match self {
-            Self::MissingPinnedSource { release, path } => Some(format!(
-                "the pinned CPython {release} has no source of {module}: {path}"
-            )),
-            Self::UnreadPinnedSource { release, error } => Some(format!(
-                "the pinned CPython {release} gave no source of {module}: {error}"
-            )),
-            Self::Internal(fault) => Some(format!("the search failed on {module}: {fault:?}")),
-            Self::NativeSupport | Self::NoSource | Self::PathNotText(_) | Self::Search(_) => None,
+            Self::MissingPinnedSource { .. }
+            | Self::UnreadPinnedSource { .. }
+            | Self::Internal(_) => true,
+            Self::NativeSupport | Self::NoSource | Self::PathNotText(_) | Self::Search(_) => false,
+        }
+    }
+
+    /// What a user reads. The gap does not name its module.
+    pub(crate) fn text(&self, module: &str) -> String {
+        match self {
+            Self::MissingPinnedSource { release, path } => {
+                format!("the pinned CPython {release} has no source of {module}: {path}")
+            }
+            Self::UnreadPinnedSource { release, error } => {
+                format!("the pinned CPython {release} gave no source of {module}: {error}")
+            }
+            Self::NativeSupport => {
+                format!("{module} supports a native artifact, which an image cannot hold")
+            }
+            Self::NoSource => format!("{module} has no Python source"),
+            Self::PathNotText(path) => format!("the path of {module} is not text: {path}"),
+            Self::Search(error) => format!("the search for {module} failed: {error}"),
+            Self::Internal(fault) => format!("the search failed on {module}: {fault:?}"),
         }
     }
 }

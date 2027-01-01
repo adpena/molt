@@ -16,6 +16,7 @@
 
 mod codegen;
 mod library;
+mod refusal_text;
 mod texts;
 
 use std::collections::BTreeMap;
@@ -79,6 +80,7 @@ use super::{
     application_entries::{self, EntryPackage},
     wire,
 };
+use crate::backend_process::cause_text::with_text;
 use crate::backend_process::schedule::{LeastProfiles, StdlibProfile};
 use crate::backend_process::syntax_facts::source_key;
 use crate::backend_process::{
@@ -311,30 +313,16 @@ impl Uncompiled {
         }
     }
 
-    /// As [`Refusal::fault`].
-    fn fault(&self) -> Option<String> {
+    /// As [`Refusal::is_fault`].
+    fn is_fault(&self) -> bool {
         match self {
-            Self::InternalFault {
-                module: None,
-                message,
-            } => Some(format!("the compiler failed: {message}")),
-            Self::InternalFault {
-                module: Some(module),
-                message,
-            }
-            | Self::Initializer {
-                module, message, ..
-            } => Some(format!("the compiler failed on {module}: {message}")),
-            Self::Unanswered { module, gap } => gap.fault(module),
-            Self::Codegen { module, causes } => Some(format!(
-                "the compiler generated no code of {module}: {}",
-                codegen::text(causes)
-            )),
-            Self::Symbols(module) => Some(format!("the compiler named no code of {module}")),
-            Self::PinnedSource(source) => {
-                Some(format!("the compiler does not read {}", source.path))
-            }
-            Self::Lowering { .. } => None,
+            Self::InternalFault { .. }
+            | Self::Initializer { .. }
+            | Self::Codegen { .. }
+            | Self::Symbols(_)
+            | Self::PinnedSource(_) => true,
+            Self::Unanswered { gap, .. } => gap.is_fault(),
+            Self::Lowering { .. } => false,
         }
     }
 }
@@ -411,27 +399,18 @@ pub(in crate::backend_process) fn panic_message(panic: &(dyn std::any::Any + Sen
 }
 
 impl Refusal {
-    /// What failed, if it is the compiler or its toolchain. No program can
-    /// cause or repair this, so a build that has one was not refused.
-    fn fault(&self) -> Option<String> {
+    /// The compiler or its toolchain failed. No program can cause or repair
+    /// this, so a build that has one was not refused.
+    fn is_fault(&self) -> bool {
         match self {
-            Self::Module(cause) => cause.fault(),
-            Self::Registry(message) => Some(format!("the compiler wrote no registry: {message}")),
-            Self::Program(message) => Some(format!("the compiler wrote no program: {message}")),
-            Self::Codegen(causes) => Some(format!(
-                "the compiler generated no code: {}",
-                codegen::text(causes)
-            )),
-            Self::RuntimeEntries(message) => {
-                Some(format!("runtime callable admission failed: {message}"))
-            }
-            Self::Unsealed(Unsealed::Fault(rule)) => {
-                Some(format!("the compiler solved no image: {rule}"))
-            }
-            Self::Unsealed(Unsealed::Source { module, gap }) => gap.fault(module),
-            Self::Unsealed(Unsealed::MissingStartup(module)) | Self::Startup(module) => {
-                Some(format!("the SDK has no source of {module}"))
-            }
+            Self::Module(cause) => cause.is_fault(),
+            Self::Unsealed(Unsealed::Source { gap, .. }) => gap.is_fault(),
+            Self::Registry(_)
+            | Self::Program(_)
+            | Self::Codegen(_)
+            | Self::RuntimeEntries(_)
+            | Self::Startup(_)
+            | Self::Unsealed(Unsealed::Fault(_) | Unsealed::MissingStartup(_)) => true,
             Self::Unsealed(
                 Unsealed::MissingRoot { .. } | Unsealed::NoResult { .. } | Unsealed::Memory(_),
             )
@@ -447,7 +426,7 @@ impl Refusal {
             | Self::EntryImported(_)
             | Self::Path(_)
             | Self::RegistryLimit(_)
-            | Self::RuntimeMissing(_) => None,
+            | Self::RuntimeMissing(_) => false,
         }
     }
 }
@@ -1416,6 +1395,7 @@ pub(in crate::backend_process) struct Report {
     lost_facts: Vec<LostFacts>,
     /// What CPython warns about when it compiles the sources of the image.
     pub(in crate::backend_process) warnings: Vec<CompileWarning>,
+    #[serde(serialize_with = "with_text")]
     refusals: Vec<Refusal>,
 }
 
@@ -1490,7 +1470,7 @@ struct ImportSite {
 impl Report {
     /// The program was refused, and no part of the compiler failed.
     pub(in crate::backend_process) fn refused(&self) -> bool {
-        !self.refusals.is_empty() && self.refusals.iter().all(|cause| cause.fault().is_none())
+        !self.refusals.is_empty() && !self.refusals.iter().any(Refusal::is_fault)
     }
 
     fn ended(&mut self, stage: Stage, detail: Option<Detail>) {
@@ -1499,9 +1479,9 @@ impl Report {
 
     fn reject(&mut self, refusals: Vec<Refusal>) -> io::Error {
         self.refusals = refusals;
-        let fault = self.refusals.iter().find_map(Refusal::fault);
+        let fault = self.refusals.iter().find(|cause| cause.is_fault());
         io::Error::other(
-            fault.unwrap_or_else(|| {
+            fault.map(ToString::to_string).unwrap_or_else(|| {
                 format!("{} refusals gave no image program", self.refusals.len())
             }),
         )
