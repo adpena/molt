@@ -4251,53 +4251,28 @@ def _record_backend_result(
     backend_rows.append(row)
 
 
-def _expected_failure_pin_failure(
-    meta: test_policy.TestMetadata,
+def _ending_mismatch(
+    mark: test_policy.ExpectedFailure,
     per_backend: dict[str, compat_backends.BackendResult],
-) -> tuple[str, str] | None:
-    """Why an expected failure did not end the exact way it pins, or None.
+) -> str | None:
+    """Why an expected failure did not end the exact way its mark names, or None.
 
-    An expected failure passes only when every backend ends with the pinned
-    exit status and stdout; any other ending is a new failure. Exact twins
-    must pin it, or two tiers that fail the same new way would read as the
-    known gap.
+    Any other ending of any backend is a new failure.
     """
-    if meta.expected_molt_returncode is not None:
-        endings = []
-        for name, outcome in sorted(per_backend.items()):
-            stdout = outcome.stdout
-            digest = (
-                None
-                if stdout is None
-                else hashlib.sha256(
-                    stdout.encode("utf-8", errors="surrogateescape")
-                ).hexdigest()
-            )
-            if (
-                outcome.returncode != meta.expected_molt_returncode
-                or digest != meta.expected_molt_stdout_sha256
-            ):
-                endings.append(
-                    f"{name} exited {outcome.returncode} with stdout "
-                    f"{stdout!r:.120} (sha256 {digest})"
-                )
-        if endings:
-            return "pinned_outcome_mismatch", (
-                f"the pin is exit {meta.expected_molt_returncode} with stdout "
-                f"sha256 {meta.expected_molt_stdout_sha256}; " + "; ".join(endings)
-            )
-        return None
-    if meta.expect_molt_fail and any(
-        compat_backends.exact_twins(first, second)
-        for first in per_backend
-        for second in per_backend
-        if first < second
-    ):
-        return "unpinned_expected_failure", (
-            "an expected failure compared as exact twins must pin how Molt fails "
-            "(expect_molt_returncode and expect_molt_stdout_sha256)"
+    endings = {
+        name: test_policy.Ending(
+            outcome.returncode,
+            None
+            if outcome.stdout is None
+            else hashlib.sha256(
+                outcome.stdout.encode("utf-8", errors="surrogateescape")
+            ).hexdigest(),
+            _error_line(outcome),
         )
-    return None
+        for name, outcome in sorted(per_backend.items())
+    }
+    wrong = [f"{name}: {end}" for name, end in endings.items() if end != mark.ending]
+    return f"the mark names {mark.ending}; {'; '.join(wrong)}" if wrong else None
 
 
 def diff_test(
@@ -4402,8 +4377,9 @@ def diff_test(
             return
         python_exe = _resolve_python_command(python_exe, budget=item_budget)
         meta = test_policy.parse_metadata(file_path)
-        expect_molt_fail = meta.expect_molt_fail
-        expect_fail_reason = meta.expected_failure_reason
+        mark = meta.expected_failure
+        expect_molt_fail = mark is not None
+        expect_fail_reason = None if mark is None else mark.reason
         record["expect_molt_fail"] = expect_molt_fail
         record["expected_failure_reason"] = expect_fail_reason
         try:
@@ -4501,11 +4477,9 @@ def diff_test(
                     else image_route.ImageEnd.UNEXPECTED_PASS,
                 )
             if reason_tag == "xfail":
-                reason_text = expect_fail_reason or "expected dynamic-semantics gap"
-                print(f"[XFAIL] {file_path} ({reason_text})")
+                print(f"[XFAIL] {file_path} ({expect_fail_reason})")
             elif reason_tag == "xpass":
-                reason_text = expect_fail_reason or "expected dynamic-semantics gap"
-                print(f"[XPASS] {file_path} ({reason_text})")
+                print(f"[XPASS] {file_path} ({expect_fail_reason})")
 
         if cpython.guard_signal is not None:
             record["guard_signal"] = cpython.guard_signal
@@ -4783,18 +4757,14 @@ def diff_test(
             record["reason_tag"] = "cross_backend_divergence"
             return
         # A marked program that agrees with CPython is an unexpected pass.
-        pin_failure = (
-            _expected_failure_pin_failure(meta, per_backend)
-            if differing_backends
-            else None
-        )
-        if pin_failure is not None:
-            tag, detail = pin_failure
-            print(f"[FAIL] {file_path} {tag.upper().replace('_', ' ')}")
-            print(f"  {detail}")
-            record["raw_status"] = record["resolved_status"] = "fail"
-            record["reason_tag"] = tag
-            return
+        if mark is not None and differing_backends:
+            mismatch = _ending_mismatch(mark, per_backend)
+            if mismatch is not None:
+                print(f"[FAIL] {file_path} PINNED OUTCOME MISMATCH")
+                print(f"  {mismatch}")
+                record["raw_status"] = record["resolved_status"] = "fail"
+                record["reason_tag"] = "pinned_outcome_mismatch"
+                return
 
         if differing_backends:
             return _finalize_status("fail")

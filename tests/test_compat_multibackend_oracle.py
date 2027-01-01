@@ -876,6 +876,15 @@ def test_requested_differential_receipt_cannot_fail_silently(
 # ---------------------------------------------------------------------------
 
 
+# A mark whose ending no outcome of these tests has.
+_SEMANTIC_GAP = (
+    "# MOLT_META: expect_fail=molt expect_fail_reason=semantic_gap "
+    "expect_molt_error=none expect_molt_returncode=3 expect_molt_stdout_sha256="
+    + hashlib.sha256(b"").hexdigest()
+    + "\nprint(42)\n"
+)
+
+
 def _outcome(stdout, rc=0, stderr=""):
     return compat_backends.BackendResult(stdout=stdout, stderr=stderr, returncode=rc)
 
@@ -1759,7 +1768,7 @@ def test_timeout_cannot_be_xfailed_even_with_other_backend_divergence(
     backend, fake_test_file, install_fake_registry, monkeypatch
 ):
     fake_test_file.write_text(
-        "# MOLT_META: expect_fail=molt expect_fail_reason=semantic_gap\nprint(42)\n",
+        _SEMANTIC_GAP,
         encoding="utf-8",
     )
     targets = ("native", "wasm", "llvm")
@@ -1809,7 +1818,7 @@ def test_missing_target_is_not_pass_or_expected_semantic_failure(
     native_output, fake_test_file, install_fake_registry, monkeypatch
 ):
     fake_test_file.write_text(
-        "# MOLT_META: expect_fail=molt expect_fail_reason=semantic_gap\nprint(42)\n",
+        _SEMANTIC_GAP,
         encoding="utf-8",
     )
     registry, _ = install_fake_registry(
@@ -1836,7 +1845,7 @@ def test_cpython_timeout_cannot_become_semantic_parity(
     fake_test_file, install_fake_registry, monkeypatch
 ):
     fake_test_file.write_text(
-        "# MOLT_META: expect_fail=molt expect_fail_reason=semantic_gap\nprint(42)\n",
+        _SEMANTIC_GAP,
         encoding="utf-8",
     )
     registry, native_contexts = install_fake_registry(
@@ -1924,7 +1933,7 @@ def test_infrastructure_failure_is_not_semantic_or_oom_evidence(
     backend, build_failed, fake_test_file, install_fake_registry, monkeypatch, capsys
 ):
     fake_test_file.write_text(
-        "# MOLT_META: expect_fail=molt expect_fail_reason=semantic_gap\nprint(42)\n",
+        _SEMANTIC_GAP,
         encoding="utf-8",
     )
     targets = ("native", "wasm", "llvm")
@@ -1960,7 +1969,7 @@ def test_guest_cleanup_failure_cannot_be_hidden_by_xfail(
     backend, fake_test_file, install_fake_registry, monkeypatch, tmp_path
 ):
     fake_test_file.write_text(
-        "# MOLT_META: expect_fail=molt expect_fail_reason=semantic_gap\nprint(42)\n",
+        _SEMANTIC_GAP,
         encoding="utf-8",
     )
     lease = SimpleNamespace(
@@ -2386,7 +2395,7 @@ def test_operator_signal_stops_case_before_semantic_overlay_or_next_backend(
     backend, build_failed, fake_test_file, install_fake_registry, monkeypatch
 ):
     fake_test_file.write_text(
-        "# MOLT_META: expect_fail=molt expect_fail_reason=semantic_gap\nprint(42)\n",
+        _SEMANTIC_GAP,
         encoding="utf-8",
     )
     interrupted = compat_backends.BackendResult(
@@ -2635,7 +2644,7 @@ def test_native_child_failure_is_reported_once_without_recovery(
 
 _PINNED_SIGPIPE = (
     "# MOLT_META: expect_fail=molt expect_fail_reason=sigpipe_default_disposition "
-    "expect_molt_returncode=-13 expect_molt_stdout_sha256="
+    "expect_molt_error=none expect_molt_returncode=-13 expect_molt_stdout_sha256="
     + hashlib.sha256(b"").hexdigest()
     + "\nprint(42)\n"
 )
@@ -2686,7 +2695,7 @@ def test_closed_stderr_start_with_the_keeper_bug_in_the_jit_tier_fails(
     # closed_stderr_start.py if the JIT child refused to start (v3: exit 125).
     source = (
         "# MOLT_META: expect_fail=molt expect_fail_reason=closed_stderr_reused_by_runtime"
-        " expect_molt_returncode=0 expect_molt_stdout_sha256="
+        " expect_molt_error=none expect_molt_returncode=0 expect_molt_stdout_sha256="
         + hashlib.sha256(b"rc 0\nchild ran, stderr open\n").hexdigest()
         + "\nprint(42)\n"
     )
@@ -2716,26 +2725,24 @@ def test_twins_that_end_the_pinned_way_are_the_expected_failure(
     assert (record["resolved_status"], record["reason_tag"]) == ("pass", "xfail")
 
 
-@pytest.mark.parametrize("targets", [("native", "jit"), ("native",)])
-def test_an_expected_failure_needs_a_pin_only_under_exact_twins(
-    targets, fake_test_file, install_fake_registry
+@pytest.mark.parametrize(
+    "stdout, stderr, returncode, tag",
+    [
+        ("", "", -11, "pinned_outcome_mismatch"),
+        ("", "ImportError: gone", -13, "pinned_outcome_mismatch"),
+        ("BrokenPipeError\n", "", 0, "xpass"),
+    ],
+)
+def test_a_mark_accepts_no_other_ending_of_one_backend(
+    stdout, stderr, returncode, tag, fake_test_file, install_fake_registry
 ):
-    fake_test_file.write_text(
-        "# MOLT_META: expect_fail=molt expect_fail_reason=semantic_gap\nprint(42)\n",
-        encoding="utf-8",
-    )
-    failing = compat_backends.BackendResult("", "", -13)
+    fake_test_file.write_text(_PINNED_SIGPIPE, encoding="utf-8")
     install_fake_registry(
-        {name: failing for name in targets}, cpython=("BrokenPipeError\n", "", 0)
+        {"native": compat_backends.BackendResult(stdout, stderr, returncode)},
+        cpython=("BrokenPipeError\n", "", 0),
     )
-    record = _diff(fake_test_file, targets=targets)
-    if len(targets) == 2:
-        assert (record["resolved_status"], record["reason_tag"]) == (
-            "fail",
-            "unpinned_expected_failure",
-        )
-    else:
-        assert (record["resolved_status"], record["reason_tag"]) == ("pass", "xfail")
+    record = _diff(fake_test_file)
+    assert (record["resolved_status"], record["reason_tag"]) == ("fail", tag)
 
 
 def test_a_divergence_between_any_backends_cannot_be_xfailed(
@@ -2744,7 +2751,7 @@ def test_a_divergence_between_any_backends_cannot_be_xfailed(
     # As a timeout cannot (test_timeout_cannot_be_xfailed_...): two backends
     # that disagree are never the expected Molt-versus-CPython gap.
     fake_test_file.write_text(
-        "# MOLT_META: expect_fail=molt expect_fail_reason=semantic_gap\nprint(42)\n",
+        _SEMANTIC_GAP,
         encoding="utf-8",
     )
     install_fake_registry(

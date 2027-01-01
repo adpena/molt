@@ -26,7 +26,7 @@ OPEN_ID, OTHER_OPEN_ID = sorted(
 FIXED_ID = min(
     key for key, state in findings.FINDING_STATES.items() if state == "fixed"
 )
-PIN = "expect_molt_returncode=1 expect_molt_stdout_sha256=" + "0" * 64
+PIN = "expect_molt_error=none expect_molt_returncode=1 expect_molt_stdout_sha256=" + "0" * 64
 
 LEDGER = """# Ledger
 
@@ -130,8 +130,8 @@ def test_a_finding_program_names_its_open_finding_and_pins_its_failure(
         f"expect_fail=molt expect_fail_reason=open_finding finding={OPEN_ID} {PIN}",
     )
 
-    assert metadata.expect_molt_fail
-    assert metadata.finding == OPEN_ID
+    assert metadata.expected_failure is not None
+    assert metadata.expected_failure.finding == OPEN_ID
     assert metadata.as_record()["finding"] == OPEN_ID
 
 
@@ -152,7 +152,7 @@ def test_a_finding_program_names_its_open_finding_and_pins_its_failure(
         ),
         (
             f"expect_fail=molt expect_fail_reason=open_finding finding={OPEN_ID}",
-            "pins how Molt fails",
+            "must be declared together",
         ),
     ],
 )
@@ -266,7 +266,8 @@ def test_the_repository_projection_reads_finding_programs_and_its_lane() -> None
     assert programs, "the import-system pilot pins its finding programs"
     for citation in programs:
         metadata = test_policy.parse_metadata(finding_coverage.ROOT / citation.test)
-        assert metadata.finding == citation.finding
+        assert metadata.expected_failure is not None
+        assert metadata.expected_failure.finding == citation.finding
     assert (
         finding_coverage.project(cited, lanes=finding_coverage.lane_cases()).problems
         == ()

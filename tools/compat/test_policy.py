@@ -23,6 +23,7 @@ import tokenize
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote
 
 from molt.file_hashing import content_change_time_ns
 from molt.file_publication import (
@@ -61,6 +62,7 @@ _METADATA_KEYS = frozenset(
         "backends",
         "expect_fail",
         "expect_fail_reason",
+        "expect_molt_error",
         "expect_molt_returncode",
         "expect_molt_stdout_sha256",
         "finding",
@@ -132,21 +134,40 @@ def parse_version(value: str) -> tuple[int, int]:
 
 
 @dataclass(frozen=True, slots=True)
+class Ending:
+    """How one program ended.
+
+    ``stdout_sha256`` is None for a program that was not built, and ``error`` is
+    its ``comparison.error_line``, None for an empty stderr.
+    """
+
+    returncode: int
+    stdout_sha256: str | None
+    error: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ExpectedFailure:
+    """A strict mark: Molt fails today, and it fails in exactly this way.
+
+    Every backend must end with this ending. Another ending is a new failure, so
+    no mark exists without one.
+    """
+
+    reason: str
+    ending: Ending
+    # The open ledger row (tests/findings) that owns this failure; set exactly
+    # when the reason is OPEN_FINDING_REASON.
+    finding: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class TestMetadata:
     """Exact typed policy carried by one differential source file."""
 
     source_role: str = "program"
     verification_scope: str = CPYTHON_EQUIVALENCE_SCOPE
-    expect_molt_fail: bool = False
-    expected_failure_reason: str | None = None
-    # The exact way Molt is expected to fail: every backend must end with this
-    # exit status and this stdout (SHA-256), or the expected failure is a new
-    # failure. Exact twins (native, jit) need the pin.
-    expected_molt_returncode: int | None = None
-    expected_molt_stdout_sha256: str | None = None
-    # The open ledger row (tests/findings) that owns this
-    # expected failure; set exactly when the reason is OPEN_FINDING_REASON.
-    finding: str | None = None
+    expected_failure: ExpectedFailure | None = None
     min_python: tuple[int, int] | None = None
     max_python: tuple[int, int] | None = None
     platforms: frozenset[str] = frozenset()
@@ -169,14 +190,14 @@ class TestMetadata:
             record["source_role"] = self.source_role
         if self.verification_scope != CPYTHON_EQUIVALENCE_SCOPE:
             record["verified_subset_scope"] = self.verification_scope
-        if self.expect_molt_fail:
+        if (mark := self.expected_failure) is not None:
             record["expect_fail"] = "molt"
-            record["expect_fail_reason"] = self.expected_failure_reason
-        if self.expected_molt_returncode is not None:
-            record["expect_molt_returncode"] = self.expected_molt_returncode
-            record["expect_molt_stdout_sha256"] = self.expected_molt_stdout_sha256
-        if self.finding is not None:
-            record["finding"] = self.finding
+            record["expect_fail_reason"] = mark.reason
+            record["expect_molt_returncode"] = mark.ending.returncode
+            record["expect_molt_stdout_sha256"] = mark.ending.stdout_sha256
+            record["expect_molt_error"] = mark.ending.error
+            if mark.finding is not None:
+                record["finding"] = mark.finding
         if self.min_python is not None:
             record["min_py"] = f"{self.min_python[0]}.{self.min_python[1]}"
         if self.max_python is not None:
@@ -344,6 +365,53 @@ def _enum_values(
     return values
 
 
+def _expected_failure(raw: dict[str, tuple[str, ...]]) -> ExpectedFailure | None:
+    """The strict expected-failure mark of one declaration, complete or refused."""
+
+    def value(key: str) -> str | None:
+        return raw[key][0] if key in raw else None
+
+    expected = value("expect_fail")
+    reason = value("expect_fail_reason")
+    returncode = value("expect_molt_returncode")
+    stdout_sha256 = value("expect_molt_stdout_sha256")
+    error = value("expect_molt_error")
+    finding = value("finding")
+    if expected not in (None, "molt"):
+        raise ValueError("MOLT_META expect_fail must be exactly 'molt'")
+    if expected is reason is returncode is stdout_sha256 is error is finding is None:
+        return None
+    if None in (expected, reason, returncode, stdout_sha256, error):
+        raise ValueError(
+            "MOLT_META expect_fail=molt, expect_fail_reason, expect_molt_returncode, "
+            "expect_molt_stdout_sha256 and expect_molt_error must be declared "
+            "together: a mark names the exact way that Molt fails today"
+        )
+    assert reason is not None and returncode is not None
+    assert stdout_sha256 is not None and error is not None
+    if _REASON_RE.fullmatch(reason) is None:
+        raise ValueError("MOLT_META expect_fail_reason must be a lowercase identifier")
+    if _RETURNCODE_RE.fullmatch(returncode) is None:
+        raise ValueError("MOLT_META expect_molt_returncode must be an integer")
+    if _SHA256_RE.fullmatch(stdout_sha256) is None:
+        raise ValueError(
+            "MOLT_META expect_molt_stdout_sha256 must be 64 lowercase hex digits"
+        )
+    if (finding is not None) != (reason == OPEN_FINDING_REASON):
+        raise ValueError(
+            f"MOLT_META finding names the open ledger row of an "
+            f"expect_fail_reason={OPEN_FINDING_REASON} expected failure; declare "
+            "the two together"
+        )
+    if finding is not None and (problem := finding_problem(finding)):
+        raise ValueError(f"MOLT_META finding: {problem}")
+    # Percent-encoded, because a token has no space. ``none`` is an empty stderr.
+    line = None if error == "none" else unquote(error, errors="strict")
+    return ExpectedFailure(
+        reason, Ending(int(returncode), stdout_sha256, line), finding
+    )
+
+
 def parse_metadata(file_path: str | Path) -> TestMetadata:
     """Parse and validate one exact, typed ``MOLT_META`` declaration."""
 
@@ -391,50 +459,7 @@ def parse_metadata_bytes(path: Path, source_bytes: bytes) -> TestMetadata:
             + ", ".join(VERIFICATION_SCOPES)
         )
 
-    expect_values = raw.get("expect_fail", ())
-    reason_values = raw.get("expect_fail_reason", ())
-    if bool(expect_values) != bool(reason_values):
-        raise ValueError(
-            "MOLT_META expect_fail=molt and expect_fail_reason must be declared together"
-        )
-    if expect_values and expect_values != ("molt",):
-        raise ValueError("MOLT_META expect_fail must be exactly 'molt'")
-    reason = reason_values[0] if reason_values else None
-    if reason is not None and _REASON_RE.fullmatch(reason) is None:
-        raise ValueError("MOLT_META expect_fail_reason must be a lowercase identifier")
-    returncode_values = raw.get("expect_molt_returncode", ())
-    stdout_values = raw.get("expect_molt_stdout_sha256", ())
-    if bool(returncode_values) != bool(stdout_values):
-        raise ValueError(
-            "MOLT_META expect_molt_returncode and expect_molt_stdout_sha256 must be "
-            "declared together"
-        )
-    if returncode_values and not expect_values:
-        raise ValueError(
-            "MOLT_META expect_molt_returncode pins an expected failure; declare "
-            "expect_fail=molt with it"
-        )
-    if returncode_values and _RETURNCODE_RE.fullmatch(returncode_values[0]) is None:
-        raise ValueError("MOLT_META expect_molt_returncode must be an integer")
-    if stdout_values and _SHA256_RE.fullmatch(stdout_values[0]) is None:
-        raise ValueError(
-            "MOLT_META expect_molt_stdout_sha256 must be 64 lowercase hex digits"
-        )
-    finding_values = raw.get("finding", ())
-    if bool(finding_values) != (reason == OPEN_FINDING_REASON):
-        raise ValueError(
-            f"MOLT_META finding names the open ledger row of an "
-            f"expect_fail_reason={OPEN_FINDING_REASON} expected failure; declare "
-            "the two together"
-        )
-    if finding_values:
-        if problem := finding_problem(finding_values[0]):
-            raise ValueError(f"MOLT_META finding: {problem}")
-        if not returncode_values:
-            raise ValueError(
-                "MOLT_META finding pins how Molt fails today; declare "
-                "expect_molt_returncode and expect_molt_stdout_sha256 with it"
-            )
+    expected_failure = _expected_failure(raw)
 
     min_python = parse_version(raw["min_py"][0]) if "min_py" in raw else None
     max_python = parse_version(raw["max_py"][0]) if "max_py" in raw else None
@@ -472,13 +497,7 @@ def parse_metadata_bytes(path: Path, source_bytes: bytes) -> TestMetadata:
     return TestMetadata(
         source_role=source_role,
         verification_scope=scope,
-        expect_molt_fail=bool(expect_values),
-        expected_failure_reason=reason,
-        expected_molt_returncode=(
-            int(returncode_values[0]) if returncode_values else None
-        ),
-        expected_molt_stdout_sha256=stdout_values[0] if stdout_values else None,
-        finding=finding_values[0] if finding_values else None,
+        expected_failure=expected_failure,
         min_python=min_python,
         max_python=max_python,
         platforms=frozenset(platforms),
@@ -957,7 +976,7 @@ def _load_source(
     metadata = parse_metadata_bytes(path, raw)
     if (
         metadata.verification_scope != CPYTHON_EQUIVALENCE_SCOPE
-        and not metadata.expect_molt_fail
+        and metadata.expected_failure is None
     ):
         raise ValueError(
             "verified-subset scope exclusion must remain an explicit "
@@ -1155,8 +1174,12 @@ def project_prepared_coordinate(
                 applicable=reason is None,
                 exclusion_reason=reason,
                 verification_scope=metadata.verification_scope,
-                expect_molt_fail=metadata.expect_molt_fail,
-                expected_failure_reason=metadata.expected_failure_reason,
+                expect_molt_fail=metadata.expected_failure is not None,
+                expected_failure_reason=(
+                    None
+                    if metadata.expected_failure is None
+                    else metadata.expected_failure.reason
+                ),
             )
         )
     projected.sort(key=lambda item: item.path)

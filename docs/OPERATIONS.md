@@ -513,10 +513,13 @@ that is documented by vision/break-policy constraints.
 ```bash
 # 1) Declare the policy on the differential source itself:
 #    # MOLT_META: verified_subset_scope=dynamic_execution_policy \
-#    #   expect_fail=molt expect_fail_reason=too_dynamic_policy
+#    #   expect_fail=molt expect_fail_reason=too_dynamic_policy \
+#    #   expect_molt_returncode=<n> expect_molt_stdout_sha256=<digest> \
+#    #   expect_molt_error=<percent-encoded error line, or none>
 #
 # 2) Run the differential lane as normal. The shared typed policy converts a
-#    Molt failure to XFAIL only when CPython passes and the source marker applies.
+#    Molt failure to XFAIL only when CPython passes and Molt ends exactly as the
+#    marker says. A marker without an ending does not load.
 uv run python -u tests/molt_diff.py tests/differential/basic/exec_locals_mapping.py
 
 # 3) XPASS is a failure; remove the source-local expected-failure pair when Molt

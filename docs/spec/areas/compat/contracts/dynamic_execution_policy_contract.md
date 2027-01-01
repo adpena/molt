@@ -136,6 +136,9 @@ A compiled program does not contain it.
 - Each differential test that relies on intentionally unsupported dynamism
   declares the complete policy at its source:
   `# MOLT_META: verified_subset_scope=dynamic_execution_policy expect_fail=molt expect_fail_reason=too_dynamic_policy`.
+  The same line names the ending of Molt with `expect_molt_returncode`,
+  `expect_molt_stdout_sha256` and `expect_molt_error` (the exception line, percent-encoded,
+  or `none`). A mark without an ending does not load.
 - `tools/compat/test_policy.py` is the canonical parser and projection authority;
   consumers discover the scope through `verification_scope_paths(...)` rather
   than maintaining path manifests.

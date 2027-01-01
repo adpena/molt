@@ -24,12 +24,17 @@ def _source(tmp_path: Path, metadata: str, *, name: str = "case.py") -> Path:
     return path
 
 
+_EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
+
+
 def test_metadata_is_one_frozen_typed_value(tmp_path: Path) -> None:
     metadata = test_policy.parse_metadata(
         _source(
             tmp_path,
             "verified_subset_scope=capability_policy "
             "expect_fail=molt expect_fail_reason=requires_ffi "
+            f"expect_molt_returncode=1 expect_molt_stdout_sha256={_EMPTY_SHA256} "
+            "expect_molt_error=ValueError:%20a%2Cb%3D%25 "
             "min_py=3.15 max_py=3.100 platforms=posix "
             "architectures=aarch64,x86_64 backends=llvm,native "
             "stdout=pyperformance stderr=exception_signature stdlib_profile=full",
@@ -38,8 +43,7 @@ def test_metadata_is_one_frozen_typed_value(tmp_path: Path) -> None:
 
     assert metadata == test_policy.TestMetadata(
         verification_scope="capability_policy",
-        expect_molt_fail=True,
-        expected_failure_reason="requires_ffi",
+        expected_failure=test_policy.ExpectedFailure("requires_ffi", test_policy.Ending(1, _EMPTY_SHA256, "ValueError: a,b=%")),
         min_python=(3, 15),
         max_python=(3, 100),
         platforms=frozenset({"posix"}),
@@ -142,7 +146,7 @@ def test_static_class_annotation_corpora_have_exact_version_admission(
     assert reason == (
         f"min_py {minimum[0]}.{minimum[1]}" if version < minimum else None
     )
-    assert not metadata.expect_molt_fail
+    assert metadata.expected_failure is None
 
 
 def test_version_projection_ignores_unselected_backend_coordinate() -> None:
@@ -178,7 +182,12 @@ def test_version_projection_ignores_unselected_backend_coordinate() -> None:
         ("expect_fail=molt", "must be declared together"),
         ("expect_fail_reason=compiler_gap", "must be declared together"),
         ("expect_fail=python expect_fail_reason=compiler_gap", "exactly 'molt'"),
-        ("expect_fail=molt expect_fail_reason=Bad-Reason", "lowercase identifier"),
+        ("expect_fail=molt expect_fail_reason=gap", "must be declared together"),
+        (
+            "expect_fail=molt expect_fail_reason=Bad-Reason expect_molt_returncode=1 "
+            f"expect_molt_stdout_sha256={_EMPTY_SHA256} expect_molt_error=none",
+            "lowercase identifier",
+        ),
         ("min_py=3.14 max_py=3.13", "must not exceed"),
         ("platforms=unix", "unknown values"),
         ("platforms=linux,posix", "platforms=posix must not duplicate"),
@@ -903,19 +912,16 @@ def test_invalid_fixture_role_or_policy_override_fails_closed(tmp_path, declarat
         test_policy.parse_metadata(path)
 
 
-_EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
-
-
 def test_an_expected_failure_pins_the_exact_molt_outcome(tmp_path: Path) -> None:
     path = _source(
         tmp_path,
         "expect_fail=molt expect_fail_reason=sigpipe_default_disposition "
-        f"expect_molt_returncode=-13 expect_molt_stdout_sha256={_EMPTY_SHA256}",
+        f"expect_molt_returncode=-13 expect_molt_stdout_sha256={_EMPTY_SHA256} "
+        "expect_molt_error=none",
     )
     meta = test_policy.parse_metadata(path)
-    assert (meta.expected_molt_returncode, meta.expected_molt_stdout_sha256) == (
-        -13,
-        _EMPTY_SHA256,
+    assert meta.expected_failure == test_policy.ExpectedFailure(
+        "sigpipe_default_disposition", test_policy.Ending(-13, _EMPTY_SHA256, None)
     )
     assert meta.as_record()["expect_molt_returncode"] == -13
 
@@ -932,15 +938,19 @@ def test_an_expected_failure_pins_the_exact_molt_outcome(tmp_path: Path) -> None
             "together",
         ),
         (
+            f"expect_fail=molt expect_fail_reason=gap expect_molt_returncode=1 expect_molt_stdout_sha256={_EMPTY_SHA256}",
+            "together",
+        ),
+        (
             f"expect_fail=molt expect_fail_reason=gap expect_molt_stdout_sha256={_EMPTY_SHA256}",
             "together",
         ),
         (
-            f"expect_fail=molt expect_fail_reason=gap expect_molt_returncode=x expect_molt_stdout_sha256={_EMPTY_SHA256}",
+            f"expect_fail=molt expect_fail_reason=gap expect_molt_returncode=x expect_molt_stdout_sha256={_EMPTY_SHA256} expect_molt_error=none",
             "integer",
         ),
         (
-            "expect_fail=molt expect_fail_reason=gap expect_molt_returncode=0 expect_molt_stdout_sha256=ABC",
+            "expect_fail=molt expect_fail_reason=gap expect_molt_returncode=0 expect_molt_stdout_sha256=ABC expect_molt_error=none",
             "hex",
         ),
     ],
