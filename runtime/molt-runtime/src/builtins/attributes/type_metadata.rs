@@ -702,6 +702,11 @@ pub(crate) unsafe fn write_type_metadata(
                 );
                 return Err(());
             }
+            // The one store that a finished class takes: it changes no layout and no
+            // order. `typing.NamedTupleMeta` makes it for each class.
+            if class_bases_vec(value) == class_bases_vec(class_bases_bits(class)) {
+                return Ok(());
+            }
             return crate::builtins::types::class_set_base(py, class_bits, value);
         }
         if obj_from_bits(value)
