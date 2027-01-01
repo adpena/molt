@@ -32,7 +32,10 @@ Report = dict[str, Any]
 
 
 class ImageStage(StrEnum):
-    """The last stage that one program entered, in route order."""
+    """The last stage that one program entered, in route order.
+
+    The compiler reports the stages up to ``published``. How the program ended
+    is its ``ImageEnd``."""
 
     NONE = "none"
     ADMIT = "admit"
@@ -40,7 +43,40 @@ class ImageStage(StrEnum):
     SEAL = "seal"
     PUBLISHED = "published"
     JUDGED = "judged"
+
+
+class ImageEnd(StrEnum):
+    """How one program ended. Each selected program has exactly one."""
+
     EQUAL = "equal"
+    # CPython rejects the source, and Molt gives the same error.
+    SOURCE_REJECTED = "source_rejected"
+    # The guest ended as its expected-failure mark says.
+    EXPECTED_FAILURE = "expected_failure"
+    # The guest agrees with CPython, so its mark is wrong.
+    UNEXPECTED_PASS = "unexpected_pass"
+    DIFFERENT = "different"
+    GUEST_CRASH = "guest_crash"
+    GUEST_TIMEOUT = "guest_timeout"
+    # The guest ran, and nothing judged it.
+    NOT_COMPARED = "not_compared"
+    # The reply of the compiler.
+    REFUSED = "refused"
+    FAILED = "failed"
+    # The compiler gave no reply that holds.
+    BUILD_CRASH = "build_crash"
+    BUILD_TIMEOUT = "build_timeout"
+    INVALID_REPLY = "invalid_reply"
+    # The build request cannot state what the program declares.
+    UNSUPPORTED = "unsupported"
+    # No answer about the program.
+    MEMORY = "memory"
+    INTERRUPTED = "interrupted"
+    INFRASTRUCTURE = "infrastructure"
+    ITEM_TIMEOUT = "item_timeout"
+    NO_ORACLE = "no_oracle"
+    SKIPPED = "skipped"
+    NOT_RUN = "not_run"
 
 
 class Built(msgspec.Struct, tag="built", tag_field="status", frozen=True):
@@ -64,6 +100,7 @@ _EXIT = {Built: 0, Refused: 1, Failed: 2}
 
 class ImageRow(TypedDict):
     args: list[str]
+    end: str
     reached: str
     error: str | None
     build: dict[str, Any] | None
@@ -73,14 +110,54 @@ class ImageRow(TypedDict):
 class ImageObservation:
     """What the image route did with one program."""
 
-    reached: ImageStage
+    end: ImageEnd
+    reached: ImageStage = ImageStage.NONE
     args: tuple[str, ...] = ()
     error: str | None = None
     build: BuildReply | None = None
 
+    @classmethod
+    def of(cls, result: backends.BackendResult) -> ImageObservation:
+        """The observation of a finished result. A stop of the harness outranks
+        what the route saw, because the route did not see all of it."""
+        seen = result.image
+        built = seen or cls(
+            ImageEnd.INFRASTRUCTURE, error=result.detail or result.stderr
+        )
+        if result.infrastructure_failure is not None:
+            return replace(built, end=ImageEnd.INFRASTRUCTURE)
+        if result.guard_signal is not None:
+            return replace(built, end=ImageEnd.INTERRUPTED)
+        if result.timed_out:
+            if seen is None:
+                return replace(built, end=ImageEnd.ITEM_TIMEOUT)
+            return replace(
+                built,
+                end=ImageEnd.BUILD_TIMEOUT
+                if result.build_failed
+                else ImageEnd.GUEST_TIMEOUT,
+            )
+        if result.resource_failure is not None:
+            return replace(built, end=ImageEnd.MEMORY)
+        return built
+
+    def compared(
+        self, *, equal: bool, source_rejected: bool, crashed: bool
+    ) -> ImageObservation:
+        """The observation after the comparison with CPython."""
+        if equal:
+            end = ImageEnd.SOURCE_REJECTED if source_rejected else ImageEnd.EQUAL
+        elif self.end is ImageEnd.NOT_COMPARED:
+            end = ImageEnd.GUEST_CRASH if crashed else ImageEnd.DIFFERENT
+        else:
+            # A program with no guest keeps the reason why it has none.
+            return self
+        return replace(self, end=end)
+
     def row(self) -> ImageRow:
         return {
             "args": list(self.args),
+            "end": self.end.value,
             "reached": self.reached.value,
             "error": self.error,
             "build": msgspec.to_builtins(self.build),
@@ -101,15 +178,33 @@ def stage_counts(
     return counts
 
 
+def end_counts(rows: Iterable[ImageRow]) -> dict[str, int]:
+    """Programs for each end. Each row has one end, so the counts add up to the
+    number of rows."""
+    counts = Counter(row["end"] for row in rows)
+    return {end.value: counts[end.value] for end in ImageEnd if counts[end.value]}
+
+
+def failure_counts(rows: Iterable[ImageRow]) -> dict[str, int]:
+    """The ``failed`` programs for each stage that the compiler names."""
+    stages = (
+        (row["build"] or {})["stage"] for row in rows if row["end"] == ImageEnd.FAILED
+    )
+    return dict(Counter(stages).most_common())
+
+
 class RefusalCount(TypedDict):
     programs: int
     only: int
 
 
 def refusal_census(rows: Iterable[ImageRow]) -> dict[str, RefusalCount]:
-    """The programs that each refusal kind stops, and those that it alone stops."""
+    """The ``refused`` programs that each refusal kind stops, and those that it
+    alone stops. A program can have several kinds."""
     census: dict[str, RefusalCount] = {}
     for row in rows:
+        if row["end"] != ImageEnd.REFUSED:
+            continue
         build = row["build"] or {}
         causes = [*build.get("refusals", ()), *_image_refusals(build.get("image"))]
         kinds = {cause["kind"] for cause in causes} - {"image"}
@@ -154,7 +249,10 @@ class Toolchain:
 
 @contextmanager
 def toolchains(
-    keys: Iterable[ToolchainKey], python: str, env: Mapping[str, str]
+    keys: Iterable[ToolchainKey],
+    python: str,
+    env: Mapping[str, str],
+    build_profile: str,
 ) -> Generator[dict[ToolchainKey, Toolchain], None, None]:
     """One receipt for each key. The receipts live as long as the campaign.
 
@@ -171,7 +269,7 @@ def toolchains(
         for (profile, tier), group in steps.items():
             receipts = [root / f"{len(found) + at}.json" for at in range(len(group))]
             command = [python, "-m", "molt.cli", "internal-build-toolchain"]
-            command += ["--stdlib-profile", profile]
+            command += ["--stdlib-profile", profile, "--build-profile", build_profile]
             for key, receipt in zip(group, receipts, strict=True):
                 command += ["--output", str(receipt)]
                 command.append(f"--capabilities={key.capabilities}")
@@ -232,6 +330,8 @@ def _request(
         ],
         "lib_paths": [str(path) for path in external],
         "external_packages": sorted(packages),
+        # The compiler refuses a receipt of another profile.
+        "build_profile": context.build_profile,
         "stdlib_profile": context.stdlib_profile or DEFAULT_STDLIB_PROFILE,
     }
 
@@ -367,6 +467,7 @@ def _run_owned(
 
     def stop(
         reason: str,
+        end: ImageEnd,
         reply: BuildReply | None = None,
         failed: backends.BackendResult | None = None,
         rejection: str | None = None,
@@ -382,12 +483,12 @@ def _run_owned(
             else backends.TirObservation.refused(reason)
             if rejection is None
             else backends.TirObservation.rejected_source(),
-            image=ImageObservation(_reached(reply), context.args, reason, reply),
+            image=ImageObservation(end, _reached(reply), context.args, reason, reply),
         )
 
     if context.include_modules:
         # The build request names no module. Never drop the declaration.
-        return stop("the build request cannot include modules")
+        return stop("the build request cannot include modules", ImageEnd.UNSUPPORTED)
     toolchain = toolchains[
         ToolchainKey.select(context.environment, context.capabilities)
     ]
@@ -408,11 +509,16 @@ def _run_owned(
     }
     reply = _build(request, toolchain, context, temporary)
     if isinstance(reply, backends.BackendResult):
-        return stop(reply.detail, failed=reply)
+        # The compiler exits with the status of its reply, and with no other.
+        answered = reply.returncode in _EXIT.values()
+        end = ImageEnd.INVALID_REPLY if answered else ImageEnd.BUILD_CRASH
+        return stop(reply.detail, end, failed=reply)
     if isinstance(reply, Refused):
-        return stop(_explain(reply), reply, rejection=_rejection(reply))
+        return stop(
+            _explain(reply), ImageEnd.REFUSED, reply, rejection=_rejection(reply)
+        )
     if isinstance(reply, Failed):
-        return stop(_explain(reply), reply)
+        return stop(_explain(reply), ImageEnd.FAILED, reply)
     stage = _reached(reply)
     result = backends._guarded_run(
         [str(executable), *context.args],
@@ -441,5 +547,7 @@ def _run_owned(
         ):
             stage = ImageStage.JUDGED
     return replace(
-        result, tir=tir, image=ImageObservation(stage, context.args, None, reply)
+        result,
+        tir=tir,
+        image=ImageObservation(ImageEnd.NOT_COMPARED, stage, context.args, None, reply),
     )

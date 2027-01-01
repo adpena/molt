@@ -187,19 +187,25 @@ compares the guest with CPython as each test asks. Such a build writes no TIR.
 It links the objects of the compiled library, which the toolchain step makes
 once for a compiler, a target and a pinned Lib, so a program compiles only its
 own modules. Use it to run many programs and to find what the route refuses.
-`image.refusals` of the summary has, for each refusal kind, the programs that it
-stops (`programs`) and those that nothing else stops (`only`). This mode proves
-the image route. It is no verdict on a compiler that a user still runs.
+The guest gets the `--build-profile` of the run. This mode proves the image
+route. It is no verdict on a compiler that a user still runs.
 
 The selection includes the flagship programs. CPython, the guest and the judge
 get the same arguments and package directories, and the row records the
 arguments. The sample always keeps a program that the list names on its own.
 
-Each program has one typed `image` row in `item_results`. `reached` names the
-last stage that it entered: `none`, `admit`, `image_bind`, `seal`, `published`,
-`judged` or `equal`. The compiler's reply stays in the row unchanged, with
-every refusal. The summary counts programs and modules for each stage in
-`tir.stages`. A refused program is uncalibrated, and the run is red. It is never
+Each selected program has one typed `image` row in `item_results`. Its `end` is
+one member of `ImageEnd` (`tools/compat/image_route.py`): for example `equal`,
+`different`, `refused`, `build_timeout` or `not_run`. `image.ends` of the summary
+counts them, and the counts add up to the selected programs. A source that
+CPython and Molt reject alike ends as `source_rejected` and counts as no
+refusal. `image.refusals` has, for each refusal kind, the `refused` programs that
+it stops (`programs`) and those that nothing else stops (`only`).
+`image.failures` has the `failed` programs for each stage that the compiler
+names. `reached` of the row names the last stage that the program entered:
+`none`, `admit`, `image_bind`, `seal`, `published` or `judged`. The compiler's
+reply stays in the row unchanged, with every refusal. `image.stages` counts
+programs and modules for each stage. A refused program is uncalibrated, and the run is red. It is never
 an expected failure. A guest that ran and gave another output than CPython
 fails, even if the judge refused.
 
