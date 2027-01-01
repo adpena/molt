@@ -80,64 +80,10 @@ pub(crate) fn molt_repr_from_obj_attached_body(_py: &crate::PyToken<'_>, val_bit
 }
 
 fn ascii_escape(bytes: &[u8]) -> String {
-    // SIMD fast path: if entire string is ASCII, return as-is (common case)
-    if bytes.is_ascii() {
-        return String::from_utf8(bytes.to_vec()).expect("ASCII prefix");
-    }
-    // Find the first non-ASCII byte using SIMD scan, copy the safe prefix in bulk
-    let mut first_non_ascii = 0usize;
-
-    #[cfg(target_arch = "aarch64")]
-    {
-        unsafe {
-            use std::arch::aarch64::*;
-            let high_bit = vdupq_n_u8(0x80);
-            while first_non_ascii + 16 <= bytes.len() {
-                let chunk = vld1q_u8(bytes.as_ptr().add(first_non_ascii));
-                let is_non_ascii = vandq_u8(chunk, high_bit);
-                if vmaxvq_u8(is_non_ascii) != 0 {
-                    break;
-                }
-                first_non_ascii += 16;
-            }
-        }
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    {
-        unsafe {
-            use std::arch::x86_64::*;
-            while first_non_ascii + 16 <= bytes.len() {
-                let chunk = _mm_loadu_si128(bytes.as_ptr().add(first_non_ascii) as *const __m128i);
-                let mask = _mm_movemask_epi8(chunk) as u32; // high bit of each byte
-                if mask != 0 {
-                    break;
-                }
-                first_non_ascii += 16;
-            }
-        }
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    {
-        unsafe {
-            use std::arch::wasm32::*;
-            let high_bit = u8x16_splat(0x80);
-            while first_non_ascii + 16 <= bytes.len() {
-                let chunk = v128_load(bytes.as_ptr().add(first_non_ascii) as *const v128);
-                let has_high = v128_and(chunk, high_bit);
-                if u8x16_bitmask(has_high) != 0 {
-                    break;
-                }
-                first_non_ascii += 16;
-            }
-        }
-    }
-
-    while first_non_ascii < bytes.len() && bytes[first_non_ascii].is_ascii() {
-        first_non_ascii += 1;
-    }
-
+    let first_non_ascii = bytes
+        .iter()
+        .position(|byte| !byte.is_ascii())
+        .unwrap_or(bytes.len());
     let mut out = String::with_capacity(bytes.len());
     // Copy the all-ASCII prefix in bulk
     out.push_str(std::str::from_utf8(&bytes[..first_non_ascii]).expect("ASCII prefix"));

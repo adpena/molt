@@ -198,3 +198,33 @@ fn replace_byte_simd128(buf: &mut [u8], needle: u8, repl: u8) -> usize {
     }
     blocks.len() * 16
 }
+
+#[cfg(test)]
+mod kernel_tests {
+    use super::*;
+
+    #[test]
+    fn each_replace_kernel_matches_its_scalar_twin() {
+        const NEEDLE: u8 = 0x80;
+        crate::kernel_cases::for_each_case(&[0x00, 0x7f, NEEDLE, 0xff], |_, bytes| {
+            let mut expected = [0u8; 80];
+            let expected = &mut expected[..bytes.len()];
+            expected.copy_from_slice(bytes);
+            replace_byte_scalar(expected, NEEDLE, 0x21);
+            let mut replaced = [0u8; 80];
+            let replaced = &mut replaced[..bytes.len()];
+            replaced.copy_from_slice(bytes);
+            replace_byte(replaced, NEEDLE, 0x21);
+            assert_eq!(replaced, expected, "{bytes:x?}");
+            #[cfg(target_arch = "x86_64")]
+            {
+                // The dispatch above takes AVX2 where the processor has it.
+                replaced.copy_from_slice(bytes);
+                // SAFETY: the x86-64 baseline has SSE2.
+                let done = unsafe { replace_byte_sse2(replaced, NEEDLE, 0x21) };
+                replace_byte_scalar(&mut replaced[done..], NEEDLE, 0x21);
+                assert_eq!(replaced, expected, "{bytes:x?}");
+            }
+        });
+    }
+}

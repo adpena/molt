@@ -3281,3 +3281,24 @@ pub(crate) unsafe fn dict_wipe_module_names(py: &PyToken<'_>, ptr: *mut u8) {
 }
 
 include!("../../attached_exports_generated/object/ops/dict_set_tables.rs");
+
+#[cfg(test)]
+mod kernel_tests {
+    use super::*;
+
+    #[test]
+    fn each_byte_equality_kernel_matches_slice_equality() {
+        crate::kernel_cases::for_each_case(&[0x00, 0x7f, 0x80, 0xff], |a, b| {
+            let (left, right, len) = (a.as_ptr(), b.as_ptr(), a.len());
+            // SAFETY: both pointers are valid for `len` bytes.
+            let equal = unsafe { simd_bytes_eq(left, right, len) };
+            assert_eq!(equal, a == b, "{a:x?} {b:x?}");
+            // The dispatch above takes AVX2 where the processor has it.
+            #[cfg(target_arch = "x86_64")]
+            // SAFETY: as above, and the x86-64 baseline has SSE2.
+            let sse2 = unsafe { simd_bytes_eq_sse2(left, right, len) };
+            #[cfg(target_arch = "x86_64")]
+            assert_eq!(sse2, a == b, "{a:x?} {b:x?}");
+        });
+    }
+}

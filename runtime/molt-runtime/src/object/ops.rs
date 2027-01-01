@@ -1164,7 +1164,7 @@ pub(super) fn simd_find_first_mismatch(lhs: &[u64], rhs: &[u64]) -> usize {
     {
         return unsafe { find_first_mismatch_wasm32(lhs, rhs, len) };
     }
-    find_first_mismatch_scalar(lhs, rhs, len)
+    find_first_mismatch_scalar(lhs, rhs, 0, len)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1184,22 +1184,12 @@ unsafe fn find_first_mismatch_wasm32(lhs: &[u64], rhs: &[u64], len: usize) -> us
             }
             i += 2;
         }
-        for j in i..len {
-            if lhs[j] != rhs[j] {
-                return j;
-            }
-        }
-        len
+        find_first_mismatch_scalar(lhs, rhs, i, len)
     }
 }
 
-fn find_first_mismatch_scalar(lhs: &[u64], rhs: &[u64], len: usize) -> usize {
-    for i in 0..len {
-        if lhs[i] != rhs[i] {
-            return i;
-        }
-    }
-    len
+fn find_first_mismatch_scalar(lhs: &[u64], rhs: &[u64], from: usize, len: usize) -> usize {
+    (from..len).find(|&i| lhs[i] != rhs[i]).unwrap_or(len)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1222,13 +1212,7 @@ unsafe fn find_first_mismatch_sse2(lhs: &[u64], rhs: &[u64], len: usize) -> usiz
             }
             i += 2;
         }
-        // Remainder
-        for j in i..len {
-            if lhs[j] != rhs[j] {
-                return j;
-            }
-        }
-        len
+        find_first_mismatch_scalar(lhs, rhs, i, len)
     }
 }
 
@@ -1268,12 +1252,7 @@ unsafe fn find_first_mismatch_avx2(lhs: &[u64], rhs: &[u64], len: usize) -> usiz
             }
             i += 2;
         }
-        for j in i..len {
-            if lhs[j] != rhs[j] {
-                return j;
-            }
-        }
-        len
+        find_first_mismatch_scalar(lhs, rhs, i, len)
     }
 }
 
@@ -1298,12 +1277,27 @@ unsafe fn find_first_mismatch_neon(lhs: &[u64], rhs: &[u64], len: usize) -> usiz
             }
             i += 2;
         }
-        for j in i..len {
-            if lhs[j] != rhs[j] {
-                return j;
-            }
-        }
-        len
+        find_first_mismatch_scalar(lhs, rhs, i, len)
+    }
+}
+
+#[cfg(test)]
+mod kernel_tests {
+    use super::*;
+
+    #[test]
+    fn each_mismatch_kernel_matches_its_scalar_twin() {
+        // Words that differ in the lowest byte, in the highest byte, in all.
+        crate::kernel_cases::for_each_case(&[0, 1, 1 << 63, u64::MAX], |lhs, rhs| {
+            let expected = find_first_mismatch_scalar(lhs, rhs, 0, lhs.len());
+            assert_eq!(simd_find_first_mismatch(lhs, rhs), expected);
+            // The dispatch above takes AVX2 where the processor has it.
+            #[cfg(target_arch = "x86_64")]
+            // SAFETY: the x86-64 baseline has SSE2; both slices have `len` words.
+            let sse2 = unsafe { find_first_mismatch_sse2(lhs, rhs, lhs.len()) };
+            #[cfg(target_arch = "x86_64")]
+            assert_eq!(sse2, expected);
+        });
     }
 }
 

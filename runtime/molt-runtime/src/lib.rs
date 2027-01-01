@@ -138,6 +138,9 @@ pub mod attestation_probe;
 static GLOBAL: attestation_probe::CountingMiMalloc = attestation_probe::CountingMiMalloc::new();
 
 #[cfg(test)]
+#[path = "../../test_support/kernel_cases.rs"]
+mod kernel_cases;
+#[cfg(test)]
 mod test_support;
 #[cfg(test)]
 mod tir_reference;

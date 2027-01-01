@@ -920,40 +920,45 @@ fn hex_digits(byte: u8) -> [u8; 2] {
     [HEX[(byte >> 4) as usize], HEX[(byte & 0xF) as usize]]
 }
 
-/// The hexadecimal digits of 16 bytes. Each kernel names its processor feature,
-/// and rustc then refuses an intrinsic above it.
-fn hex_block(block: &[u8; 16]) -> [u8; 32] {
+/// Where a hex kernel writes the 32 digits of 16 bytes.
+type HexDigits = [std::mem::MaybeUninit<u8>; 32];
+
+/// Write all the hexadecimal digits of 16 bytes. Each kernel names its processor
+/// feature, and rustc then refuses an intrinsic above it.
+fn hex_block(block: &[u8; 16], out: &mut HexDigits) {
     #[cfg(target_arch = "aarch64")]
     // SAFETY: the aarch64 baseline has NEON.
-    return unsafe { hex_block_neon(block) };
+    return unsafe { hex_block_neon(block, out) };
     #[cfg(target_arch = "x86_64")]
     // SAFETY: the x86-64 baseline has SSE2.
-    return unsafe { hex_block_sse2(block) };
+    return unsafe { hex_block_sse2(block, out) };
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    return hex_block_simd128(block);
+    return hex_block_simd128(block, out);
     #[cfg(not(any(
         target_arch = "x86_64",
         target_arch = "aarch64",
         all(target_arch = "wasm32", target_feature = "simd128")
     )))]
-    hex_block_scalar(block)
+    hex_block_scalar(block, out)
 }
 
-#[cfg(not(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-)))]
-fn hex_block_scalar(block: &[u8; 16]) -> [u8; 32] {
+#[cfg(any(
+    test,
+    not(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))
+))]
+fn hex_block_scalar(block: &[u8; 16], out: &mut HexDigits) {
     let digits = block.map(hex_digits);
-    std::array::from_fn(|index| digits[index / 2][index % 2])
+    *out = std::array::from_fn(|index| std::mem::MaybeUninit::new(digits[index / 2][index % 2]));
 }
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-fn hex_block_neon(block: &[u8; 16]) -> [u8; 32] {
+fn hex_block_neon(block: &[u8; 16], out: &mut HexDigits) {
     use std::arch::aarch64::*;
-    let mut out = [0u8; 32];
     // SAFETY: each load reads 16 bytes of its array.
     let (bytes, digits) = unsafe {
         (
@@ -965,15 +970,14 @@ fn hex_block_neon(block: &[u8; 16]) -> [u8; 32] {
     let low = vqtbl1q_u8(digits, vandq_u8(bytes, vdupq_n_u8(0x0F)));
     // SAFETY: the two stores write the 32 bytes of `out`.
     unsafe {
-        vst1q_u8(out.as_mut_ptr(), vzip1q_u8(high, low));
-        vst1q_u8(out.as_mut_ptr().add(16), vzip2q_u8(high, low));
+        vst1q_u8(out.as_mut_ptr().cast(), vzip1q_u8(high, low));
+        vst1q_u8(out.as_mut_ptr().add(16).cast(), vzip2q_u8(high, low));
     }
-    out
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse2")]
-fn hex_block_sse2(block: &[u8; 16]) -> [u8; 32] {
+fn hex_block_sse2(block: &[u8; 16], out: &mut HexDigits) {
     use std::arch::x86_64::*;
     // A table lookup needs SSSE3, above the baseline. Arithmetic does not: `a`
     // stands 39 above the character after `9`.
@@ -982,7 +986,6 @@ fn hex_block_sse2(block: &[u8; 16]) -> [u8; 32] {
         let base = _mm_add_epi8(nibble, _mm_set1_epi8(b'0' as i8));
         _mm_add_epi8(base, _mm_and_si128(letter, _mm_set1_epi8(39)))
     };
-    let mut out = [0u8; 32];
     // SAFETY: `block` is 16 bytes.
     let bytes = unsafe { _mm_loadu_si128(block.as_ptr().cast()) };
     let mask = _mm_set1_epi8(0x0F);
@@ -996,13 +999,11 @@ fn hex_block_sse2(block: &[u8; 16]) -> [u8; 32] {
             _mm_unpackhi_epi8(high, low),
         );
     }
-    out
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-fn hex_block_simd128(block: &[u8; 16]) -> [u8; 32] {
+fn hex_block_simd128(block: &[u8; 16], out: &mut HexDigits) {
     use std::arch::wasm32::*;
-    let mut out = [0u8; 32];
     // SAFETY: each load reads 16 bytes of its array.
     let (bytes, digits) = unsafe {
         (
@@ -1020,7 +1021,6 @@ fn hex_block_simd128(block: &[u8; 16]) -> [u8; 32] {
         v128_store(out.as_mut_ptr().cast(), first);
         v128_store(out.as_mut_ptr().add(16).cast(), second);
     }
-    out
 }
 
 fn bytes_hex_string(bytes: &[u8], sep: Option<&str>, bytes_per_sep: i64) -> String {
@@ -1031,9 +1031,13 @@ fn bytes_hex_string(bytes: &[u8], sep: Option<&str>, bytes_per_sep: i64) -> Stri
     let Some(sep_str) = sep else {
         let mut raw: Vec<u8> = Vec::with_capacity(hex_len);
         let (blocks, tail) = bytes.as_chunks::<16>();
-        for block in blocks {
-            raw.extend_from_slice(&hex_block(block));
+        let (digits, _) = raw.spare_capacity_mut().as_chunks_mut::<32>();
+        for (block, digits) in blocks.iter().zip(digits) {
+            hex_block(block, digits);
         }
+        // SAFETY: the capacity holds two digits for each byte, and the loop wrote
+        // those of each whole block.
+        unsafe { raw.set_len(blocks.len() * 32) };
         for &b in tail {
             raw.extend_from_slice(&hex_digits(b));
         }
@@ -1052,7 +1056,9 @@ fn bytes_hex_string(bytes: &[u8], sep: Option<&str>, bytes_per_sep: i64) -> Stri
             if idx > 0 && idx % group == 0 {
                 out.push_str(sep_str);
             }
-            out.extend(hex_digits(b).map(char::from));
+            let [high, low] = hex_digits(b);
+            out.push(char::from(high));
+            out.push(char::from(low));
         }
     } else {
         let mut first_group = bytes.len() % group;
@@ -1065,7 +1071,9 @@ fn bytes_hex_string(bytes: &[u8], sep: Option<&str>, bytes_per_sep: i64) -> Stri
             {
                 out.push_str(sep_str);
             }
-            out.extend(hex_digits(b).map(char::from));
+            let [high, low] = hex_digits(b);
+            out.push(char::from(high));
+            out.push(char::from(low));
         }
     }
     out
@@ -2296,3 +2304,32 @@ pub(crate) fn molt_bytearray_from_str_attached_body(
 }
 
 include!("../attached_exports_generated/object/ops_bytes.rs");
+
+#[cfg(test)]
+mod kernel_tests {
+    use super::*;
+
+    #[test]
+    fn the_hex_kernel_matches_its_scalar_twin() {
+        // Each digit class, in the high and in the low half.
+        crate::kernel_cases::for_each_case(&[0x00, 0x9a, 0xa9, 0xff], |_, bytes| {
+            let digits = bytes_hex_string(bytes, None, 1);
+            assert!(
+                digits
+                    .bytes()
+                    .eq(bytes.iter().copied().flat_map(hex_digits)),
+                "{bytes:x?} {digits}"
+            );
+        });
+        for byte in 0..=u8::MAX {
+            let block = std::array::from_fn(|index| byte.wrapping_add(index as u8 * 17));
+            let digits = |kernel: fn(&[u8; 16], &mut HexDigits)| {
+                let mut digits = [std::mem::MaybeUninit::new(0); 32];
+                kernel(&block, &mut digits);
+                // SAFETY: the array started as zeros.
+                digits.map(|digit| unsafe { digit.assume_init() })
+            };
+            assert_eq!(digits(hex_block), digits(hex_block_scalar));
+        }
+    }
+}
