@@ -256,7 +256,8 @@ fn warnings_module_attr<'a, 'py>(
 
 /// The `warnings` module that displays a warning. CPython imports it, before
 /// 3.13 only for a warning with a source, but not after finalization starts. A
-/// program without the module gets the ImportError that CPython then drops.
+/// program without the module gets the ImportError that CPython then drops. A
+/// runtime without `sys` has no importer, a state that CPython does not have.
 /// `Err`: an exception is pending.
 fn display_module<'a, 'py>(
     py: &'a PyToken<'py>,
@@ -267,6 +268,13 @@ fn display_module<'a, 'py>(
         || crate::object::ops_sys::runtime_target_at_least(py, 3, 13);
     if !wanted || interpreter_finalizing(py) {
         return warnings_module(py);
+    }
+    if crate::builtins::modules::ensure_interpreter_sys_module(py).is_none() {
+        return if exception_pending(py) {
+            Err(())
+        } else {
+            warnings_module(py)
+        };
     }
     let name = owned_name(py, b"warnings").ok_or(())?;
     match module_import_attempt(name.bits()) {
@@ -2112,19 +2120,23 @@ mod tests {
                 crate::builtins::modules::molt_module_cache_get_attached_body(py, name.bits()),
             );
             assert!(obj_from_bits(module.bits()).is_none());
-            set_action(py, b"ignore");
-            assert_eq!(
-                unsafe {
-                    errors::PyErr_WarnEx(
-                        (&raw mut PyExc_DeprecationWarning).cast(),
-                        c"cold native warning".as_ptr(),
-                        3,
-                    )
-                },
-                0
-            );
-            assert!(!exception_pending(py));
-            assert!(unsafe { errors::PyErr_Occurred() }.is_null());
+            // "default" displays the warning, and a cold runtime has no
+            // importer for the module that displays it.
+            for action in [b"ignore".as_slice(), b"default"] {
+                set_action(py, action);
+                assert_eq!(
+                    unsafe {
+                        errors::PyErr_WarnEx(
+                            (&raw mut PyExc_DeprecationWarning).cast(),
+                            c"cold native warning".as_ptr(),
+                            3,
+                        )
+                    },
+                    0
+                );
+                assert!(!exception_pending(py));
+                assert!(unsafe { errors::PyErr_Occurred() }.is_null());
+            }
             set_action(py, b"error");
             for category in [
                 std::ptr::null_mut(),
