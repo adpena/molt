@@ -1576,43 +1576,30 @@ pub unsafe extern "C" fn PyLong_AsUnsignedLongLongMask(op: *mut PyObject) -> c_u
     }
 }
 
-/// CPython `PyLong_AsVoidPtr`: TypeError for non-int, OverflowError when the
-/// value does not fit a pointer; NULL is returned only with an exception set
-/// (the pre-fix body returned a bare NULL on every failure).
+/// CPython `PyLong_AsVoidPtr`: a negative int goes through the signed reader and
+/// each other object through the unsigned one, so their errors are its errors.
+/// The reader has the width of `long` if a pointer fits in it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyLong_AsVoidPtr(op: *mut PyObject) -> *mut c_void {
-    match py_long_value(op) {
-        Ok(LongValue::Signed(v)) if v < 0 => match isize::try_from(v) {
-            Ok(v) => v as *mut c_void,
-            Err(_) => {
-                set_long_overflow_msg(c"Python int too large to convert to C void*");
-                ptr::null_mut()
-            }
-        },
-        Ok(LongValue::Signed(v)) => match usize::try_from(v) {
-            Ok(v) => v as *mut c_void,
-            Err(_) => {
-                set_long_overflow_msg(c"Python int too large to convert to C void*");
-                ptr::null_mut()
-            }
-        },
-        Ok(LongValue::Big(v)) => match usize::try_from(v) {
-            Ok(v) => v as *mut c_void,
-            Err(_) => {
-                set_long_overflow_msg(c"Python int too large to convert to C void*");
-                ptr::null_mut()
-            }
-        },
-        Err(LongError::NotInt) => {
-            set_long_type_error();
-            ptr::null_mut()
+    const LONG: bool = size_of::<*mut c_void>() <= size_of::<c_long>();
+    let negative = match py_long_value(op) {
+        Ok(LongValue::Signed(value)) => value < 0,
+        Ok(LongValue::Big(_)) | Err(LongError::NotInt) => false,
+        Ok(LongValue::Wide { sign, .. }) => sign < 0,
+        Err(LongError::Raised) => return ptr::null_mut(),
+    };
+    let word = unsafe {
+        match (negative, LONG) {
+            (true, true) => PyLong_AsLong(op) as isize,
+            (true, false) => PyLong_AsLongLong(op) as isize,
+            (false, true) => PyLong_AsUnsignedLong(op) as isize,
+            (false, false) => PyLong_AsUnsignedLongLong(op) as isize,
         }
-        Ok(LongValue::Wide { .. }) => {
-            set_long_overflow_msg(c"Python int too large to convert to C void*");
-            ptr::null_mut()
-        }
-        Err(LongError::Raised) => ptr::null_mut(),
+    };
+    if word == -1 && crate::api::errors::raised_error_pending() {
+        return ptr::null_mut();
     }
+    word as *mut c_void
 }
 
 fn native_bytes_little_endian(flags: c_int) -> bool {
