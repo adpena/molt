@@ -252,6 +252,50 @@ impl NativeCallableKind {
     }
 }
 
+/// The two facts that CPython's `meth_richcompare` and `wrapper_richcompare`
+/// compare, and that `meth_hash` and `wrapper_hash` hash: the receiver, by
+/// identity, and the native function.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NativeCallableIdentity {
+    pub(crate) receiver: Option<u64>,
+    /// The address of the one function object of a runtime declaration, or the
+    /// `ml_meth` of a C function: an extension makes a new object per lookup.
+    pub(crate) function: u64,
+}
+
+impl NativeCallableIdentity {
+    /// `None` for every value that is not a builtin function, a builtin method
+    /// or a method wrapper. Native descriptors compare as plain objects.
+    pub(crate) fn of(py: &PyToken<'_>, value: u64) -> Option<(NativeCallableKind, Self)> {
+        let pointer = obj_from_bits(value).as_ptr()?;
+        unsafe {
+            let bound = match object_type_id(pointer) {
+                TYPE_ID_BOUND_METHOD => true,
+                TYPE_ID_FUNCTION => false,
+                _ => return None,
+            };
+            let kind = NativeCallableKind::from_class(py, object_class_bits(pointer))?;
+            if kind.is_descriptor() {
+                return None;
+            }
+            let identity = if bound {
+                Self {
+                    receiver: Some(bound_method_self_bits(pointer)),
+                    function: obj_from_bits(bound_method_func_bits(pointer)).as_ptr()? as u64,
+                }
+            } else if let Some(identity) = crate::cpython_abi_hooks::cext_identity(pointer) {
+                identity
+            } else {
+                Self {
+                    receiver: Field::SelfValue.load(pointer),
+                    function: pointer as u64,
+                }
+            };
+            Some((kind, identity))
+        }
+    }
+}
+
 /// Passed by the owning method declaration; never inferred from names or native
 /// code addresses. The cached callable retains its owner and metadata once.
 #[derive(Clone, Copy)]

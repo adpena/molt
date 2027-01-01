@@ -61,6 +61,12 @@ pub enum RuntimeCallable {
     buffered_base_readinto = 0xFFFFFF6D14A1EE1A,
     buffered_base_readinto1 = 0xFFFFFF722F7F345A,
     buffered_base_write = 0xFFFFFF0B6EF91C1F,
+    builtin_function_richcompare_eq = 0xFFFFFFE5FD72E96F,
+    builtin_function_richcompare_ge = 0xFFFFFF6BB8D6B58A,
+    builtin_function_richcompare_gt = 0xFFFFFF4497419EFF,
+    builtin_function_richcompare_le = 0xFFFFFFBD47D0E408,
+    builtin_function_richcompare_lt = 0xFFFFFF6256CD993B,
+    builtin_function_richcompare_ne = 0xFFFFFFCDFE130A97,
     builtin_iter_slot = 0xFFFFFFACCF5BBDAC,
     builtin_next_slot = 0xFFFFFFDC9FD10124,
     builtin_reversed_slot = 0xFFFFFF13ECFF137C,
@@ -391,6 +397,12 @@ pub enum RuntimeCallable {
     memoryview_tobytes_method = 0xFFFFFF29EC7E706E,
     method_new = 0xFFFFFF154F7AA10E,
     method_repr = 0xFFFFFF8228389BC6,
+    method_wrapper_richcompare_eq = 0xFFFFFF676DBEB7C9,
+    method_wrapper_richcompare_ge = 0xFFFFFFCCB2292DC9,
+    method_wrapper_richcompare_gt = 0xFFFFFFD307634BEC,
+    method_wrapper_richcompare_le = 0xFFFFFFE94B3C2C32,
+    method_wrapper_richcompare_lt = 0xFFFFFF1D4871C177,
+    method_wrapper_richcompare_ne = 0xFFFFFF0607705A11,
     molt_abc_bootstrap = 0xFFFFFF9328DCA01A,
     molt_abc_get_cache_token = 0xFFFFFF6543A8B643,
     molt_abc_get_dump = 0xFFFFFF719BE95406,
@@ -3191,6 +3203,7 @@ pub enum RuntimeCallable {
     molt_zoneinfo_new = 0xFFFFFF14A90ECD8F,
     molt_zoneinfo_tzname = 0xFFFFFF27AB4600F9,
     molt_zoneinfo_utcoffset = 0xFFFFFF9C7F230F56,
+    native_callable_hash = 0xFFFFFF8E237F9E99,
     newline_decoder_decode = 0xFFFFFF50831D62B0,
     newline_decoder_getstate = 0xFFFFFF59D14D4122,
     newline_decoder_init = 0xFFFFFF69A435B0D2,
@@ -3489,6 +3502,12 @@ const _: () = {
     assert!(RuntimeCallable::buffered_base_readinto.key() == runtime_callable_key("buffered_base_readinto"));
     assert!(RuntimeCallable::buffered_base_readinto1.key() == runtime_callable_key("buffered_base_readinto1"));
     assert!(RuntimeCallable::buffered_base_write.key() == runtime_callable_key("buffered_base_write"));
+    assert!(RuntimeCallable::builtin_function_richcompare_eq.key() == runtime_callable_key("builtin_function_richcompare_eq"));
+    assert!(RuntimeCallable::builtin_function_richcompare_ge.key() == runtime_callable_key("builtin_function_richcompare_ge"));
+    assert!(RuntimeCallable::builtin_function_richcompare_gt.key() == runtime_callable_key("builtin_function_richcompare_gt"));
+    assert!(RuntimeCallable::builtin_function_richcompare_le.key() == runtime_callable_key("builtin_function_richcompare_le"));
+    assert!(RuntimeCallable::builtin_function_richcompare_lt.key() == runtime_callable_key("builtin_function_richcompare_lt"));
+    assert!(RuntimeCallable::builtin_function_richcompare_ne.key() == runtime_callable_key("builtin_function_richcompare_ne"));
     assert!(RuntimeCallable::builtin_iter_slot.key() == runtime_callable_key("builtin_iter_slot"));
     assert!(RuntimeCallable::builtin_next_slot.key() == runtime_callable_key("builtin_next_slot"));
     assert!(RuntimeCallable::builtin_reversed_slot.key() == runtime_callable_key("builtin_reversed_slot"));
@@ -3819,6 +3838,12 @@ const _: () = {
     assert!(RuntimeCallable::memoryview_tobytes_method.key() == runtime_callable_key("memoryview_tobytes_method"));
     assert!(RuntimeCallable::method_new.key() == runtime_callable_key("method_new"));
     assert!(RuntimeCallable::method_repr.key() == runtime_callable_key("method_repr"));
+    assert!(RuntimeCallable::method_wrapper_richcompare_eq.key() == runtime_callable_key("method_wrapper_richcompare_eq"));
+    assert!(RuntimeCallable::method_wrapper_richcompare_ge.key() == runtime_callable_key("method_wrapper_richcompare_ge"));
+    assert!(RuntimeCallable::method_wrapper_richcompare_gt.key() == runtime_callable_key("method_wrapper_richcompare_gt"));
+    assert!(RuntimeCallable::method_wrapper_richcompare_le.key() == runtime_callable_key("method_wrapper_richcompare_le"));
+    assert!(RuntimeCallable::method_wrapper_richcompare_lt.key() == runtime_callable_key("method_wrapper_richcompare_lt"));
+    assert!(RuntimeCallable::method_wrapper_richcompare_ne.key() == runtime_callable_key("method_wrapper_richcompare_ne"));
     assert!(RuntimeCallable::molt_abc_bootstrap.key() == runtime_callable_key("molt_abc_bootstrap"));
     assert!(RuntimeCallable::molt_abc_get_cache_token.key() == runtime_callable_key("molt_abc_get_cache_token"));
     assert!(RuntimeCallable::molt_abc_get_dump.key() == runtime_callable_key("molt_abc_get_dump"));
@@ -6619,6 +6644,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_zoneinfo_new.key() == runtime_callable_key("molt_zoneinfo_new"));
     assert!(RuntimeCallable::molt_zoneinfo_tzname.key() == runtime_callable_key("molt_zoneinfo_tzname"));
     assert!(RuntimeCallable::molt_zoneinfo_utcoffset.key() == runtime_callable_key("molt_zoneinfo_utcoffset"));
+    assert!(RuntimeCallable::native_callable_hash.key() == runtime_callable_key("native_callable_hash"));
     assert!(RuntimeCallable::newline_decoder_decode.key() == runtime_callable_key("newline_decoder_decode"));
     assert!(RuntimeCallable::newline_decoder_getstate.key() == runtime_callable_key("newline_decoder_getstate"));
     assert!(RuntimeCallable::newline_decoder_init.key() == runtime_callable_key("newline_decoder_init"));

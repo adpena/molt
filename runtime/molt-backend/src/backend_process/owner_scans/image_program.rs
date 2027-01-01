@@ -2437,6 +2437,43 @@ mod tests {
         }
     }
 
+    /// The stderr of CPython 3.15.2 for the same file is the expected text. Its
+    /// even lines repeat the source.
+    #[test]
+    fn a_build_warns_about_each_exit_from_a_finally_suite_as_cpython_does() {
+        let text = include_str!("../../../tests/fixtures/finally_exits.source");
+        let oracle = include_str!("../../../tests/fixtures/finally_exits.cpython-3.15.2");
+        let oracle: Vec<_> = oracle.lines().step_by(2).collect();
+        assert!(!oracle.is_empty());
+        for (target, expected) in [
+            (TargetMinor::Py312, &[][..]),
+            (TargetMinor::Py313, &[]),
+            (TargetMinor::Py314, &oracle),
+            (TargetMinor::Py315, &oracle),
+        ] {
+            let source = ProgramSource::parse(text, target).unwrap();
+            let unit = Unit {
+                name: MAIN,
+                found: MAIN,
+                id: SourceId(0),
+                source: &source,
+                sha256: &[0; 32],
+                file: None,
+                stdlib: false,
+                builtin: false,
+                filename: "finally_exits.source",
+                is_package: false,
+                pinned_classes: &[],
+                start: Some(Start::Script),
+            };
+            let printed: Vec<_> = compile_warnings(&[unit], target.minor())
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            assert_eq!(printed, expected);
+        }
+    }
+
     /// Only a file with the pinned digest can bind a runtime class, so the
     /// search of this test gives the binding. The runtime class supplies
     /// `native`.

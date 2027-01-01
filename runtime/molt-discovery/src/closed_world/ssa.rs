@@ -21,6 +21,9 @@
 //! - **Exceptional edges** preserve the state before the throwing event's
 //!   own write or delete, and carry the clobber of an effect that can run
 //!   before it raises.
+//!
+//! A block that no path enters never runs, so an edge out of it brings no
+//! definition to another block.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU32;
@@ -92,7 +95,7 @@ pub enum ValueDef {
         var: VarId,
         memory: bool,
     },
-    /// No path reaches the read (an unreachable block).
+    /// No definition: no path enters the block, and the block has none before.
     Unreachable,
 }
 
@@ -228,6 +231,7 @@ struct CallEvents {
 struct Builder<'c> {
     cfg: &'c Cfg,
     rank: &'c [usize],
+    /// The edges into each block from the blocks that the entry reaches.
     preds: Vec<Vec<(BlockId, bool)>>,
     vars: Vec<Var>,
     var_ids: HashMap<Var, VarId>,
@@ -251,7 +255,7 @@ struct Builder<'c> {
 ///
 /// Requires: `cfg` is complete (every block terminated). Ensures: each read
 /// event maps to the value that reaches it; a phi has one operand per
-/// predecessor edge; no trivial phi remains.
+/// edge from a block that the entry reaches; no trivial phi remains.
 pub fn build(tree: &Tree, cfg: &Cfg) -> Ssa {
     build_scope(cfg, (cfg.scope == ScopeId::MODULE).then_some(tree))
 }
@@ -265,10 +269,14 @@ pub(super) fn build_body(cfg: &Cfg) -> Ssa {
 
 fn build_scope(cfg: &Cfg, initializer: Option<&Tree>) -> Ssa {
     let rank = block_ranks(cfg);
+    let mut preds = cfg.predecessors();
+    for edges in &mut preds {
+        edges.retain(|&(from, _)| rank[from.index()] != usize::MAX);
+    }
     let mut builder = Builder {
         cfg,
         rank: &rank,
-        preds: cfg.predecessors(),
+        preds,
         vars: Vec::new(),
         var_ids: HashMap::new(),
         values: Vec::new(),

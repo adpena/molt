@@ -275,6 +275,8 @@ native_method_families! {
   }
   ordinary {
     union_type => super::specialized::union_method_bits, super::specialized::publish_union_methods;
+    builtin_function_or_method => super::specialized::builtin_function_method_bits, super::specialized::publish_builtin_function_methods;
+    method_wrapper => super::specialized::method_wrapper_method_bits, super::specialized::publish_method_wrapper_methods;
     dict_keys => super::specialized::dict_keys_method_bits, super::specialized::publish_dict_keys_methods;
     dict_items => super::specialized::dict_items_method_bits, super::specialized::publish_dict_items_methods;
     dict_values => super::specialized::dict_values_method_bits, super::specialized::publish_dict_values_methods;

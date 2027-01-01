@@ -14862,6 +14862,58 @@ path = "crate::builtins::methods::specialized::union_richcompare_lt"
 name = "union_richcompare_ne"
 path = "crate::builtins::methods::specialized::union_richcompare_ne"
 
+[[runtime_callable]]
+name = "builtin_function_richcompare_eq"
+path = "crate::builtins::methods::specialized::builtin_function_richcompare_eq"
+
+[[runtime_callable]]
+name = "builtin_function_richcompare_ge"
+path = "crate::builtins::methods::specialized::builtin_function_richcompare_ge"
+
+[[runtime_callable]]
+name = "builtin_function_richcompare_gt"
+path = "crate::builtins::methods::specialized::builtin_function_richcompare_gt"
+
+[[runtime_callable]]
+name = "builtin_function_richcompare_le"
+path = "crate::builtins::methods::specialized::builtin_function_richcompare_le"
+
+[[runtime_callable]]
+name = "builtin_function_richcompare_lt"
+path = "crate::builtins::methods::specialized::builtin_function_richcompare_lt"
+
+[[runtime_callable]]
+name = "builtin_function_richcompare_ne"
+path = "crate::builtins::methods::specialized::builtin_function_richcompare_ne"
+
+[[runtime_callable]]
+name = "method_wrapper_richcompare_eq"
+path = "crate::builtins::methods::specialized::method_wrapper_richcompare_eq"
+
+[[runtime_callable]]
+name = "method_wrapper_richcompare_ge"
+path = "crate::builtins::methods::specialized::method_wrapper_richcompare_ge"
+
+[[runtime_callable]]
+name = "method_wrapper_richcompare_gt"
+path = "crate::builtins::methods::specialized::method_wrapper_richcompare_gt"
+
+[[runtime_callable]]
+name = "method_wrapper_richcompare_le"
+path = "crate::builtins::methods::specialized::method_wrapper_richcompare_le"
+
+[[runtime_callable]]
+name = "method_wrapper_richcompare_lt"
+path = "crate::builtins::methods::specialized::method_wrapper_richcompare_lt"
+
+[[runtime_callable]]
+name = "method_wrapper_richcompare_ne"
+path = "crate::builtins::methods::specialized::method_wrapper_richcompare_ne"
+
+[[runtime_callable]]
+name = "native_callable_hash"
+path = "crate::object::ops_hash::native_callable_hash"
+
 # Callables only molt-runtime-itertools names, through
 # `molt_runtime_core::runtime_callable_ref!`.
 
