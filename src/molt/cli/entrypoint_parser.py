@@ -1726,13 +1726,14 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Return non-zero exit on missing requirements.",
     )
-    doctor_parser.add_argument(
+    farm_checks = doctor_parser.add_mutually_exclusive_group()
+    farm_checks.add_argument(
         "--completion-shells",
         metavar="HOST",
         dest="completion_shells",
         help="Verify the pinned Ubuntu completion shells on an inventoried WSL guest.",
     )
-    doctor_parser.add_argument(
+    farm_checks.add_argument(
         "--cargo-tools",
         metavar="HOST",
         dest="cargo_tools",
