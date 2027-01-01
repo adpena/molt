@@ -1045,38 +1045,6 @@ unsafe fn bind_builtin_string_format<'guard>(
     }
 }
 
-#[cfg(feature = "stdlib_serial")]
-unsafe fn bind_builtin_binascii_a2b_base64<'guard>(
-    py: &'guard PyToken<'guard>,
-    _function: *mut u8,
-    args: &CallArgumentView<'_>,
-    storage: &mut BuiltinArgumentStorage<'guard>,
-) -> Option<Vec<u64>> {
-    if args.pos.len() != 1 {
-        return raise_exception(
-            py,
-            BuiltinExc::TypeError,
-            &format!(
-                "a2b_base64() takes exactly 1 positional argument ({} given)",
-                args.pos.len()
-            ),
-        );
-    }
-    let bound = bind_named(
-        py,
-        "a2b_base64",
-        args.pos,
-        NativeKeywords::vector(args.kw_names, args.kw_values),
-        ["", "strict_mode"],
-        1,
-    )?;
-    let slots = storage.keep(py, bound)?;
-    Some(vec![
-        slots[0]?,
-        slots[1].unwrap_or_else(|| MoltObject::from_bool(false).bits()),
-    ])
-}
-
 unsafe fn bind_builtin_memoryview_cast(
     _py: &PyToken<'_>,
     _function: *mut u8,

@@ -2960,6 +2960,7 @@ fn buffer_consumers_preserve_cold_semantic_class_preparation_failure() {
                 3 => molt_runtime_serial::binascii::molt_binascii_a2b_qp_attached_body(
                     py.core_token(),
                     instance.bits(),
+                    MoltObject::from_bool(false).bits(),
                 ),
                 4 => molt_runtime_serial::binascii::molt_binascii_a2b_uu_attached_body(
                     py.core_token(),

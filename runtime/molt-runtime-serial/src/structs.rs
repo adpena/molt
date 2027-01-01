@@ -785,7 +785,7 @@ fn pointer_value(py: &PyToken, error: u64, bits: u64) -> Result<usize, u64> {
     Ok(value as usize)
 }
 
-fn index_offset(py: &PyToken, bits: u64, packing: bool) -> Result<isize, u64> {
+pub(crate) fn index_offset(py: &PyToken, bits: u64, packing: bool) -> Result<isize, u64> {
     unsafe {
         let object = native_object(bits);
         if object.as_ptr().is_null() {

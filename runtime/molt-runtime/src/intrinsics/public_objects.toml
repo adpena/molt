@@ -437,39 +437,182 @@ bindings = ["_codecs._normalize_encoding"]
 positional = ["encoding"]
 
 [object.molt_binascii_a2b_base64]
+max_python_minor = 14
 kind = "builtin_function_or_method"
 name = "a2b_base64"
 qualname = "a2b_base64"
 module = "binascii"
 bindings = ["binascii.a2b_base64"]
 
+[object.molt_binascii_a2b_base64.call]
+posonly = ["data"]
+kwonly = ["strict_mode"]
+kwdefaults = ["False"]
+
+[object.molt_binascii_a2b_base64_315]
+min_python_minor = 15
+kind = "builtin_function_or_method"
+name = "a2b_base64"
+qualname = "a2b_base64"
+module = "binascii"
+bindings = ["binascii.a2b_base64"]
+
+[object.molt_binascii_a2b_base64_315.call]
+posonly = ["data"]
+kwonly = ["strict_mode", "padded", "alphabet", "ignorechars", "canonical"]
+kwdefaults = ["Missing", "True", "Missing", "Missing", "False"]
+
+[object.molt_binascii_b2a_base64]
+max_python_minor = 14
+kind = "builtin_function_or_method"
+name = "b2a_base64"
+qualname = "b2a_base64"
+module = "binascii"
+bindings = ["binascii.b2a_base64"]
+
+[object.molt_binascii_b2a_base64.call]
+posonly = ["data"]
+kwonly = ["newline"]
+kwdefaults = ["True"]
+
+[object.molt_binascii_b2a_base64_315]
+min_python_minor = 15
+kind = "builtin_function_or_method"
+name = "b2a_base64"
+qualname = "b2a_base64"
+module = "binascii"
+bindings = ["binascii.b2a_base64"]
+
+[object.molt_binascii_b2a_base64_315.call]
+posonly = ["data"]
+kwonly = ["padded", "wrapcol", "newline", "alphabet"]
+kwdefaults = ["True", "0", "True", "Missing"]
+
+[object.molt_binascii_a2b_base32]
+min_python_minor = 15
+kind = "builtin_function_or_method"
+name = "a2b_base32"
+qualname = "a2b_base32"
+module = "binascii"
+bindings = ["binascii.a2b_base32"]
+
+[object.molt_binascii_a2b_base32.call]
+posonly = ["data"]
+kwonly = ["padded", "alphabet", "ignorechars", "canonical"]
+kwdefaults = ["True", "Missing", "Missing", "False"]
+
+[object.molt_binascii_b2a_base32]
+min_python_minor = 15
+kind = "builtin_function_or_method"
+name = "b2a_base32"
+qualname = "b2a_base32"
+module = "binascii"
+bindings = ["binascii.b2a_base32"]
+
+[object.molt_binascii_b2a_base32.call]
+posonly = ["data"]
+kwonly = ["padded", "wrapcol", "alphabet"]
+kwdefaults = ["True", "0", "Missing"]
+
+[object.molt_binascii_a2b_base85]
+min_python_minor = 15
+kind = "builtin_function_or_method"
+name = "a2b_base85"
+qualname = "a2b_base85"
+module = "binascii"
+bindings = ["binascii.a2b_base85"]
+
+[object.molt_binascii_a2b_base85.call]
+posonly = ["data"]
+kwonly = ["alphabet", "ignorechars", "canonical"]
+kwdefaults = ["Missing", "Missing", "False"]
+
+[object.molt_binascii_b2a_base85]
+min_python_minor = 15
+kind = "builtin_function_or_method"
+name = "b2a_base85"
+qualname = "b2a_base85"
+module = "binascii"
+bindings = ["binascii.b2a_base85"]
+
+[object.molt_binascii_b2a_base85.call]
+posonly = ["data"]
+kwonly = ["pad", "wrapcol", "alphabet"]
+kwdefaults = ["False", "0", "Missing"]
+
+[object.molt_binascii_a2b_ascii85]
+min_python_minor = 15
+kind = "builtin_function_or_method"
+name = "a2b_ascii85"
+qualname = "a2b_ascii85"
+module = "binascii"
+bindings = ["binascii.a2b_ascii85"]
+
+[object.molt_binascii_a2b_ascii85.call]
+posonly = ["data"]
+kwonly = ["foldspaces", "adobe", "ignorechars", "canonical"]
+kwdefaults = ["False", "False", "Missing", "False"]
+
+[object.molt_binascii_b2a_ascii85]
+min_python_minor = 15
+kind = "builtin_function_or_method"
+name = "b2a_ascii85"
+qualname = "b2a_ascii85"
+module = "binascii"
+bindings = ["binascii.b2a_ascii85"]
+
+[object.molt_binascii_b2a_ascii85.call]
+posonly = ["data"]
+kwonly = ["foldspaces", "wrapcol", "pad", "adobe"]
+kwdefaults = ["False", "0", "False", "False"]
+
 [object.molt_binascii_a2b_hex]
+max_python_minor = 14
 kind = "builtin_function_or_method"
 name = "a2b_hex"
 qualname = "a2b_hex"
 module = "binascii"
 bindings = ["binascii.a2b_hex"]
 
-[object.molt_binascii_a2b_qp]
-kind = "builtin_function_or_method"
-name = "a2b_qp"
-qualname = "a2b_qp"
-module = "binascii"
-bindings = ["binascii.a2b_qp"]
+[object.molt_binascii_a2b_hex.call]
+posonly = ["hexstr"]
 
-[object.molt_binascii_a2b_uu]
+[object.molt_binascii_a2b_hex_315]
+min_python_minor = 15
 kind = "builtin_function_or_method"
-name = "a2b_uu"
-qualname = "a2b_uu"
+name = "a2b_hex"
+qualname = "a2b_hex"
 module = "binascii"
-bindings = ["binascii.a2b_uu"]
+bindings = ["binascii.a2b_hex"]
 
-[object.molt_binascii_b2a_base64]
+[object.molt_binascii_a2b_hex_315.call]
+posonly = ["hexstr"]
+kwonly = ["ignorechars"]
+kwdefaults = ["Missing"]
+
+[object.molt_binascii_unhexlify]
+max_python_minor = 14
 kind = "builtin_function_or_method"
-name = "b2a_base64"
-qualname = "b2a_base64"
+name = "unhexlify"
+qualname = "unhexlify"
 module = "binascii"
-bindings = ["binascii.b2a_base64"]
+bindings = ["binascii.unhexlify"]
+
+[object.molt_binascii_unhexlify.call]
+posonly = ["hexstr"]
+
+[object.molt_binascii_unhexlify_315]
+min_python_minor = 15
+kind = "builtin_function_or_method"
+name = "unhexlify"
+qualname = "unhexlify"
+module = "binascii"
+bindings = ["binascii.unhexlify"]
+
+[object.molt_binascii_unhexlify_315.call]
+posonly = ["hexstr"]
+kwonly = ["ignorechars"]
+kwdefaults = ["Missing"]
 
 [object.molt_binascii_b2a_hex]
 kind = "builtin_function_or_method"
@@ -478,26 +621,9 @@ qualname = "b2a_hex"
 module = "binascii"
 bindings = ["binascii.b2a_hex"]
 
-[object.molt_binascii_b2a_qp]
-kind = "builtin_function_or_method"
-name = "b2a_qp"
-qualname = "b2a_qp"
-module = "binascii"
-bindings = ["binascii.b2a_qp"]
-
-[object.molt_binascii_b2a_uu]
-kind = "builtin_function_or_method"
-name = "b2a_uu"
-qualname = "b2a_uu"
-module = "binascii"
-bindings = ["binascii.b2a_uu"]
-
-[object.molt_binascii_crc_hqx]
-kind = "builtin_function_or_method"
-name = "crc_hqx"
-qualname = "crc_hqx"
-module = "binascii"
-bindings = ["binascii.crc_hqx"]
+[object.molt_binascii_b2a_hex.call]
+positional = ["data", "sep", "bytes_per_sep"]
+defaults = ["Missing", "1"]
 
 [object.molt_binascii_hexlify]
 kind = "builtin_function_or_method"
@@ -506,12 +632,63 @@ qualname = "hexlify"
 module = "binascii"
 bindings = ["binascii.hexlify"]
 
-[object.molt_binascii_unhexlify]
+[object.molt_binascii_hexlify.call]
+positional = ["data", "sep", "bytes_per_sep"]
+defaults = ["Missing", "1"]
+
+[object.molt_binascii_a2b_qp]
 kind = "builtin_function_or_method"
-name = "unhexlify"
-qualname = "unhexlify"
+name = "a2b_qp"
+qualname = "a2b_qp"
 module = "binascii"
-bindings = ["binascii.unhexlify"]
+bindings = ["binascii.a2b_qp"]
+
+[object.molt_binascii_a2b_qp.call]
+positional = ["data", "header"]
+defaults = ["False"]
+
+[object.molt_binascii_b2a_qp]
+kind = "builtin_function_or_method"
+name = "b2a_qp"
+qualname = "b2a_qp"
+module = "binascii"
+bindings = ["binascii.b2a_qp"]
+
+[object.molt_binascii_b2a_qp.call]
+positional = ["data", "quotetabs", "istext", "header"]
+defaults = ["False", "True", "False"]
+
+[object.molt_binascii_a2b_uu]
+kind = "builtin_function_or_method"
+name = "a2b_uu"
+qualname = "a2b_uu"
+module = "binascii"
+bindings = ["binascii.a2b_uu"]
+
+[object.molt_binascii_a2b_uu.call]
+posonly = ["data"]
+
+[object.molt_binascii_b2a_uu]
+kind = "builtin_function_or_method"
+name = "b2a_uu"
+qualname = "b2a_uu"
+module = "binascii"
+bindings = ["binascii.b2a_uu"]
+
+[object.molt_binascii_b2a_uu.call]
+posonly = ["data"]
+kwonly = ["backtick"]
+kwdefaults = ["False"]
+
+[object.molt_binascii_crc_hqx]
+kind = "builtin_function_or_method"
+name = "crc_hqx"
+qualname = "crc_hqx"
+module = "binascii"
+bindings = ["binascii.crc_hqx"]
+
+[object.molt_binascii_crc_hqx.call]
+posonly = ["data", "crc"]
 
 [object.molt_callable_builtin]
 kind = "builtin_function_or_method"
@@ -2085,6 +2262,10 @@ name = "crc32"
 qualname = "crc32"
 module = "binascii"
 bindings = ["binascii.crc32"]
+
+[object.molt_binascii_crc32.call]
+posonly = ["data", "crc"]
+defaults = ["0"]
 
 [object.molt_math_gcd]
 kind = "builtin_function_or_method"

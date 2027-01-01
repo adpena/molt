@@ -61,55 +61,6 @@ extern "C" fn bridge_replace_exception(
     }
 }
 
-extern "C" fn bridge_decode_ascii_input(__molt_context: u64, bits: u64) -> u64 {
-    let _py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
-
-    {
-        let py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
-        let Some(ptr) = obj_from_bits(bits).as_ptr() else {
-            return MoltObject::none().bits();
-        };
-        let text = unsafe { std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr)) };
-        match crate::object::ops_encoding::encode_string_with_errors(text, "ascii", Some("strict"))
-        {
-            Ok(encoded) => {
-                let ptr = alloc_bytes(py, &encoded);
-                if ptr.is_null() {
-                    MoltObject::none().bits()
-                } else {
-                    MoltObject::from_ptr(ptr).bits()
-                }
-            }
-            Err(error) => {
-                error.raise::<()>(py, bits);
-                use crate::builtins::exceptions::{
-                    ExceptionStackScope, ExceptionValue, exception_class_bits,
-                    exception_context_set, molt_exception_last_pending_attached_body,
-                    pending_exception_matches_type, with_saved_raised_exception,
-                };
-                let target = exception_class_bits(py, BuiltinExc::UnicodeEncodeError);
-                if target == 0 || !pending_exception_matches_type(py, target) {
-                    return MoltObject::none().bits();
-                }
-                let pending =
-                    ExceptionValue::adopt(py, molt_exception_last_pending_attached_body(_py));
-                with_saved_raised_exception(py, || {
-                    let handler = ExceptionStackScope::push(py);
-                    exception_context_set(py, pending.bits());
-                    raise_exception::<()>(
-                        py,
-                        BuiltinExc::ValueError,
-                        "string argument should contain only ASCII characters",
-                    );
-                    molt_cpython_abi::api::errors::with_preserved_error(|| drop(handler));
-                    false
-                });
-                MoltObject::none().bits()
-            }
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Object allocation
 // ---------------------------------------------------------------------------
@@ -952,7 +903,6 @@ static RUNTIME_VTABLE: RuntimeVtable = RuntimeVtable {
     replace_exception: bridge_replace_exception,
     exception_pending: bridge_exception_pending,
     exception_new_from_class: crate::builtins::exceptions::molt_exception_new_from_class,
-    decode_ascii_input: bridge_decode_ascii_input,
     alloc_tuple: bridge_alloc_tuple,
     alloc_list: bridge_alloc_list,
     alloc_string: bridge_alloc_string,
