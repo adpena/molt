@@ -878,6 +878,19 @@ fn unread(search: &dyn ImageSearch, name: &str) -> Refusal {
     }
 }
 
+/// Why the solve gave no image. For a module that the program starts with, the
+/// origin of its file says if the program is at fault.
+fn unsealed(
+    refusal: ImageRefusal,
+    sources: &mut ExecutionSources<'_>,
+    starts: &[String],
+) -> Refusal {
+    match refusal {
+        ImageRefusal::MissingRoot(name, RootRefusal::Invalid) => unread(&*sources.search, &name),
+        refusal => Refusal::Unsealed(Unsealed::new(refusal, sources, starts)),
+    }
+}
+
 fn plan<'a>(
     image: &'a Image<ProvidersOnly>,
     search: &'a dyn ImageSearch,
@@ -2064,13 +2077,7 @@ pub(in crate::backend_process) fn compile_request(
                 let started = Instant::now();
                 let image = solver
                     .seal_providers(sites)
-                    .map_err(|refusal| match refusal {
-                        // The origin of the file says if the program is at fault.
-                        ImageRefusal::MissingRoot(name, RootRefusal::Invalid) => {
-                            unread(&*sources.search, &name)
-                        }
-                        refusal => Refusal::Unsealed(Unsealed::new(refusal, &mut sources, &starts)),
-                    });
+                    .map_err(|refusal| unsealed(refusal, &mut sources, &starts));
                 report.seal_us += micros(started.elapsed());
                 let sealed = image.as_ref().ok().map(|image| {
                     let walk = image.absence_walk();
@@ -2415,6 +2422,28 @@ mod tests {
     fn only_an_unread_file_of_the_library_is_a_fault() {
         let fault = |name| unread(&app(""), name).is_fault();
         assert_eq!([fault("own"), fault("pinned")], [false, true]);
+        // The same file, as a module that the program starts with.
+        let mut app = app("");
+        let mut sources = ExecutionSources {
+            search: &mut app,
+            entry: "app",
+            gap: None,
+            unadmitted: BTreeMap::new(),
+            progress: None,
+        };
+        let mut start = |name: &str| {
+            let refusal = ImageRefusal::MissingRoot(name.into(), RootRefusal::Invalid);
+            unsealed(refusal, &mut sources, &[name.to_owned()]).is_fault()
+        };
+        assert_eq!([start("own"), start("pinned")], [false, true]);
+    }
+
+    /// The search has a source of `app`, and the solve says that it has none.
+    #[test]
+    fn two_stages_that_disagree_are_a_fault() {
+        let refusal = unread(&app(""), "app");
+        assert!(matches!(&refusal, Refusal::Disagreement(name) if name == "app"));
+        assert!(refusal.is_fault());
     }
 
     /// The run time resolves a computed name, so the image exists and its report

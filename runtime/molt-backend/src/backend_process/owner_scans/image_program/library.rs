@@ -375,7 +375,8 @@ pub(in crate::backend_process) fn write_library(
                 }
                 Err(
                     gap @ (ProviderGap::MissingPinnedSource { .. }
-                    | ProviderGap::UnreadPinnedSource { .. }),
+                    | ProviderGap::UnreadPinnedSource { .. }
+                    | ProviderGap::UnreadSdkSource(_)),
                 ) => return Err(format!("{name}: {gap:?}")),
                 Err(gap) => unread.push(unanswered(name, gap)),
             }

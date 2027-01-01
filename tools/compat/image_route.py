@@ -98,6 +98,10 @@ def stage_counts(rows: Iterable[ImageRow]) -> dict[str, dict[str, int]]:
     return counts
 
 
+def _image_refusals(image: Report | None) -> list[dict[str, Any]]:
+    return (image or {}).get("refusals", [])
+
+
 @dataclass(frozen=True, slots=True, order=True)
 class ToolchainKey:
     """The facts of one program that select a runtime and a C main."""
@@ -248,7 +252,7 @@ def _build(
         if done.returncode != _EXIT[type(reply)]:
             raise ValueError(f"exit status {done.returncode} contradicts the reply")
         output = request["output"]
-        for path in (output["executable"], *output["rows"].values()):
+        for path in (output["executable"], *(output["rows"] or {}).values()):
             if isinstance(reply, Built) != os.path.isfile(path):
                 raise ValueError("the output contradicts the reply")
         return reply
@@ -266,7 +270,7 @@ def _reached(reply: BuildReply | None) -> ImageStage:
 
 def _rejection(reply: Refused) -> str | None:
     """The error that CPython prints, if the source is all that was refused."""
-    causes = (reply.image or {}).get("refusals", [])
+    causes = _image_refusals(reply.image)
     if [cause["kind"] for cause in causes] != ["entry_source"]:
         return None
     source = causes[0]["detail"]
@@ -290,7 +294,7 @@ def _rejection(reply: Refused) -> str | None:
 
 def _explain(reply: Refused | Failed) -> str:
     """Every cause of the reply. The error of a failure is its first fault only."""
-    causes = (reply.image or {}).get("refusals", [])
+    causes = _image_refusals(reply.image)
     if isinstance(reply, Refused):
         head = "image refused:"
         causes = [row for row in reply.refusals if row["kind"] != "image"] + causes

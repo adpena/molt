@@ -183,6 +183,24 @@ fn a_source_that_gives_no_code_is_named_with_its_place() {
     assert!(message.contains("has no source of colorsys"), "{message}");
 }
 
+/// The manifest of an installed Molt pins each of its files. A file that is not
+/// the pinned one is a fault of the installation, and not of the program.
+#[test]
+fn a_changed_file_of_molt_itself_is_a_fault() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let mut req = with_lib(request(&cwd, "print('hello')\n"));
+    let member = |name| json!({"relative_path": name, "sha256": vec![0_u8; 32]});
+    req["filesystem"]["stdlib_members"] =
+        json!([member("_io.py"), member("builtins.py"), member("sys.py")]);
+    let output = refuse(&req);
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.contains("the library of Molt gave no source of"),
+        "{message}"
+    );
+}
+
 #[test]
 fn image_admits_only_dormant_native_support() {
     let root = tempfile::tempdir().unwrap();

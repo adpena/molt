@@ -116,6 +116,8 @@ pub(crate) enum ProviderGap {
     MissingPinnedSource { release: String, path: String },
     /// The file is there, and it is not the one that the release pins.
     UnreadPinnedSource { release: String, error: String },
+    /// As `UnreadPinnedSource`, for a file of Molt itself.
+    UnreadSdkSource(String),
     /// The module supports a native artifact, which an image cannot hold.
     NativeSupport,
     /// The runtime or a native artifact provides the module.
@@ -145,6 +147,7 @@ impl ProviderGap {
         match self {
             Self::MissingPinnedSource { .. }
             | Self::UnreadPinnedSource { .. }
+            | Self::UnreadSdkSource(_)
             | Self::Internal(_) => true,
             Self::NativeSupport | Self::NoSource | Self::PathNotText(_) | Self::Search(_) => false,
         }
@@ -158,6 +161,9 @@ impl ProviderGap {
             }
             Self::UnreadPinnedSource { release, error } => {
                 format!("the pinned CPython {release} gave no source of {module}: {error}")
+            }
+            Self::UnreadSdkSource(error) => {
+                format!("the library of Molt gave no source of {module}: {error}")
             }
             Self::NativeSupport => {
                 format!("{module} supports a native artifact, which an image cannot hold")
@@ -352,17 +358,21 @@ where
                 )
                 .map_err(|error| {
                     let found = self.search.resolve(name);
-                    let upstream = stage.admission.upstream.as_ref().filter(|upstream| {
+                    let within = |root: &Path| {
                         matches!(&found, Ok(FilesystemProvider::Source { file, .. })
-                            if file.starts_with(&upstream.lib))
-                    });
-                    match upstream {
-                        Some(upstream) => ProviderGap::UnreadPinnedSource {
+                            if file.starts_with(root))
+                    };
+                    let upstream = stage.admission.upstream.as_ref();
+                    if let Some(upstream) = upstream.filter(|upstream| within(&upstream.lib)) {
+                        return ProviderGap::UnreadPinnedSource {
                             release: upstream.release.to_string(),
                             error,
-                        },
-                        None => ProviderGap::Search(error),
+                        };
                     }
+                    if stage.sdk_sources.source_root().is_some_and(within) {
+                        return ProviderGap::UnreadSdkSource(error);
+                    }
+                    ProviderGap::Search(error)
                 })?
         };
         Ok(match selection {
