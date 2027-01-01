@@ -705,10 +705,11 @@ pub(super) unsafe fn try_call_bind_ic_fast(
             if object_type_id(call_ptr) != TYPE_ID_FUNCTION {
                 return None;
             }
-            if function_fn_ptr(call_ptr) != entry.fn_ptr {
-                return None;
-            }
-            if positional.len() != entry.arity as usize {
+            // The live function runs, and functions of different arities can
+            // share one entry. Its own arity admits the vector.
+            if function_arity(call_ptr) != u64::from(entry.arity)
+                || positional.len() != entry.arity as usize
+            {
                 return None;
             }
             if args.custody() == ArgumentCustody::Frame && function_bits_adopt_arguments(call_bits)
@@ -731,10 +732,10 @@ pub(super) unsafe fn try_call_bind_ic_fast(
             if object_type_id(func_ptr) != TYPE_ID_FUNCTION {
                 return None;
             }
-            if function_fn_ptr(func_ptr) != entry.fn_ptr {
-                return None;
-            }
-            if positional.len() != entry.arity as usize {
+            // As above; the receiver is the function's first argument.
+            if function_arity(func_ptr) != u64::from(entry.arity) + 1
+                || positional.len() != entry.arity as usize
+            {
                 return None;
             }
             let self_bits = bound_method_self_bits(call_ptr);
@@ -1739,6 +1740,34 @@ mod super_cache_tests {
                     try_call_bind_ic_fast(py, refreshed, function, &mut args),
                     Some(MoltObject::from_int(1).bits())
                 );
+                // Two functions can share one entry and differ in arity.
+                let wider = crate::builtins::functions::alloc_runtime_function_obj(
+                    py,
+                    test_fn_ref!(base_value),
+                    2,
+                );
+                assert!(!wider.is_null());
+                let wider = MoltObject::from_ptr(wider).bits();
+                let same_version = CallBindIcEntry {
+                    function_version: 0,
+                    ..refreshed
+                };
+                assert!(try_call_bind_ic_fast(py, same_version, wider, &mut args).is_none());
+                let receiver = MoltObject::from_int(7).bits();
+                let [narrow_method, wide_method] = [function, wider].map(|target| {
+                    MoltObject::from_ptr(crate::alloc_bound_method_obj(py, target, receiver)).bits()
+                });
+                let bound = CallBindIcEntry {
+                    function_version: 0,
+                    ..call_bind_ic_entry_for_call(py, narrow_method).unwrap()
+                };
+                drop(args);
+                let mut args = CallArguments::retained(py, None, &[], &[], &[]).unwrap();
+                assert!(try_call_bind_ic_fast(py, bound, wide_method, &mut args).is_none());
+                assert!(!exception_pending(py));
+                for bits in [narrow_method, wide_method, wider] {
+                    dec_ref_bits(py, bits);
+                }
                 drop(args);
                 for bits in [name, function] {
                     dec_ref_bits(py, bits);

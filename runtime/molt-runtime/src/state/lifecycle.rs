@@ -44,9 +44,9 @@ use crate::{
     TASK_RAISE_ACTIVE, TYPE_ID_DICT, TYPE_ID_FILE_HANDLE, TYPE_ID_MODULE, alloc_string,
     builtin_classes_retire_identities, builtin_classes_shutdown, call_callable0, clear_exception,
     clear_exception_type_cache, clear_thread_exception_for_teardown, dec_ref_bits,
-    default_cancel_tokens, dict_clear_in_place_shutdown, dict_get_in_place, exception_pending,
-    exceptions_clear_runtime_state, inc_ref_bits, module_dict_bits, molt_file_flush_attached_body,
-    obj_from_bits, object_type_id, reset_ptr_registry, runtime_state,
+    default_cancel_tokens, dict_get_in_place, exception_pending, exceptions_clear_runtime_state,
+    inc_ref_bits, module_dict_bits, molt_file_flush_attached_body, obj_from_bits, object_type_id,
+    reset_ptr_registry, runtime_state,
 };
 use std::sync::atomic::Ordering as AtomicOrdering;
 

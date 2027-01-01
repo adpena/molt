@@ -57,8 +57,8 @@ pub(crate) use dict_set_tables::names_with_separate_slots;
 pub(crate) use dict_set_tables::{
     DICT_STRING_BINDING_LIMIT, DetachedDictReferences, DictAllocationFailure, ExactStringLookup,
     checked_set_table_capacity, dict_bind_string_entries, dict_clear_deferred, dict_clear_in_place,
-    dict_clear_in_place_shutdown, dict_clear_method, dict_clone_into_empty, dict_copy_method,
-    dict_del_deferred, dict_del_if_value_deferred, dict_del_in_place, dict_del_with_hash_deferred,
+    dict_clear_method, dict_clone_into_empty, dict_copy_method, dict_del_deferred,
+    dict_del_if_value_deferred, dict_del_in_place, dict_del_with_hash_deferred,
     dict_detach_contents, dict_exact_string_lookup, dict_fill_fresh_string_keys, dict_find_entry,
     dict_find_entry_kv_with_hash, dict_find_entry_with_hash, dict_fromkeys_method,
     dict_get_i64_in_place, dict_get_in_place, dict_get_method, dict_get_str_borrowed,
@@ -71,10 +71,11 @@ pub(crate) use dict_set_tables::{
     dict_set_in_place, dict_set_in_place_with_allocation, dict_set_inline_int_in_place,
     dict_set_with_hash_deferred, dict_set_with_hash_in_place, dict_setdefault_in_place,
     dict_setdefault_method, dict_setdefault_with_hash_in_place, dict_update_method,
-    dict_update_set_via_store, dict_usable_capacity, dict_values_method, exact_string_bytes,
-    populate_dict_fromkeys, set_add_in_place, set_add_with_hash_in_place, set_clear_in_place,
-    set_copy_into_empty, set_del_in_place, set_del_with_hash_in_place, set_find_entry,
-    set_find_entry_in_place_with_hash, set_pin_next, set_pop_owned, set_publish_staged,
+    dict_update_set_via_store, dict_usable_capacity, dict_values_method, dict_wipe_module_names,
+    exact_string_bytes, populate_dict_fromkeys, set_add_in_place, set_add_with_hash_in_place,
+    set_clear_in_place, set_copy_into_empty, set_del_in_place, set_del_with_hash_in_place,
+    set_find_entry, set_find_entry_in_place_with_hash, set_pin_next, set_pop_owned,
+    set_publish_staged,
 };
 pub(super) use dict_set_tables::{concat_bytes_like, fill_repeated_bytes, simd_bytes_eq};
 pub(super) use equality::{

@@ -2,6 +2,7 @@
 
 import operator
 from array import array, typecodes
+from collections.abc import MutableSequence
 
 
 class IndexOne:
@@ -22,6 +23,7 @@ def show_error(label, fn):
 
 
 # typecodes string contains expected codes
+print("mutable_sequence", issubclass(array, MutableSequence))
 print("has_i", "i" in typecodes)
 print("has_d", "d" in typecodes)
 print("has_f", "f" in typecodes)
