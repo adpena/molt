@@ -44,7 +44,7 @@ for _p in (str(_REPO_ROOT), str(_REPO_ROOT / "tests"), str(_REPO_ROOT / "src")):
 
 import molt_diff  # noqa: E402
 from tools.compat import backends as compat_backends  # noqa: E402
-from tools.compat import diff_output_layout  # noqa: E402
+from tools.compat import diff_output_layout, image_route  # noqa: E402
 from tools import memory_guard  # noqa: E402
 from tests.process_guard_common import HUNG_CHILD_SOURCE  # noqa: E402
 
@@ -2774,3 +2774,94 @@ def test_twins_with_the_pinned_status_but_other_output_fail(
     )
     assert record["resolved_status"] == "fail"
     assert record["reason_tag"] == "pinned_outcome_mismatch"
+
+
+def _refused(message: str) -> image_route.Refused:
+    """A reply that rejects the source with this SyntaxError."""
+    source = {
+        "codegen_refusal": None,
+        "diagnostic": {"kind": "other", "message": message},
+    }
+    return image_route.Refused(
+        [{"kind": "image", "detail": None}],
+        {
+            "reached": "admit",
+            "modules": 1,
+            "refusals": [{"kind": "entry_source", "detail": source}],
+        },
+    )
+
+
+def _rejected(message: str) -> compat_backends.BackendResult:
+    return compat_backends.BackendResult(
+        None,
+        message,
+        1,
+        build_failed=True,
+        child_stderr=f"SyntaxError: {message}",
+        image=image_route.ImageObservation(
+            image_route.ImageEnd.REFUSED,
+            image_route.ImageStage.ADMIT,
+            build=_refused(message),
+        ),
+    )
+
+
+def _ran(stdout: str, rc: int = 0, **facts: bool) -> compat_backends.BackendResult:
+    return compat_backends.BackendResult(
+        stdout,
+        "",
+        rc,
+        image=image_route.ImageObservation(
+            image_route.ImageEnd.NOT_COMPARED, image_route.ImageStage.PUBLISHED
+        ),
+        **facts,
+    )
+
+
+_SOURCE_ERROR = compat_backends.BackendResult(
+    None, "SyntaxError: bad", 1, build_failed=True
+)
+
+
+@pytest.mark.parametrize(
+    "source, guest, cpython, end, status",
+    [
+        ("", _ran("42\n"), _outcome("42\n"), "equal", "pass"),
+        ("", _ran("41\n"), _outcome("42\n"), "different", "fail"),
+        ("", _ran("", -11), _outcome("42\n"), "guest_crash", "fail"),
+        ("", _ran("", 124, timed_out=True), _outcome("42\n"), "guest_timeout", "fail"),
+        ("", _rejected("bad"), _SOURCE_ERROR, "source_rejected", "pass"),
+        # Both reject the source, and the errors differ.
+        ("", _rejected("worse"), _SOURCE_ERROR, "different", "fail"),
+        ("", _rejected("bad"), _outcome("42\n"), "refused", "uncalibrated"),
+        # A marked program that agrees with CPython, which exits 3.
+        (
+            _PINNED_SIGPIPE,
+            _ran("x\n", 3),
+            _outcome("x\n", 3),
+            "unexpected_pass",
+            "fail",
+        ),
+        (_PINNED_SIGPIPE, _ran("", -13), _outcome("x\n"), "expected_failure", "pass"),
+        (_PINNED_SIGPIPE, _rejected("bad"), _outcome("x\n"), "refused", "uncalibrated"),
+        ("", _ran("42\n"), _outcome("", 1), "no_oracle", "uncalibrated"),
+    ],
+)
+def test_the_end_of_an_image_program_is_its_verdict(
+    source: str,
+    guest: compat_backends.BackendResult,
+    cpython: compat_backends.BackendResult,
+    end: str,
+    status: str,
+    fake_test_file: Path,
+    install_fake_registry: _InstallOracle,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_test_file.write_text(source or "print(42)\n", encoding="utf-8")
+    install_fake_registry({"native": guest}, cpython)
+    monkeypatch.setattr(image_route, "run", lambda *_, **__: guest)
+    record = _diff(fake_test_file, image_corpus=compat_backends.ImageCorpus({}))
+    observed = record["image"]
+    assert isinstance(observed, image_route.ImageObservation)
+    assert (observed.end.value, record["resolved_status"]) == (end, status)

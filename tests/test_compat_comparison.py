@@ -264,3 +264,30 @@ def test_pyperformance_mode_applies_in_compare_outputs() -> None:
     assert c.outputs_equivalent(ref, cand, mode="pyperformance") is True
     # But NOT equal under exact.
     assert c.outputs_equivalent(ref, cand, mode="exact") is False
+
+
+_TRACEBACK = (
+    'Traceback (most recent call last):\n  File "/r/a.py", line 1, in <module>\n'
+)
+
+
+@pytest.mark.parametrize(
+    "stderr, line",
+    [
+        ("", None),
+        (_TRACEBACK + "ValueError: a b\nlate: text\n", "ValueError: a b"),
+        (f"{_TRACEBACK}KeyError: 1\n\nDuring ...:\n\n{_TRACEBACK}OSError\n", "OSError"),
+        (_TRACEBACK + "OSError: '/r/x/y'\n", "OSError: 'x/y'"),
+        (
+            "  + Exception Group Traceback (most recent call last):\n"
+            '  |   File "/r/a.py", line 1, in <module>\n'
+            "  | ExceptionGroup: eg (1 sub-exception)\n"
+            "  +-+---------------- 1 ----------------\n"
+            "    | ValueError: inner\n",
+            "ExceptionGroup: eg (1 sub-exception)",
+        ),
+        ("note\nmolt fatal: abort\n", "molt fatal: abort"),
+    ],
+)
+def test_the_error_line_names_the_uncaught_error(stderr: str, line: str | None) -> None:
+    assert c.error_line(stderr, root="/r") == line
