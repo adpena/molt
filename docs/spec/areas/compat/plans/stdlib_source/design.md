@@ -637,8 +637,8 @@ away programs that catch that error today.
 
 | Cell | State at the first landing |
 | --- | --- |
-| aarch64 Linux, Cranelift | Qualified by the differential |
-| x86-64 Linux; aarch64 macOS; LLVM release on each | Same archive. Qualified by the same differential in the postsubmit cell; refused until it passed once |
+| aarch64 Linux, Cranelift and LLVM | Qualified by the differential |
+| x86-64 Linux; aarch64 macOS; Cranelift and LLVM on each | Same archive. Qualified by the same differential in the postsubmit cell; refused until it passed once |
 | wasm32-wasip1, linked | Qualified in the same change: no linked WASM program has run a pinned module yet |
 | wasm32-unknown-unknown | Refused. `_sre` calls `tolower` and `isalnum`, and no libc is there |
 | Windows | Refused. No run of the bridge's C shim there is on record in this design |

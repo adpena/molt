@@ -72,6 +72,7 @@ _HEADERS = "molt-stdlib-c-headers"
 _QUALIFIED_CELLS = frozenset(
     {
         ("aarch64-unknown-linux-gnu", "bin", "cranelift"),
+        ("aarch64-unknown-linux-gnu", "bin", "llvm"),
         ("wasm32-wasip1", "linked", "llvm"),
     }
 )
