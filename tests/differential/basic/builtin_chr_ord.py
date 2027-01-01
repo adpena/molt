@@ -17,6 +17,9 @@ class BadIndex:
 print(chr(65))
 print(ascii(chr(0)))
 print(ascii(chr(0x10FFFF)))
+for width in (0, 1, 15, 16, 17, 40):
+    print(ascii("a" * width + "\xe9b\u6f22\U0001f600c"))
+    print((b"a" * width + b"\xffb").decode("ascii", "replace").encode("unicode_escape"))
 print(chr(IndexObj(66)))
 print(ord("A"))
 print(ord("é"))

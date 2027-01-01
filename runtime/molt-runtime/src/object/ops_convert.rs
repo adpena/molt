@@ -80,10 +80,7 @@ pub(crate) fn molt_repr_from_obj_attached_body(_py: &crate::PyToken<'_>, val_bit
 }
 
 fn ascii_escape(bytes: &[u8]) -> String {
-    let first_non_ascii = bytes
-        .iter()
-        .position(|byte| !byte.is_ascii())
-        .unwrap_or(bytes.len());
+    let first_non_ascii = molt_obj_model::text_storage::ascii_prefix_len(bytes);
     let mut out = String::with_capacity(bytes.len());
     // Copy the all-ASCII prefix in bulk
     out.push_str(std::str::from_utf8(&bytes[..first_non_ascii]).expect("ASCII prefix"));
