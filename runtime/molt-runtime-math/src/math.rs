@@ -644,12 +644,34 @@ fn sum_f64_simd(values: &[f64]) -> f64 {
 }
 
 /// A square and its rounding error, `x * x == hi + lo`, as CPython's `dl_mul`
-/// gives them. IEEE 754 defines the fused operation exactly, so every processor
-/// gives the same two values. Only a compiler that fuses `a * b + c` by itself
-/// would differ between processors, and rustc never does.
-fn square_exact(x: f64) -> (f64, f64) {
+/// gives them with `fma`. IEEE 754 defines the fused operation exactly, so every
+/// processor gives the same two values.
+fn square_fused(x: f64) -> (f64, f64) {
     let hi = x * x;
     (hi, math_fma(x, x, -hi))
+}
+
+/// The bits of [`square_fused`] for a processor with no fused instruction, where
+/// `fma` is a library call (Dekker's product over Veltkamp's split).
+///
+/// `vector_norm` squares two kinds of value, and both bounds hold for them:
+/// - No overflow. A scaled coordinate is below 1, and the root of `n` of them is at
+///   most `sqrt(n)`, below 2^32. The split overflows from 2^996 on.
+/// - An exact low part. `x` in [2^e, 2^(e+1)) is a multiple of 2^(e-52), so each
+///   partial product and the error are multiples of 2^(2e-104). A double holds them
+///   while 2e-104 >= -1074. A coordinate below 2^-485 can lose bits of the error, so
+///   it takes the fused form.
+fn square_split(x: f64) -> (f64, f64) {
+    const VELTKAMP: f64 = 134_217_729.0; // 2^27 + 1
+    const EXACT_FROM: f64 = molt_obj_model::float_bits::pow2(-485);
+    if x.abs() < EXACT_FROM {
+        return square_fused(x);
+    }
+    let t = x * VELTKAMP;
+    let high = t - (t - x);
+    let low = x - high;
+    let hi = x * x;
+    (hi, high * high - hi + 2.0 * (high * low) + low * low)
 }
 
 /// The Euclidean norm of `values`, as CPython's `vector_norm`
@@ -658,6 +680,18 @@ fn square_exact(x: f64) -> (f64, f64) {
 /// errors, and the square root gets one correction. Nothing overflows or
 /// vanishes on the way.
 fn vector_norm(values: impl ExactSizeIterator<Item = f64> + Clone) -> f64 {
+    if cfg!(any(target_arch = "aarch64", target_feature = "fma")) {
+        vector_norm_by(values, square_fused)
+    } else {
+        vector_norm_by(values, square_split)
+    }
+}
+
+#[inline(always)]
+fn vector_norm_by(
+    values: impl ExactSizeIterator<Item = f64> + Clone,
+    square: impl Fn(f64) -> (f64, f64),
+) -> f64 {
     let mut max = 0.0_f64;
     let mut found_nan = false;
     for value in values.clone() {
@@ -689,11 +723,11 @@ fn vector_norm(values: impl ExactSizeIterator<Item = f64> + Clone) -> f64 {
 
     let mut total = SquareSum::START;
     for value in values {
-        let (hi, lo) = square_exact(value * lift * scale);
+        let (hi, lo) = square(value * lift * scale);
         total.add(hi, lo);
     }
     let root = total.value().sqrt();
-    let (hi, lo) = square_exact(root);
+    let (hi, lo) = square(root);
     total.add(-hi, -lo);
     (root + total.value() / (2.0 * root)) / scale * drop
 }
@@ -3024,5 +3058,56 @@ mod statistics_reduction_tests {
                 after.elapsed().as_nanos()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod vector_norm_tests {
+    use super::*;
+    use molt_obj_model::float_bits::pow2;
+
+    #[test]
+    fn the_split_square_gives_the_bits_of_the_fused_square() {
+        // Every exponent that a scaled value can have, and zero. The significands
+        // are the ends of the range, the ends of the split and a fixed sequence.
+        let mut state = 20_270_101_u64;
+        for exponent in -1074..=32 {
+            let mut significands = vec![0, 1, (1 << 26) - 1, 1 << 26, 1 << 27, (1 << 52) - 1];
+            significands.extend((0..200).map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                state >> 12
+            }));
+            for significand in significands {
+                let x = f64::from_bits(1.0_f64.to_bits() | significand) * pow2(exponent);
+                for x in [x, -x, 0.0 * x] {
+                    let bits = |(hi, lo): (f64, f64)| (hi.to_bits(), lo.to_bits());
+                    assert_eq!(bits(square_split(x)), bits(square_fused(x)), "{x:e}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_norm_is_the_same_with_either_square() {
+        let classes = [
+            0.0,
+            0.1,
+            1.0 / 3.0,
+            pow2(-1074),
+            f64::MIN_POSITIVE / 3.0,
+            3.0 * pow2(-486),
+            1e-8,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+        ];
+        crate::kernel_cases::for_each_case(&classes, |_, values| {
+            let norm = |square: fn(f64) -> (f64, f64)| {
+                vector_norm_by(values.iter().copied(), square).to_bits()
+            };
+            assert_eq!(norm(square_split), norm(square_fused), "{values:?}");
+        });
     }
 }
