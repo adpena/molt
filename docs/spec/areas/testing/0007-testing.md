@@ -182,6 +182,15 @@ assertions check the pass contracts on each program. No Python stage
 lowers a program, and no other compiler builds the guest. This mode is native
 only.
 
+`tests/molt_diff.py --image-route` makes the same build without the judge and
+compares the guest with CPython as each test asks. Such a build writes no TIR.
+It links the objects of the compiled library, which the toolchain step makes
+once for a compiler, a target and a pinned Lib, so a program compiles only its
+own modules. Use it to run many programs and to find what the route refuses.
+`image.refusals` of the summary has, for each refusal kind, the programs that it
+stops (`programs`) and those that nothing else stops (`only`). This mode proves
+the image route. It is no verdict on a compiler that a user still runs.
+
 The selection includes the flagship programs. CPython, the guest and the judge
 get the same arguments and package directories, and the row records the
 arguments. The sample always keeps a program that the list names on its own.

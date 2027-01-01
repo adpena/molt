@@ -1,8 +1,8 @@
-"""The reference run's guest: a program that the Rust compiler built.
+"""The guest of an image run: a program that the Rust compiler built.
 
-One program makes one build. It writes the rows that the TIR judge reads and
-links the executable that runs, both from one document. The reply is the
-compiler's own typed result, and the row of the program keeps it unchanged.
+One program makes one build, which links the executable that runs. For a judge
+it also writes the rows, from the same document. The reply is the compiler's
+own typed result, and the row of the program keeps it unchanged.
 """
 
 from __future__ import annotations
@@ -87,9 +87,11 @@ class ImageObservation:
         }
 
 
-def stage_counts(rows: Iterable[ImageRow]) -> dict[str, dict[str, int]]:
+def stage_counts(
+    rows: Iterable[ImageRow], *, judged: bool
+) -> dict[str, dict[str, int]]:
     """Programs, and the modules of their images, that entered each stage."""
-    order = list(ImageStage)
+    order = [stage for stage in ImageStage if judged or stage != ImageStage.JUDGED]
     counts = {stage.value: {"programs": 0, "modules": 0} for stage in order[1:]}
     for row in rows:
         image = (row["build"] or {}).get("image") or {}
@@ -97,6 +99,31 @@ def stage_counts(rows: Iterable[ImageRow]) -> dict[str, dict[str, int]]:
             counts[stage.value]["programs"] += 1
             counts[stage.value]["modules"] += image.get("modules", 0)
     return counts
+
+
+class RefusalCount(TypedDict):
+    programs: int
+    only: int
+
+
+def refusal_census(rows: Iterable[ImageRow]) -> dict[str, RefusalCount]:
+    """The programs that each refusal kind stops, and those that it alone stops."""
+    census: dict[str, RefusalCount] = {}
+    for row in rows:
+        build = row["build"] or {}
+        causes = [*build.get("refusals", ()), *_image_refusals(build.get("image"))]
+        kinds = {cause["kind"] for cause in causes} - {"image"}
+        for kind in kinds:
+            count = census.setdefault(kind, {"programs": 0, "only": 0})
+            count["programs"] += 1
+            count["only"] += len(kinds) == 1
+    return dict(
+        sorted(census.items(), key=lambda entry: (-entry[1]["programs"], entry[0]))
+    )
+
+
+def _image_refusals(image: Report | None) -> list[dict[str, Any]]:
+    return (image or {}).get("refusals", [])
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -249,7 +276,7 @@ def _build(
         if done.returncode != _EXIT[type(reply)]:
             raise ValueError(f"exit status {done.returncode} contradicts the reply")
         output = request["output"]
-        for path in (output["executable"], *output["rows"].values()):
+        for path in (output["executable"], *(output["rows"] or {}).values()):
             if isinstance(reply, Built) != os.path.isfile(path):
                 raise ValueError("the output contradicts the reply")
         return reply
@@ -267,7 +294,7 @@ def _reached(reply: BuildReply | None) -> ImageStage:
 
 def _rejection(reply: Refused) -> str | None:
     """The error that CPython prints, if the source is all that was refused."""
-    causes = (reply.image or {}).get("refusals", [])
+    causes = _image_refusals(reply.image)
     if [cause["kind"] for cause in causes] != ["entry_source"]:
         return None
     source = causes[0]["detail"]
@@ -297,10 +324,15 @@ def _explain(reply: Refused | Failed) -> str:
         for cause in reply.refusals
         if cause["kind"] != "image"
     ]
-    causes += [cause["kind"] for cause in (reply.image or {}).get("refusals", ())]
+    causes += [cause["kind"] for cause in _image_refusals(reply.image)]
     return "image refused: " + ", ".join(
         f"{cause} x{count}" for cause, count in sorted(Counter(causes).items())
     )
+
+
+Replay = Callable[
+    [Mapping[str, Any], backends.BackendResult, str], backends.TirObservation
+]
 
 
 def run(
@@ -308,11 +340,9 @@ def run(
     *,
     context: backends.BackendExecutionContext,
     toolchains: Mapping[ToolchainKey, Toolchain],
-    replay: Callable[
-        [Mapping[str, Any], backends.BackendResult, str], backends.TirObservation
-    ],
+    replay: Replay | None,
 ) -> backends.BackendResult:
-    """Build one program, run it, and judge the TIR of the same image."""
+    """Build one program and run it. ``replay`` judges the TIR of the same image."""
     return backends._with_adapter_scratch(
         "image",
         file_path,
@@ -325,9 +355,7 @@ def _run_owned(
     file_path: str,
     context: backends.BackendExecutionContext,
     toolchains: Mapping[ToolchainKey, Toolchain],
-    replay: Callable[
-        [Mapping[str, Any], backends.BackendResult, str], backends.TirObservation
-    ],
+    replay: Replay | None,
     out_dir: Path,
 ) -> backends.BackendResult:
     env = backends._cross_build_env(context)
@@ -349,7 +377,9 @@ def _run_owned(
         return replace(
             failed,
             detail=reason,
-            tir=backends.TirObservation.refused(reason)
+            tir=None
+            if replay is None
+            else backends.TirObservation.refused(reason)
             if rejection is None
             else backends.TirObservation.rejected_source(),
             image=ImageObservation(_reached(reply), context.args, reason, reply),
@@ -365,11 +395,15 @@ def _run_owned(
     request["store"] = str(out_dir / "store")
     # The passes run again only for the scope that looks after each one. The
     # gates judge the TIR that the executable is made from.
-    final = context.reference is None or (
-        context.reference[0].policy.scope == backends.ReplayScope.FINAL
+    final = not (
+        context.reference is not None
+        and isinstance(corpus := context.reference[0], backends.TirCorpus)
+        and corpus.policy.scope == backends.ReplayScope.PASSES
     )
+    # Only the judge reads rows. A build without them links the objects of the
+    # compiled library, as the build of a user does.
     request["output"] = {
-        "rows": {"final" if final else "source": str(rows)},
+        "rows": None if replay is None else {"final" if final else "source": str(rows)},
         "executable": str(executable),
     }
     reply = _build(request, toolchain, context, temporary)
@@ -390,7 +424,7 @@ def _run_owned(
         cwd=str(_REPO_ROOT),
     )
     tir = None
-    if not (
+    if replay is not None and not (
         result.timed_out
         or result.infrastructure_failure
         or result.resource_failure

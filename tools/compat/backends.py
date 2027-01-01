@@ -711,9 +711,17 @@ class CompilerFrontend:
 
 
 @dataclass(frozen=True, slots=True)
-class TirCorpus:
-    exchange: Callable[[bytes, float | None], dict[str, object]]
+class ImageCorpus:
+    """Programs that the Rust image route builds, one toolchain for each key."""
+
     toolchains: Mapping[ToolchainKey, Toolchain]
+
+
+@dataclass(frozen=True, slots=True)
+class TirCorpus(ImageCorpus):
+    """An image corpus whose TIR a judge runs."""
+
+    exchange: Callable[[bytes, float | None], dict[str, object]]
     policy: ReplayPolicy = ReplayPolicy()
 
 
@@ -743,7 +751,7 @@ class BackendExecutionContext:
     include_modules: tuple[str, ...] = field(default=(), kw_only=True)
     args: tuple[str, ...] = field(default=(), kw_only=True)
     compiler_environment_root: Path | None = None
-    reference: tuple[TirCorpus, Outputs] | None = None
+    reference: tuple[ImageCorpus, Outputs] | None = None
     batch_build: (
         Callable[
             [str, str, Path, Path | None, BackendExecutionContext, dict[str, str]],
