@@ -1001,13 +1001,15 @@ def annotation_evaluator_tree(
 
 @pytest.mark.parametrize("target", [(3, 12), (3, 13), (3, 14)])
 @pytest.mark.parametrize("in_class", [False, True])
-@pytest.mark.parametrize("kind", ["function", "variable"])
+@pytest.mark.parametrize("kind", get_args(AnnotationCase))
 @pytest.mark.usefixtures("host_ir_verifier")
 def test_annotation_evaluator_publishes_versioned_argument_and_real_class_cell(
     target, in_class, kind
 ):
-    if target < (3, 14):
+    if kind in {"function", "variable"} and target < (3, 14):
         pytest.skip("ordinary annotations use eager evaluation before Python 3.14")
+    if kind == "default" and target < (3, 13):
+        pytest.skip("type parameter defaults require Python 3.13")
     generator = SimpleTIRGenerator(target_python=target)
     tree = annotation_evaluator_tree(generator, kind, in_class=in_class)
     generator.visit(tree)
@@ -1031,7 +1033,8 @@ def test_annotation_evaluator_publishes_versioned_argument_and_real_class_cell(
     assert ops[store].args[0].name == ".format"
     assert code_argcount(generator, name) == (1 if target >= (3, 14) else 0)
     # Frame entry and the format binding precede the body's super(): a frame
-    # read (molt_super_from_frame) or, at module level, the name lookup.
+    # read (molt_super_from_frame) or, at module level, the name lookup. A
+    # value evaluator (alias, bound, constraints, default) builds no dict.
     body_start = next(
         index
         for index, op in enumerate(ops)
@@ -1128,13 +1131,17 @@ def test_annotation_dependency_authority_requests_implicit_class_cell(kind):
 
 
 @pytest.mark.parametrize("scope", ["module", "closure", "class"])
-@pytest.mark.parametrize("kind", ["function"])
+@pytest.mark.parametrize("kind", ["alias", "function"])
 @pytest.mark.parametrize(
     "expression", ["(format, super())", "[(format, super()) for format in (42,)]"]
 )
 @pytest.mark.usefixtures("host_ir_verifier")
 def test_annotation_format_transport_is_not_a_source_binding(scope, kind, expression):
-    definition = f"def {kind}(value: {expression}): pass"
+    definition = (
+        f"type Alias = {expression}"
+        if kind == "alias"
+        else f"def function(value: {expression}): pass"
+    )
     source = {
         "module": f"format = 42\n{definition}\n",
         # Keep the closure case a closure even if the comprehension shadows format.
@@ -1193,7 +1200,9 @@ def test_explicit_evaluator_argument_identity_resets_and_restores():
     assert generator._load_python_first_arg() is argument
 
 
-@pytest.mark.parametrize("source", ["def function(value: int): pass"])
+@pytest.mark.parametrize(
+    "source", ["def function(value: int): pass", "type Alias = int"]
+)
 @pytest.mark.usefixtures("host_ir_verifier")
 def test_evaluator_format_validation_uses_generic_comparison_and_exact_false(source):
     generator, ir = compile_source(source)
