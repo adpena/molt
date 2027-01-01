@@ -89,7 +89,8 @@ uv run --locked molt setup --install-stdlib-sources 3.15.2
 ```
 
 Setup downloads only the listed files of the pinned revision: the Python
-library and, for the primary target, the C headers and the admitted C modules.
+library and, for 3.12.16 and 3.15.2, the C headers and the admitted C modules.
+Molt compiles no C module for a 3.12 target yet.
 For 3.12.16 and 3.15.2 it also downloads CPython's parser and tokenizer C
 text and five of its syntax tests: 13 and 24 files. They are reference for
 the work on one syntax authority (HF-1416). Nothing in Molt reads them yet.
