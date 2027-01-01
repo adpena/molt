@@ -1147,6 +1147,19 @@ def f(g):
         reaching_lines(source, Some("f"), "error"),
         lines(&[&["del4", "entry"]])
     );
+    // So it is when an exception or a jump leaves the handler. The name of the
+    // handler on line 5 never reaches the read.
+    for source in [
+        "def f(g):\n    try:\n        try:\n            g()\n        except KeyError as error:\n            raise ValueError\n    except ValueError:\n        pass\n    return error\n",
+        "def f(g):\n    try:\n        try:\n            g()\n        except KeyError as error:\n            return g()\n    finally:\n        print(error)\n",
+        "def f(g):\n    for item in g:\n        try:\n            g()\n        except KeyError as error:\n            break\n    return error\n",
+    ] {
+        assert_eq!(
+            reaching_lines(source, Some("f"), "error"),
+            lines(&[&["del5", "entry"]]),
+            "{source}"
+        );
+    }
 }
 
 #[test]
