@@ -155,7 +155,8 @@ fn a_version_specifier_admits_what_packaging_admits() {
 fn a_config_key_that_no_build_reads_is_refused() {
     let (_held, root) = directory();
     let build = "[tool.molt.build]\n";
-    let cases: &[(&str, String, &[(&str, &str)])] = &[
+    type Case<'a> = (&'a str, String, &'a [(&'a str, &'a str)]);
+    let cases: &[Case<'_>] = &[
         ("pyproject.toml", "[tool.molt\n".into(), &[("", "syntax")]),
         (
             "pyproject.toml",

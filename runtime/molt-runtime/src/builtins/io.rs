@@ -91,7 +91,7 @@ use text::*;
 #[path = "io/open.rs"]
 mod open;
 pub(crate) use open::dup_fd;
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(unix, not(target_os = "linux"), molt_net))]
 pub(crate) use open::set_close_on_exec;
 #[cfg(windows)]
 use open::windows_handle_isatty;

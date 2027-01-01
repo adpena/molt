@@ -13,11 +13,12 @@ use crate::builtins::module_table::ModuleNamespaceRole;
 #[cfg(test)]
 use crate::intrinsics::generated::resolve_symbol;
 use crate::{
-    MoltObject, PyToken, TYPE_ID_DICT, TYPE_ID_FUNCTION, TYPE_ID_MODULE, TYPE_ID_STRING,
-    TYPE_ID_TUPLE, alloc_string, dec_ref_bits, dict_get_in_place, dict_set_in_place,
-    exception_pending, inc_ref_bits, module_dict_bits, obj_from_bits, object_type_id,
-    raise_exception, runtime_state, string_bytes, string_len,
+    MoltObject, PyToken, TYPE_ID_DICT, TYPE_ID_MODULE, TYPE_ID_STRING, alloc_string, dec_ref_bits,
+    dict_get_in_place, dict_set_in_place, exception_pending, inc_ref_bits, module_dict_bits,
+    obj_from_bits, object_type_id, raise_exception, runtime_state, string_bytes, string_len,
 };
+#[cfg(any(feature = "molt_gpu_primitives", test))]
+use crate::{TYPE_ID_FUNCTION, TYPE_ID_TUPLE};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// Per-app runtime-callable resolver function pointer.
@@ -870,6 +871,7 @@ pub(crate) fn is_compiled_body_materialization(
 /// Whether a function binds exactly these canonical `__defaults__`, decided
 /// without allocation or Python equality. Both materialization families use
 /// this owner; their caller supplies the admitted immutable default bits.
+#[cfg(any(feature = "molt_gpu_primitives", test))]
 pub(super) unsafe fn function_defaults_are(
     _py: &PyToken<'_>,
     function: *mut u8,
@@ -882,6 +884,7 @@ pub(super) unsafe fn function_defaults_are(
     }
 }
 
+#[cfg(any(feature = "molt_gpu_primitives", test))]
 unsafe fn function_default_bits_are(
     function: *mut u8,
     len: usize,
