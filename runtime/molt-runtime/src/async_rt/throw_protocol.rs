@@ -115,7 +115,7 @@ fn throw_carrier(py: &PyToken<'_>, name: &str, args: &[u64]) -> Option<u64> {
     if args.len() > 1
         && !crate::builtins::warnings_ext::emit_deprecation_warning(
             py,
-            &format!(
+            format!(
                 "the (type, exc, tb) signature of {name}() is deprecated, use the single-arg signature instead."
             ),
         )

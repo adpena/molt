@@ -19,7 +19,9 @@ impl Host for Text<'_> {
     }
 }
 
-type Row = (Kind, String, (i64, i64), (i64, i64));
+/// A token: its kind, its text, and the line and column of its two ends.
+type RowOf<T> = (Kind, T, (i64, i64), (i64, i64));
+type Row = RowOf<String>;
 type Failure = Fault<std::convert::Infallible>;
 
 fn read(minor: i64, source: &str, extra: bool, host: &mut Text<'_>) -> Result<Vec<Row>, Failure> {
@@ -52,7 +54,7 @@ fn fault(minor: i64, source: &str) -> SyntaxFault {
     }
 }
 #[track_caller]
-fn expect(rows: &[Row], expected: &[(Kind, &str, (i64, i64), (i64, i64))]) {
+fn expect(rows: &[Row], expected: &[RowOf<&str>]) {
     let rows: Vec<_> = rows
         .iter()
         .map(|(kind, text, start, end)| (*kind, text.as_str(), *start, *end))

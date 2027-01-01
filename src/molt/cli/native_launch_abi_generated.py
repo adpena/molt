@@ -8,7 +8,7 @@ same command line and image format from it.
 """
 
 COMPILED_ISOLATE_BOOTSTRAP_SYMBOL = (
-    "molt_isolate_bootstrap__molt_context_a320e36140524824"
+    "molt_isolate_bootstrap__molt_context_5d2e1fc649266208"
 )
 
 # The JIT runner's command line: [<receipt flag> <path>] <image flag> <image> [args...].
