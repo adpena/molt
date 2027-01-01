@@ -178,124 +178,6 @@ fn b64_encode(input: &[u8], alphabet: &[u8; 64]) -> Vec<u8> {
     out
 }
 
-/// CPython 3.12–3.14 Modules/binascii.c::binascii_a2b_base64_impl.
-/// One pass and one output allocation; no filtered-input copy or invented pad.
-pub(crate) fn b64_decode(
-    input: &[u8],
-    strict: bool,
-) -> Result<Vec<u8>, std::borrow::Cow<'static, str>> {
-    const VALUES: [u8; 256] = {
-        let mut values = [u8::MAX; 256];
-        let mut index = 0;
-        while index < 64 {
-            values[B64_STD[index] as usize] = index as u8;
-            index += 1;
-        }
-        values
-    };
-    let mut output = Vec::with_capacity(input.len().div_ceil(4) * 3);
-    if strict && input.first() == Some(&b'=') {
-        return Err("Leading padding not allowed".into());
-    }
-    let mut quad = 0u8;
-    let mut left = 0u8;
-    let mut pads = 0u8;
-    let mut padding_started = false;
-    let mut index = 0;
-    while index < input.len() {
-        // A whole valid quantum is one transition of the same state machine.
-        // The invalid sentinel keeps padding/junk on its ordered scalar path.
-        if quad == 0 && input.len() - index >= 4 {
-            let chunk = &input[index..index + 4];
-            let a = VALUES[chunk[0] as usize];
-            let b = VALUES[chunk[1] as usize];
-            let c = VALUES[chunk[2] as usize];
-            let d = VALUES[chunk[3] as usize];
-            if (a | b | c | d) < 64 {
-                output.extend_from_slice(&[(a << 2) | (b >> 4), (b << 4) | (c >> 2), (c << 6) | d]);
-                index += 4;
-                pads = 0;
-                continue;
-            }
-        }
-        let byte = input[index];
-        index += 1;
-        if byte == b'=' {
-            padding_started = true;
-            if strict && quad == 0 {
-                return Err("Excess padding not allowed".into());
-            }
-            if quad >= 2 {
-                pads += 1;
-                if quad + pads >= 4 {
-                    if strict && index < input.len() {
-                        return Err("Excess data after padding".into());
-                    }
-                    return Ok(output);
-                }
-            }
-            continue;
-        }
-        let value = VALUES[byte as usize];
-        if value >= 64 {
-            if strict {
-                return Err("Only base64 data is allowed".into());
-            }
-            // Ignored bytes leave every parser state unchanged. Reduce whole
-            // chunks without a short-circuit branch so LLVM can vectorize the
-            // alphabet/padding predicate; no filtered-input buffer is needed.
-            while input.len() - index >= 16 {
-                let retained = input[index..index + 16].iter().fold(0u8, |mask, &byte| {
-                    mask | u8::from(
-                        (byte.wrapping_sub(b'A') <= 25)
-                            | (byte.wrapping_sub(b'a') <= 25)
-                            | (byte.wrapping_sub(b'0') <= 9)
-                            | (byte == b'+')
-                            | (byte == b'/')
-                            | (byte == b'='),
-                    )
-                });
-                if retained != 0 {
-                    break;
-                }
-                index += 16;
-            }
-            continue;
-        }
-        if strict && padding_started {
-            return Err("Discontinuous padding not allowed".into());
-        }
-        pads = 0;
-        match quad {
-            0 => {
-                left = value;
-                quad = 1;
-            }
-            1 => {
-                output.push((left << 2) | (value >> 4));
-                left = value & 0x0f;
-                quad = 2;
-            }
-            2 => {
-                output.push((left << 4) | (value >> 2));
-                left = value & 0x03;
-                quad = 3;
-            }
-            3 => {
-                output.push((left << 6) | value);
-                left = 0;
-                quad = 0;
-            }
-            _ => unreachable!("base64 quantum has four states"),
-        }
-    }
-    match quad {
-        0 => Ok(output),
-        1 => Err(format!("Invalid base64-encoded string: number of data characters ({}) cannot be 1 more than a multiple of 4", output.len() / 3 * 4 + 1).into()),
-        _ => Err("Incorrect padding".into()),
-    }
-}
-
 // ─── base32 core ────────────────────────────────────────────────────────────
 
 fn b32_encode(input: &[u8], alphabet: &[u8; 32]) -> Vec<u8> {
@@ -877,7 +759,7 @@ pub fn molt_base64_b64decode_attached_body(
             }
         }
 
-        let decoded = match b64_decode(&raw, validate) {
+        let decoded = match crate::base_n::decode_base64_312(&raw, validate) {
             Ok(v) => v,
             Err(msg) => {
                 return raise_binascii_error(_py, msg.as_ref());
@@ -910,7 +792,7 @@ pub fn molt_base64_standard_b64decode_attached_body(
             Ok(v) => v,
             Err(bits) => return bits,
         };
-        let decoded = match b64_decode(&raw, false) {
+        let decoded = match crate::base_n::decode_base64_312(&raw, false) {
             Ok(v) => v,
             Err(msg) => return raise_binascii_error(_py, msg.as_ref()),
         };
@@ -949,7 +831,7 @@ pub fn molt_base64_urlsafe_b64decode_attached_body(
                 *b = b'/';
             }
         }
-        let decoded = match b64_decode(&raw, false) {
+        let decoded = match crate::base_n::decode_base64_312(&raw, false) {
             Ok(v) => v,
             Err(msg) => return raise_binascii_error(_py, msg.as_ref()),
         };
@@ -1161,11 +1043,8 @@ pub fn molt_base64_decodebytes_attached_body(
     data_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
-        crate::binascii::a2b_base64(
-            _py,
-            data_bits,
-            crate::binascii::Base64Strictness::Permissive,
-        )
+        let strict = MoltObject::from_bool(false).bits();
+        crate::binascii::molt_binascii_a2b_base64_attached_body(_py, data_bits, strict)
     })
 }
 

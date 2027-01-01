@@ -614,11 +614,21 @@ pub enum RuntimeCallable {
     molt_base64_urlsafe_b64decode = 0xFFFFFF1EF576BD3D,
     molt_base64_urlsafe_b64encode = 0xFFFFFF6719CEDB92,
     molt_bin_builtin = 0xFFFFFFA265CB46D6,
+    molt_binascii_a2b_ascii85 = 0xFFFFFF0B21B6C675,
+    molt_binascii_a2b_base32 = 0xFFFFFFB3CFDBCE09,
     molt_binascii_a2b_base64 = 0xFFFFFF23C98F76B0,
+    molt_binascii_a2b_base64_315 = 0xFFFFFF674A022CC9,
+    molt_binascii_a2b_base85 = 0xFFFFFF6598BF30FB,
     molt_binascii_a2b_hex = 0xFFFFFFA49EDF7B5B,
+    molt_binascii_a2b_hex_315 = 0xFFFFFF1B082A4F6E,
     molt_binascii_a2b_qp = 0xFFFFFF232E392228,
     molt_binascii_a2b_uu = 0xFFFFFFE2E2E83DD2,
+    molt_binascii_alphabets = 0xFFFFFFA628353D9D,
+    molt_binascii_b2a_ascii85 = 0xFFFFFF0015E064E7,
+    molt_binascii_b2a_base32 = 0xFFFFFF31112454E2,
     molt_binascii_b2a_base64 = 0xFFFFFF04C185CDED,
+    molt_binascii_b2a_base64_315 = 0xFFFFFF01427501B7,
+    molt_binascii_b2a_base85 = 0xFFFFFFE6ED424D6A,
     molt_binascii_b2a_hex = 0xFFFFFF56B0A82B50,
     molt_binascii_b2a_qp = 0xFFFFFF33F84B1EBC,
     molt_binascii_b2a_uu = 0xFFFFFF9085A41C51,
@@ -4055,11 +4065,21 @@ const _: () = {
     assert!(RuntimeCallable::molt_base64_urlsafe_b64decode.key() == runtime_callable_key("molt_base64_urlsafe_b64decode"));
     assert!(RuntimeCallable::molt_base64_urlsafe_b64encode.key() == runtime_callable_key("molt_base64_urlsafe_b64encode"));
     assert!(RuntimeCallable::molt_bin_builtin.key() == runtime_callable_key("molt_bin_builtin"));
+    assert!(RuntimeCallable::molt_binascii_a2b_ascii85.key() == runtime_callable_key("molt_binascii_a2b_ascii85"));
+    assert!(RuntimeCallable::molt_binascii_a2b_base32.key() == runtime_callable_key("molt_binascii_a2b_base32"));
     assert!(RuntimeCallable::molt_binascii_a2b_base64.key() == runtime_callable_key("molt_binascii_a2b_base64"));
+    assert!(RuntimeCallable::molt_binascii_a2b_base64_315.key() == runtime_callable_key("molt_binascii_a2b_base64_315"));
+    assert!(RuntimeCallable::molt_binascii_a2b_base85.key() == runtime_callable_key("molt_binascii_a2b_base85"));
     assert!(RuntimeCallable::molt_binascii_a2b_hex.key() == runtime_callable_key("molt_binascii_a2b_hex"));
+    assert!(RuntimeCallable::molt_binascii_a2b_hex_315.key() == runtime_callable_key("molt_binascii_a2b_hex_315"));
     assert!(RuntimeCallable::molt_binascii_a2b_qp.key() == runtime_callable_key("molt_binascii_a2b_qp"));
     assert!(RuntimeCallable::molt_binascii_a2b_uu.key() == runtime_callable_key("molt_binascii_a2b_uu"));
+    assert!(RuntimeCallable::molt_binascii_alphabets.key() == runtime_callable_key("molt_binascii_alphabets"));
+    assert!(RuntimeCallable::molt_binascii_b2a_ascii85.key() == runtime_callable_key("molt_binascii_b2a_ascii85"));
+    assert!(RuntimeCallable::molt_binascii_b2a_base32.key() == runtime_callable_key("molt_binascii_b2a_base32"));
     assert!(RuntimeCallable::molt_binascii_b2a_base64.key() == runtime_callable_key("molt_binascii_b2a_base64"));
+    assert!(RuntimeCallable::molt_binascii_b2a_base64_315.key() == runtime_callable_key("molt_binascii_b2a_base64_315"));
+    assert!(RuntimeCallable::molt_binascii_b2a_base85.key() == runtime_callable_key("molt_binascii_b2a_base85"));
     assert!(RuntimeCallable::molt_binascii_b2a_hex.key() == runtime_callable_key("molt_binascii_b2a_hex"));
     assert!(RuntimeCallable::molt_binascii_b2a_qp.key() == runtime_callable_key("molt_binascii_b2a_qp"));
     assert!(RuntimeCallable::molt_binascii_b2a_uu.key() == runtime_callable_key("molt_binascii_b2a_uu"));

@@ -10,6 +10,7 @@ pub mod bridge;
 mod bridge_test_stubs;
 
 pub mod base64_mod;
+mod base_n;
 pub mod binascii;
 pub mod configparser;
 pub mod csv;

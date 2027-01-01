@@ -752,18 +752,29 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_codecs_decode": ("molt_codecs_decode", 3),
     "molt_codecs_normalize_encoding": ("molt_codecs_normalize_encoding", 1),
     "molt_encodings_aliases_map": ("molt_encodings_aliases_map", 0),
-    "molt_binascii_a2b_base64": ("molt_binascii_a2b_base64", 2),
     "molt_binascii_error_type": ("molt_binascii_error_type", 0),
     "molt_binascii_incomplete_type": ("molt_binascii_incomplete_type", 0),
-    "molt_binascii_b2a_base64": ("molt_binascii_b2a_base64", 1),
+    "molt_binascii_alphabets": ("molt_binascii_alphabets", 0),
+    "molt_binascii_a2b_base64": ("molt_binascii_a2b_base64", 2),
+    "molt_binascii_a2b_base64_315": ("molt_binascii_a2b_base64_315", 6),
+    "molt_binascii_b2a_base64": ("molt_binascii_b2a_base64", 2),
+    "molt_binascii_b2a_base64_315": ("molt_binascii_b2a_base64_315", 5),
+    "molt_binascii_a2b_base32": ("molt_binascii_a2b_base32", 5),
+    "molt_binascii_b2a_base32": ("molt_binascii_b2a_base32", 4),
+    "molt_binascii_a2b_base85": ("molt_binascii_a2b_base85", 4),
+    "molt_binascii_b2a_base85": ("molt_binascii_b2a_base85", 4),
+    "molt_binascii_a2b_ascii85": ("molt_binascii_a2b_ascii85", 5),
+    "molt_binascii_b2a_ascii85": ("molt_binascii_b2a_ascii85", 5),
     "molt_binascii_a2b_hex": ("molt_binascii_a2b_hex", 1),
     "molt_binascii_unhexlify": ("molt_binascii_a2b_hex", 1),
-    "molt_binascii_b2a_hex": ("molt_binascii_b2a_hex", 1),
-    "molt_binascii_hexlify": ("molt_binascii_b2a_hex", 1),
-    "molt_binascii_a2b_qp": ("molt_binascii_a2b_qp", 1),
-    "molt_binascii_b2a_qp": ("molt_binascii_b2a_qp", 1),
+    "molt_binascii_a2b_hex_315": ("molt_binascii_a2b_hex_315", 2),
+    "molt_binascii_unhexlify_315": ("molt_binascii_a2b_hex_315", 2),
+    "molt_binascii_b2a_hex": ("molt_binascii_b2a_hex", 3),
+    "molt_binascii_hexlify": ("molt_binascii_b2a_hex", 3),
+    "molt_binascii_a2b_qp": ("molt_binascii_a2b_qp", 2),
+    "molt_binascii_b2a_qp": ("molt_binascii_b2a_qp", 4),
     "molt_binascii_a2b_uu": ("molt_binascii_a2b_uu", 1),
-    "molt_binascii_b2a_uu": ("molt_binascii_b2a_uu", 1),
+    "molt_binascii_b2a_uu": ("molt_binascii_b2a_uu", 2),
     "molt_binascii_crc32": ("molt_binascii_crc32", 2),
     "molt_binascii_crc_hqx": ("molt_binascii_crc_hqx", 2),
     "molt_uu_codec_encode": ("molt_uu_codec_encode", 3),
@@ -2340,8 +2351,6 @@ INTRINSIC_DEFAULTS: dict[str, tuple[int | bool | None, ...]] = {
     "molt_codecs_charmap_encode": (None, None),
     "molt_codecs_charmap_decode": (None, None),
     "molt_codecs_readbuffer_encode": (None,),
-    "molt_binascii_a2b_base64": (False,),
-    "molt_binascii_crc32": (0,),
     "molt_json_scanstring_obj": (True,),
     "molt_runpy_run_module": (False,),
     "molt_getframe": (0,),
@@ -2354,7 +2363,6 @@ INTRINSIC_DEFAULTS: dict[str, tuple[int | bool | None, ...]] = {
 # Declarations whose Python binder must run before the raw entry.
 INTRINSICS_WITH_ARGUMENT_BINDERS = frozenset({
     "molt_file_reconfigure",
-    "molt_binascii_a2b_base64",
     "molt_memoryview_cast",
 })
 
@@ -2414,7 +2422,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "union_ror": ("typing",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0xabd44b126bc24bdd
-INTRINSIC_MANIFEST_FINGERPRINT = 0x45743ef4ad1152e4
+INTRINSIC_MANIFEST_FINGERPRINT = 0x09edbb5e75ab3085
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

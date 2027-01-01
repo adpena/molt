@@ -10,10 +10,6 @@ macro_rules! intrinsic_argument_binding {
             id if id.is(fn_key!(molt_file_reconfigure)) => {
                 Some($wrap(bind_builtin_file_reconfigure))
             }
-            #[cfg(feature = "stdlib_serial")]
-            id if id.is(fn_key!(molt_binascii_a2b_base64)) => {
-                Some($wrap(bind_builtin_binascii_a2b_base64))
-            }
             id if id.is(fn_key!(molt_memoryview_cast)) => Some($wrap(bind_builtin_memoryview_cast)),
             _ => None,
         }
@@ -1444,12 +1440,44 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_base64_urlsafe_b64encode),
     },
     IntrinsicSpec {
+        name: "molt_binascii_a2b_ascii85",
+        symbol: "molt_binascii_a2b_ascii85",
+        arity: 5,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::BinasciiA2BAscii85),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_a2b_ascii85),
+    },
+    IntrinsicSpec {
+        name: "molt_binascii_a2b_base32",
+        symbol: "molt_binascii_a2b_base32",
+        arity: 5,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::BinasciiA2BBase32),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_a2b_base32),
+    },
+    IntrinsicSpec {
         name: "molt_binascii_a2b_base64",
         symbol: "molt_binascii_a2b_base64",
         arity: 2,
-        defaults: &[IntrinsicDefaultValue::Bool(false)],
+        defaults: &[],
         public: Some(super::public_objects_generated::PublicObjectId::BinasciiA2BBase64),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_a2b_base64),
+    },
+    IntrinsicSpec {
+        name: "molt_binascii_a2b_base64_315",
+        symbol: "molt_binascii_a2b_base64_315",
+        arity: 6,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::BinasciiA2BBase64315),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_a2b_base64_315),
+    },
+    IntrinsicSpec {
+        name: "molt_binascii_a2b_base85",
+        symbol: "molt_binascii_a2b_base85",
+        arity: 4,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::BinasciiA2BBase85),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_a2b_base85),
     },
     IntrinsicSpec {
         name: "molt_binascii_a2b_hex",
@@ -1460,9 +1488,17 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_a2b_hex),
     },
     IntrinsicSpec {
+        name: "molt_binascii_a2b_hex_315",
+        symbol: "molt_binascii_a2b_hex_315",
+        arity: 2,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::BinasciiA2BHex315),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_a2b_hex_315),
+    },
+    IntrinsicSpec {
         name: "molt_binascii_a2b_qp",
         symbol: "molt_binascii_a2b_qp",
-        arity: 1,
+        arity: 2,
         defaults: &[],
         public: Some(super::public_objects_generated::PublicObjectId::BinasciiA2BQp),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_a2b_qp),
@@ -1476,17 +1512,57 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_a2b_uu),
     },
     IntrinsicSpec {
+        name: "molt_binascii_alphabets",
+        symbol: "molt_binascii_alphabets",
+        arity: 0,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_alphabets),
+    },
+    IntrinsicSpec {
+        name: "molt_binascii_b2a_ascii85",
+        symbol: "molt_binascii_b2a_ascii85",
+        arity: 5,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::BinasciiB2AAscii85),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_b2a_ascii85),
+    },
+    IntrinsicSpec {
+        name: "molt_binascii_b2a_base32",
+        symbol: "molt_binascii_b2a_base32",
+        arity: 4,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::BinasciiB2ABase32),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_b2a_base32),
+    },
+    IntrinsicSpec {
         name: "molt_binascii_b2a_base64",
         symbol: "molt_binascii_b2a_base64",
-        arity: 1,
+        arity: 2,
         defaults: &[],
         public: Some(super::public_objects_generated::PublicObjectId::BinasciiB2ABase64),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_b2a_base64),
     },
     IntrinsicSpec {
+        name: "molt_binascii_b2a_base64_315",
+        symbol: "molt_binascii_b2a_base64_315",
+        arity: 5,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::BinasciiB2ABase64315),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_b2a_base64_315),
+    },
+    IntrinsicSpec {
+        name: "molt_binascii_b2a_base85",
+        symbol: "molt_binascii_b2a_base85",
+        arity: 4,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::BinasciiB2ABase85),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_b2a_base85),
+    },
+    IntrinsicSpec {
         name: "molt_binascii_b2a_hex",
         symbol: "molt_binascii_b2a_hex",
-        arity: 1,
+        arity: 3,
         defaults: &[],
         public: Some(super::public_objects_generated::PublicObjectId::BinasciiB2AHex),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_b2a_hex),
@@ -1494,7 +1570,7 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     IntrinsicSpec {
         name: "molt_binascii_b2a_qp",
         symbol: "molt_binascii_b2a_qp",
-        arity: 1,
+        arity: 4,
         defaults: &[],
         public: Some(super::public_objects_generated::PublicObjectId::BinasciiB2AQp),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_b2a_qp),
@@ -1502,7 +1578,7 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     IntrinsicSpec {
         name: "molt_binascii_b2a_uu",
         symbol: "molt_binascii_b2a_uu",
-        arity: 1,
+        arity: 2,
         defaults: &[],
         public: Some(super::public_objects_generated::PublicObjectId::BinasciiB2AUu),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_b2a_uu),
@@ -1511,7 +1587,7 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         name: "molt_binascii_crc32",
         symbol: "molt_binascii_crc32",
         arity: 2,
-        defaults: &[IntrinsicDefaultValue::Int(0)],
+        defaults: &[],
         public: Some(super::public_objects_generated::PublicObjectId::BinasciiCrc32),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_crc32),
     },
@@ -1534,7 +1610,7 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     IntrinsicSpec {
         name: "molt_binascii_hexlify",
         symbol: "molt_binascii_b2a_hex",
-        arity: 1,
+        arity: 3,
         defaults: &[],
         public: Some(super::public_objects_generated::PublicObjectId::BinasciiHexlify),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_b2a_hex),
@@ -1554,6 +1630,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: Some(super::public_objects_generated::PublicObjectId::BinasciiUnhexlify),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_a2b_hex),
+    },
+    IntrinsicSpec {
+        name: "molt_binascii_unhexlify_315",
+        symbol: "molt_binascii_a2b_hex_315",
+        arity: 2,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::BinasciiUnhexlify315),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_binascii_a2b_hex_315),
     },
     IntrinsicSpec {
         name: "molt_bisect_insort_left",
