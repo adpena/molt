@@ -19,9 +19,9 @@
 ## Progress Summary (Generated)
 - Total audited modules: `779`
 - `intrinsic-backed`: `16`
-- `intrinsic-partial`: `35`
+- `intrinsic-partial`: `36`
 - `intrinsic-support`: `0`
-- `python-compiled`: `728`
+- `python-compiled`: `727`
 - `stub`: `0`
 - `policy-gate`: `0`
 
@@ -108,6 +108,7 @@
 - `_string`
 - `_thread`
 - `_tkinter`
+- `_tokenize`
 - `_typing`
 - `_uuid`
 - `_warnings`
@@ -199,7 +200,6 @@
 - `_struct`
 - `_sysconfig`
 - `_threading_local`
-- `_tokenize`
 - `_tracemalloc`
 - `_types`
 - `_weakrefset`
