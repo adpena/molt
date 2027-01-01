@@ -2,7 +2,7 @@
 #
 # CI families, local integration rules, and strict-flip proof authorities live
 # together here.  Generated workflow matrices and documentation are derived by
-# tools/gen_proof_plan.py; event selection is performed by tools/proof_plan.py.
+# tools/print_proof_plan.py; event selection is performed by tools/proof_plan.py.
 # Workflows retain only executor mechanics.  Do not add path classifiers to
 # workflow YAML or another tool.
 
@@ -304,7 +304,6 @@ authority_inputs = [
   "tools/proof_receipts.py",
   "tools/proof_executor.py",
   "tools/proof_plan.toml",
-  "tools/gen_proof_plan.py",
   "tools/generator_io.py",
   "tools/generators.py",
   "tools/browser_asset_graph/package-lock.json",
@@ -500,9 +499,7 @@ always = [
   # A change to a generator's declared inputs runs that generator's check;
   # presubmit covers the commit and the landing. Every always gate also runs
   # at postsubmit, beside the full `generators.py check`. About 2 s when no
-  # input changed. 2026-12-11: a ledger edit landed without
-  # gen_finding_ids --check, main held a stale
-  # tests/findings/finding_ids.py for 45 minutes and the next landing failed.
+  # input changed.
   "python tools/generators.py check --changed-since {integration_upstream_commit}",
   "python tools/check_environment_registry.py --check",
   "python tools/check_test_ownership.py --check",
@@ -623,7 +620,7 @@ owns = ["tools/phase_exit_manifest.py", "tools/legacy_inventory.py", "tools/pact
 
 [[apparatus_suite]]
 test = "tests/test_ci_workflow_topology.py"
-owns = [".github/workflows/**", ".github/proof-plan.generated.json", "tools/proof_counts.py", "tools/proof_plan.py", "tools/proof_plan.toml"]
+owns = [".github/workflows/**", "tools/proof_counts.py", "tools/proof_plan.py", "tools/proof_plan.toml"]
 
 [[apparatus_suite]]
 test = "tests/test_structural_audit.py"
@@ -4373,13 +4370,11 @@ gates = [
   "python tools/check_dynamic_policy.py",
 ]
 
-# A ledger-only lane regenerates the finding-id Literal types; a closed row
-# must fail every finding test that still cites it (HF-711). The local form
-# of python.static.ty.
+# The local form of python.static.ty.
 [[rule]]
-name = "finding-ids-static"
+name = "finding-tests-static"
 toolchains = ["python", "uv"]
-description = "Type-check the finding tests against the regenerated finding-id types."
+description = "Type-check the finding tests."
 globs = ["tests/findings/*.py"]
 gates = ["python -m ty check src tests/findings"]
 
@@ -5057,9 +5052,10 @@ gates = [
 [[rule]]
 name = "ledger-families"
 toolchains = ["python"]
-description = "The V1 ledger or its readers: every open row sits in one dependency family and every enforced family member has a finding program."
+description = "The V1 ledger, its readers or a finding test: every open row sits in one dependency family, every enforced family member has a finding program, and no test cites a closed row (HF-711)."
 globs = [
   "docs/agent/V1_HANDOFF_FINDINGS.md",
+  "tests/findings/*.py",
   "docs/design/findings_prior_art.md",
   "tools/finding_status.py",
   "tools/finding_coverage.py",
@@ -5927,13 +5923,11 @@ globs = [
   "**/uv.lock",
   "tests/test_dependabot_config.py",
   ".github/workflows/**",
-  ".github/proof-plan.generated.json",
   "config/ci_resource_policy.toml",
-  "docs/agent/PROOF_PLAN.generated.md",
   "pyproject.toml",
   "tools/proof_plan.py",
   "tools/proof_receipts.py",
-  "tools/gen_proof_plan.py",
+  "tools/print_proof_plan.py",
   "tools/generator_io.py",
   "tools/proof_counts.py",
   "tools/check_deterministic_runtime.py",

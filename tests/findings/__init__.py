@@ -2,9 +2,9 @@
 
 A finding test states the behavior an open ledger row violates, with an
 independent oracle, and fails today because of that row's defect. It carries
-the row's identity as a closed type (`finding_ids.OpenFindingId`, generated
-from `docs/agent/V1_HANDOFF_FINDINGS.md`), so `ty` rejects a test that cites a
-finding the ledger does not have or has closed.
+the row's key. The keys are read from `docs/agent/V1_HANDOFF_FINDINGS.md` at
+import, so no copy of them can go stale. Collection refuses a test that cites a
+finding the ledger does not have or has closed, and names the test and the key.
 
 `finding()` marks a pytest test; `tests/conftest.py` turns the mark into a
 strict expected failure. The test must fail with an `AssertionError` about the
@@ -22,15 +22,11 @@ regrtest tools validate finding identities through it.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from tests.findings.finding_ids import (
-    FIXED_FINDING_IDS,
-    OPEN_FINDING_IDS,
-    OpenFindingId,
-)
+from tools.finding_status import LEDGER_PATH, STATE_OPEN, read_ledger
 
 if TYPE_CHECKING:
     import pytest
@@ -42,14 +38,28 @@ MARK_NAME = "finding"
 DEFECT_EXCEPTION = AssertionError
 
 
-def finding(finding_id: OpenFindingId) -> pytest.MarkDecorator:
+def ledger_states(root: Path) -> Mapping[str, str]:
+    """Each finding key of the ledger of *root*, with its open or fixed state."""
+    status = read_ledger(root)
+    if status.problems:
+        raise ValueError(
+            f"{LEDGER_PATH} has structural problems; fix them before any test "
+            "can cite a finding:\n" + "\n".join(status.problems)
+        )
+    return {row.key: row.state for row in status.rows}
+
+
+FINDING_STATES = ledger_states(FINDINGS_ROOT.parents[1])
+
+
+def finding(finding_id: str) -> pytest.MarkDecorator:
     """Mark a test as the executable statement of one open finding."""
     import pytest
 
     return pytest.mark.finding(finding_id)
 
 
-def flaky(finding_id: OpenFindingId) -> pytest.MarkDecorator:
+def flaky(finding_id: str) -> pytest.MarkDecorator:
     """Quarantine a proven random flake until its open finding is resolved.
 
     Postsubmit's --run-flaky executes it with ordinary pass/fail semantics;
@@ -62,9 +72,10 @@ def flaky(finding_id: OpenFindingId) -> pytest.MarkDecorator:
 
 def finding_problem(finding_id: object) -> str | None:
     """Why *finding_id* cannot own an expectation, or None when it is open."""
-    if finding_id in OPEN_FINDING_IDS:
+    state = FINDING_STATES.get(finding_id) if isinstance(finding_id, str) else None
+    if state == STATE_OPEN:
         return None
-    if finding_id in FIXED_FINDING_IDS:
+    if state is not None:
         return (
             f"{finding_id} is fixed in the findings ledger; remove its "
             "expectation in the change that closes the row"

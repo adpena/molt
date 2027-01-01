@@ -284,17 +284,6 @@ def load_manifest(root: Path) -> Manifest:
 # (1) Orphan generated-file detection
 # ---------------------------------------------------------------------------
 
-# Generated-file families produced by a generator that writes a large, dynamic
-# fan-out of files (so they are not enumerated one-by-one in outputs[]). Each
-# fragment maps to the generator that owns it; the orphan scan credits a file
-# under such a path to that generator. Keep this list MINIMAL and justified.
-_GENERATED_FAMILY_OWNERS = {
-    # gen_intrinsics writes per-module resolver files under these stems.
-    "/intrinsics_generated/": "tools/gen_intrinsics.py",
-    "intrinsics_generated.rs": "tools/gen_intrinsics.py",
-    "/intrinsics/generated_resolvers/": "tools/gen_intrinsics.py",
-}
-
 
 def _is_generated_file(sa, path: Path, root: Path) -> bool:
     """A file is generated iff structural_audit's authoritative heuristic says so.
@@ -338,9 +327,6 @@ def detect_orphans(root: Path, manifest: Manifest, sa) -> list[Violation]:
                 # A declared `source`/seed table is the INPUT to a generator (it may
                 # carry an @generated-SEED header), not a generated output.
                 if rel in declared_sources:
-                    continue
-                # Credit a recognized dynamic family to its generator.
-                if any(frag in rel for frag in _GENERATED_FAMILY_OWNERS):
                     continue
                 # The fact-plane tooling describes @generated; it is not generated.
                 if rel in tooling_exemptions:

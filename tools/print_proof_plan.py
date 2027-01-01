@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Generate and verify projections of the canonical Molt proof plan."""
+"""Print the canonical Molt proof plan as a page, or as JSON with ``--json``."""
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -24,8 +22,6 @@ from tools.proof_plan import (  # noqa: E402
     PytestMemoryUnits,
     local_gate_commands,
 )
-from tools.generator_io import generator_main, write_generated_texts  # noqa: E402
-from molt.process_environment import ProcessEnvironment  # noqa: E402
 from molt.cargo_execution_policy import (  # noqa: E402
     PROOF_COMMAND_TIMEOUT_ENV,
     load_ci_cargo_policy,
@@ -33,115 +29,6 @@ from molt.cargo_execution_policy import (  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
-JSON_OUTPUT = ROOT / ".github" / "proof-plan.generated.json"
-DOC_OUTPUT = ROOT / "docs" / "agent" / "PROOF_PLAN.generated.md"
-
-
-def _index_projection(*, manifest: Path, check: bool) -> int:
-    from molt.compiler_distribution import (
-        MAX_SOURCE_BYTES,
-        MAX_SOURCE_FILES,
-        verify_source_inventory,
-    )
-    from molt.artifact_publication import is_publication_lock_file
-    from molt.temporary_artifacts import OwnedTemporaryDirectory
-    from molt.toolchain_identity import capture_stable_regular_file, resolve_executable
-    from tools.release.git_source_snapshot import (
-        capture_git_index_source_snapshot,
-        fenced_git_index,
-        materialize_git_source_snapshot,
-        run_git_source_python,
-    )
-
-    environment = ProcessEnvironment(os.environ)
-    git = resolve_executable("git", environment=environment, label="staged source Git")
-    try:
-        relative_manifest = manifest.absolute().relative_to(ROOT)
-    except ValueError as exc:
-        raise ValueError(
-            "staged proof-plan manifest must be inside its repository"
-        ) from exc
-    snapshot = capture_git_index_source_snapshot(
-        ROOT,
-        git=git,
-        environment=environment,
-        required_markers=frozenset(
-            {"tools/gen_proof_plan.py", relative_manifest.as_posix()}
-        ),
-        max_files=MAX_SOURCE_FILES,
-        max_bytes=MAX_SOURCE_BYTES,
-    )
-    output_paths = (JSON_OUTPUT.relative_to(ROOT), DOC_OUTPUT.relative_to(ROOT))
-    with OwnedTemporaryDirectory(prefix="molt-staged-proof-") as temporary:
-        output_root = Path(temporary) / "projections"
-        staged_root = materialize_git_source_snapshot(
-            snapshot,
-            Path(temporary) / "source",
-            repo_root=ROOT,
-            git=git,
-            environment=environment,
-        )
-        argv = ["--manifest", str(staged_root / relative_manifest)]
-        if check:
-            argv.append("--check")
-        else:
-            argv.extend(("--write", "--output-root", str(output_root)))
-        completed = run_git_source_python(
-            staged_root,
-            "tools/gen_proof_plan.py",
-            argv,
-            environment=environment,
-            timeout=120,
-        )
-        if completed.stdout:
-            print(completed.stdout, end="")
-        if completed.stderr:
-            print(completed.stderr, file=sys.stderr, end="")
-        if completed.returncode:
-            return completed.returncode
-        snapshot.verify(staged_root)
-        if check:
-            snapshot.verify_index(repo_root=ROOT, git=git, environment=environment)
-            return 0
-        # Output is separate from the captured source. Admit exactly the two
-        # projections and verified persistent metadata from their publication
-        # authority; every other file or source mutation rejects publication.
-        outputs = {}
-        records = []
-        for relative in output_paths:
-            identity, data = capture_stable_regular_file(
-                output_root / relative,
-                label="staged proof-plan output",
-                max_bytes=16 * 1024 * 1024,
-            )
-            outputs[relative] = data.decode("utf-8")
-            records.append(
-                {
-                    "path": relative.as_posix(),
-                    "mode": 0o100644,
-                    "size": identity.size,
-                    "sha256": identity.sha256,
-                }
-            )
-        for parent in {relative.parent for relative in output_paths}:
-            for path in (output_root / parent).iterdir():
-                if is_publication_lock_file(path):
-                    records.append(
-                        {
-                            "path": path.relative_to(output_root).as_posix(),
-                            "mode": 0o100644,
-                            "size": 0,
-                            "sha256": hashlib.sha256(b"").hexdigest(),
-                        }
-                    )
-        verify_source_inventory(output_root, tuple(records))
-        with fenced_git_index(
-            snapshot, repo_root=ROOT, git=git, environment=environment
-        ):
-            write_generated_texts(
-                {ROOT / relative: content for relative, content in outputs.items()}
-            )
-    return 0
 
 
 def _envelope_record(
@@ -326,34 +213,9 @@ def _markdown_projection(plan: ProofPlan) -> str:
         command for rule in plan.local_rules for command in rule.get("gates", [])
     } | set(plan.always)
     lines = [
-        "# Generated proof plan",
+        "# Proof plan",
         "",
-        "> Generated by `tools/gen_proof_plan.py` from "
-        "`tools/proof_plan.toml`; do not edit.",
-        "",
-        "## Generation and partial commits",
-        "",
-        "`uv run python tools/gen_proof_plan.py --write` projects the working source. "
-        "For a partial commit, stage the complete changed authority family, run "
-        "`uv run python tools/gen_proof_plan.py --from-index --write`, then stage both "
-        "generated outputs. The pre-commit freshness hook uses "
-        "`--check --from-index`.",
-        "",
-        "Index mode executes the captured staged generator with its staged "
-        "manifest, policy and source imports. It preserves unstaged work and "
-        "the caller's index; private Git plumbing disables repository hooks "
-        "and filesystem monitors. Generated outputs publish as one recoverable "
-        "family after the captured source is verified and the selected Git "
-        "index is revalidated under its exclusive lock. A competing index "
-        "writer, indirect output, source mutation or undeclared output rejects "
-        "publication. The lock excludes cooperative Git writers; it does not "
-        "establish kernel-level byte-use or process execution identity.",
-        "",
-        "Landing checks execute the generator and authority inputs captured from "
-        "the exact commit selected for push. "
-        "Uncommitted source and index changes cannot invalidate or repair that "
-        "commit's projections. The landing guard pushes the validated commit "
-        "identity even if the local branch advances during validation.",
+        "Printed by `tools/print_proof_plan.py` from `tools/proof_plan.toml`.",
         "",
         "## Authority compression",
         "",
@@ -616,43 +478,13 @@ def _markdown_projection(plan: ProofPlan) -> str:
     return "\n".join(lines)
 
 
-def generated_outputs(
-    manifest: Path = DEFAULT_MANIFEST, output_root: Path = ROOT
-) -> dict[Path, str]:
-    """Each output path mapped to its exact generated text."""
-    plan = ProofPlan.load(manifest)
-    return {
-        output_root / JSON_OUTPUT.relative_to(ROOT): _json_projection(plan),
-        output_root / DOC_OUTPUT.relative_to(ROOT): _markdown_projection(plan),
-    }
-
-
 def main(argv: list[str] | None = None) -> int:
-    # The pre-commit hook projects the git index (--from-index), which reruns
-    # the staged copy of this file against its staged manifest and publishes
-    # into a scratch root; those options are this generator's own.
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--from-index", action="store_true")
-    parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
-    parser.add_argument("--output-root", type=Path, default=ROOT)
-    staged, rest = parser.parse_known_args(argv)
-    if staged.from_index:
-        if staged.output_root != ROOT:
-            parser.error("--from-index owns publication into its repository")
-        if rest not in (["--check"], ["--write"]):
-            parser.error("--from-index takes exactly one of --check or --write")
-        try:
-            return _index_projection(
-                manifest=staged.manifest, check=rest == ["--check"]
-            )
-        except (OSError, UnicodeError, ValueError) as exc:
-            print(f"proof-plan staged projection rejected: {exc}", file=sys.stderr)
-            return 2
-    return generator_main(
-        lambda: generated_outputs(staged.manifest, staged.output_root),
-        rest,
-        description=__doc__,
-    )
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="print the whole plan")
+    args = parser.parse_args(argv)
+    plan = ProofPlan.load(DEFAULT_MANIFEST)
+    print((_json_projection if args.json else _markdown_projection)(plan), end="")
+    return 0
 
 
 if __name__ == "__main__":

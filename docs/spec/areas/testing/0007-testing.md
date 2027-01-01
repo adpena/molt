@@ -262,8 +262,8 @@ a semantic dependency. Check each candidate against its historical bad case.
 
 ### Findings and fixture custody
 
-Use the identity projected by `tools/gen_finding_ids.py` from the ledger.
-`tests/findings/finding_ids.py` separates open from fixed IDs. Check both
+Name a finding by its ledger key. `tests/findings` reads the open and fixed
+keys from the ledger at import. Check both
 static citations and runtime readers. Existing finding records in pytest,
 differential metadata and regrtest have one meaning. Only the documented
 assertion, exit and output or versioned failure reason can identify that

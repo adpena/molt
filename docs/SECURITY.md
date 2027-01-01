@@ -135,7 +135,7 @@ themselves prove absence of security defects.
 `tools/runtime_safety.py` provides sanitizer, Miri and fuzzing commands. The
 [sanitizer workflow](../.github/workflows/sanitizers.yml) configures ASan and
 Miri lanes; its ASan runs disable leak detection and its TSan lane is unwired.
-The [proof plan](agent/PROOF_PLAN.generated.md) selects dependency and audit
+The [proof plan](../tools/proof_plan.toml) selects dependency and audit
 obligations. A configured command counts as evidence only after it passes with
 its exact source, toolchain, target and inputs. Unsupported or unexecuted cells
 remain open in the [release findings](agent/V1_HANDOFF_FINDINGS.md).

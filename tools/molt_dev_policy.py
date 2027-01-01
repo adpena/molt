@@ -87,14 +87,9 @@ class LandingClass(StrEnum):
 
 
 # POSIX repository paths, compared with git_identity.changed_paths() output.
-# tests/test_molt_dev.py holds them equal to finding_status.LEDGER_PATH and
-# gen_finding_ids.OUTPUT; importing those here would bind repository imports.
-LEDGER_PATHS: Final[frozenset[str]] = frozenset(
-    {
-        "docs/agent/V1_HANDOFF_FINDINGS.md",
-        "tests/findings/finding_ids.py",
-    }
-)
+# tests/test_molt_dev.py holds them equal to finding_status.LEDGER_PATH;
+# importing it here would bind repository imports.
+LEDGER_PATHS: Final[frozenset[str]] = frozenset({"docs/agent/V1_HANDOFF_FINDINGS.md"})
 
 
 def landing_class(changed: Collection[str]) -> LandingClass:

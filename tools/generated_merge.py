@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Generated merge attributes and the shared post-source-merge resolver.
 
-Workers run ``python tools/generated_merge.py merge origin/main``. The landing
+Workers run ``python tools/generated_merge.py merge origin/main``. After a source
+conflict they stage their resolution and run it with ``continue``. The landing
 queue calls ``resolve_generated_merge`` only after Git reports a failed merge.
 Git's built-in binary driver needs neither hooks nor local driver configuration.
 """
@@ -306,8 +307,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments and arguments[0] in ("--check", "--write"):
         return generator_main(generated_outputs, arguments, description=__doc__)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("merge",))
-    parser.add_argument("ref")
+    actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("merge").add_argument("ref")
+    actions.add_parser("continue")
     args = parser.parse_args(arguments)
 
     def run_git(command: Sequence[str]) -> GitResult:
@@ -321,14 +323,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # A read runs in the guard's own copy of the package, which imports the rest of
     # its modules at the first one. After the merge a source can hold markers.
-    commit = run_git(("rev-parse", "--verify", f"{args.ref}^{{commit}}"))
+    target = "MERGE_HEAD" if args.action == "continue" else args.ref
+    commit = run_git(("rev-parse", "--verify", f"{target}^{{commit}}"))
     if commit.returncode:
         print(commit.stderr, end="", file=sys.stderr)
         return commit.returncode
-    result = run_git(("merge", "--no-edit", "--", args.ref))
-    print(result.stdout, end="", flush=True)
-    if result.returncode == 0:
-        return 0
+    failure = ""
+    if args.action == "merge":
+        result = run_git(("merge", "--no-edit", "--", args.ref))
+        print(result.stdout, end="", flush=True)
+        if result.returncode == 0:
+            return 0
+        failure = result.stderr.strip()
     try:
         if resolve_generated_merge(run_git):
             print("Generated projections verified; merge committed.")
@@ -336,8 +342,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (GeneratedMergeError, OSError, ValueError) as exc:
         print(f"generated merge: {exc}", file=sys.stderr)
         return 1
-    print(result.stderr, end="", file=sys.stderr)
-    return result.returncode
+    print(
+        failure
+        or "No merge is committed. Stage the resolution of each source conflict, leave"
+        " the generated files unmerged and run generated_merge.py continue.",
+        file=sys.stderr,
+    )
+    return 1
 
 
 if __name__ == "__main__":

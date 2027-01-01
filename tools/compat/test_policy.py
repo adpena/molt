@@ -144,7 +144,7 @@ class TestMetadata:
     # failure. Exact twins (native, jit) need the pin.
     expected_molt_returncode: int | None = None
     expected_molt_stdout_sha256: str | None = None
-    # The open ledger row (tests/findings/finding_ids.py) that owns this
+    # The open ledger row (tests/findings) that owns this
     # expected failure; set exactly when the reason is OPEN_FINDING_REASON.
     finding: str | None = None
     min_python: tuple[int, int] | None = None
