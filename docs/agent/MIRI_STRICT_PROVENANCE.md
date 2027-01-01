@@ -1,7 +1,8 @@
 # Miri with strict provenance (HF-1649)
 
-Status: DESIGN. The object word waits for the integrator's acceptance. The first
-cell is the command `rust.miri.strict-provenance` in `tools/proof_plan.toml`.
+Status: the integrator accepted the object word on 2027-01-01. Its first slice, step 2
+below, has not started. The cell is the command `rust.miri.strict-provenance` in
+`tools/proof_plan.toml`.
 
 The audit of 2026-07-10 called strict provenance inexpressible for Molt, because
 an address that comes from C has no Rust pointer behind it. That is wrong. A C
@@ -28,21 +29,32 @@ and a `u64` cannot carry provenance from the box to the unbox.
 One type, `Word`, in `molt-codegen-abi`, replaces `u64` for an object word in Rust.
 It is 8 bytes, aligned to 8, with the same bits as today.
 
-| Pointer width | Layout | Box | Unbox |
+| Pointer width | Inside | Box | Unbox |
 | --- | --- | --- | --- |
-| 64 | `repr(transparent)` over `*mut ()` | `map_addr` sets the tag | `map_addr` clears it |
-| 32 (wasm32) | `repr(C, align(8))`: `low: *mut ()`, `high: u32` | the pointer is `low`, the tag is `high` | read `low` |
+| 64 | `*mut ()` | `map_addr` sets the tag | `map_addr` clears it |
+| 32 (wasm32) | `u64`, as today | exposes the address | restores the pointer |
 
 Floats and integers use `without_provenance`. The layout depends on the pointer
 width, not on a target name. The constructors, `as_ptr` and `bits` are the only code
 that sees it. Memory that compiled code reads does not change.
 
+Strict provenance is therefore proven on 64-bit targets only. On 32-bit targets exactly
+two functions use exposed provenance, box and unbox. A struct of two 32-bit halves would
+carry the pointer there too, but it splits one `i64`: in a probe at `opt-level=s`, box grew
+from 5 to 7 wasm instructions, unbox from 11 to 13 and a loop over integers from 49 to 57.
+
 **One boundary, one rule.** A word enters or leaves Rust through its wire type:
 
 - 64-bit: the wire type is `Word`. Compiled code passes an integer register, and the
   C ABIs Molt targets pass a pointer in the same register. No conversion exists.
-- wasm32: compiled code declares `i64`, and a pointer is `i32`. The wire type is
-  `u64`. One function exposes, one function restores. No other code may.
+- wasm32: the word is a `u64`, so the wire type is the word too.
+
+Cross-language LTO joins both sides in one LLVM module, where compiled code declares
+`i64` and Rust defines a pointer for the same parameter. LLVM does not inline through a
+call whose type differs from the definition, so the two declarations are a second
+fact. Compiled code gives way: its declarations come from the same export table, and
+that table then says `ptr`. This holds before the first export with a `Word` lands.
+Step 2 changes no export.
 
 The context parameter is the same case. The export generator writes the wire type,
 so its 3,613 lines stop being exposures on 64-bit targets in one edit.
@@ -57,17 +69,28 @@ pair, and its free-threaded build is refused today, so a plain cell serves there
 ### What Miri can then prove
 
 On a 64-bit target, for each test it runs: no Rust read or write through a word leaves
-its allocation, outlives it or breaks aliasing. The same tests with Miri's
-`--target i686-unknown-linux-gnu` check the 32-bit layout. Miri cannot prove compiled
-code, C code or the two wasm32 wire functions.
+its allocation, outlives it or breaks aliasing. Miri cannot prove compiled code, C code
+or the two 32-bit functions.
 
 ### Cost
 
-The target is zero instructions: a mask stays a mask. This is an inference, not a
-measurement. `map_addr` reaches LLVM as `p + (new - p)`, and the optimizer must fold it.
-The first slice compares the emitted instructions of box, unbox, tag test and an
-object-list loop before and after, on both 64-bit targets and wasm32. An extra
-instruction there stops the slice.
+A probe with the real tag constants (rustc 1.100.0, `opt-level` 3 and s, static counts)
+gives equal counts on aarch64 and x86-64 for box, tag test, unbox with a load and the loops
+over a list, with two named gaps:
+
+- **No stable pointer mask.** On aarch64 a lone unbox is 7 instructions, not 6.
+  `map_addr` reaches LLVM as `p + (new - p)`. After the tag test LLVM adds a constant that
+  aarch64 must load first, where `and` holds the 48-bit mask itself. A loop loads it once.
+  `ptr::mask` is the exact operation and is not stable. When it is, unbox becomes
+  `self.0.mask(POINTER_MASK as usize)`.
+- **Two reads of one word.** An integer add that called `bits()` twice on a word grew by one
+  instruction. Each call is a `ptrtoint`, and the second one stands between the two tag
+  tests, so LLVM does not join them. Code reads `bits()` once per word, and the counts are
+  equal: 17 on aarch64, 30 on x86-64.
+
+The first slice counts executed instructions in the crate on ARM with callgrind, before and
+after. It stops if a loop gains one in an iteration, or if a runtime entry gains more than
+the one constant.
 
 ## Alternatives
 
@@ -76,6 +99,7 @@ instruction there stops the slice.
 | `u64` word, exposed at the one box, restored at the one unbox | Permissive only. Miri guesses which allocation an address means | Strict stops at the first unbox. The real defects stay hidden |
 | `u64` inside, pointers only at the ABI edge | Nothing about stored objects | Objects live in lists, fields and dicts, so the integer is the storage |
 | An index into a handle table | Everything | A load and a lookup on each object access |
+| A zero pointer tag: the word of a pointer is the pointer, and floats carry an offset | The same as `Word`, and unbox is free | It changes the tag ABI: the object layout constants in `runtime/runtime_abi.toml`, the box, unbox and tag tests of both backends, and each C header that reads a word |
 | A union of `f64`, `u64` and a pointer | The same as `Word` | It needs `unsafe` at each read and hides the 32-bit split |
 
 ## Sources (read 2027-01-01)
@@ -94,14 +118,28 @@ instruction there stops the slice.
 A crate enters the cell when its lib tests pass strict. No `allow`, no permissive
 run and no skipped test makes a crate green.
 
-1. Leaf crates that pass with no change.
-2. `molt-lang-obj-model`: `Word`, its registries and the float test.
+1. Leaf crates that pass with no change: the 11 in the cell.
+2. `molt-lang-obj-model`: `Word`, its registries and the float test. With it, the
+   integer-to-pointer cast of `molt-runtime-core` at `src/lib.rs:110`.
 3. The context wire type: the export generator and `PyToken` in `molt-runtime-core`.
 4. The satellite crates, smallest first: stringprep, regex, text, ipaddress, math,
    path, serial.
 5. `molt-lang-cpython-abi`: bridge maps hold pointers. Its C helper
    `molt_capi_calloc` also stops Miri in both modes.
 6. `molt-runtime`, one module at a time, storage before its readers.
+
+The run of 2027-01-01 at e8a57c6df7 on the ARM host left these out. None has a skip
+list: a crate is in the cell or out of it.
+
+- `molt-text-storage`: the test of every Unicode scalar does not end in 20 minutes.
+- `molt-runtime-regex`: one test of a possessive repeat does not end in 20 minutes.
+- `molt-runtime-resource`: one test calls a C function that Miri does not have.
+- `molt-runtime-platform`: five tests start a C compiler.
+- `molt-runtime-core`: one test starts a process, and one meets the cast above.
+- `molt-lang-obj-model`: the four failures above.
+
+`molt-scalar` is in the cell with no test, so it proves nothing yet. The 11 crates take
+about 440 s, of which `molt-codegen-abi` takes 425 s.
 
 The weekly hosted job still runs `molt-lang-obj-model` permissive. Delete that job when
 step 2 lands.

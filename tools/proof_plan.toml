@@ -7649,5 +7649,5 @@ timeout_budget = "integration"
 cache_domain = "cargo-workspace"
 dependencies = []
 evidence_outputs = ["proof-receipts/evidence/miri"]
-argv = ["python", "tools/runtime_safety.py", "--log-dir", "proof-receipts/evidence/miri", "miri", "molt-python-text", "molt-text-storage", "molt-python-codec", "molt-runtime-protobuf", "molt-runtime-resource", "molt-runtime-vfs", "molt-codegen-abi", "molt-runtime-core", "molt-runtime-stringprep"]
+argv = ["python", "tools/runtime_safety.py", "--log-dir", "proof-receipts/evidence/miri", "miri", "molt-scalar", "molt-python-text", "molt-python-codec", "molt-python-identity", "molt-runtime-constants", "molt-runtime-diagnostics", "molt-runtime-audit", "molt-runtime-protobuf", "molt-runtime-vfs", "molt-codegen-abi", "molt-runtime-stringprep"]
 toolchains = ["python", "uv", "rustc", "cargo"]
