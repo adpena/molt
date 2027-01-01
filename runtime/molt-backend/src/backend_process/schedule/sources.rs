@@ -170,7 +170,7 @@ fn site_directories(
             key.trim()
                 .eq_ignore_ascii_case("include-system-site-packages")
         })
-        .last();
+        .next_back();
     if system.is_none_or(|(_, value)| value.trim().eq_ignore_ascii_case("true")) {
         (inputs.refusals).push(BuildRefusal::Unwired(Source::SystemSitePackages));
     }
