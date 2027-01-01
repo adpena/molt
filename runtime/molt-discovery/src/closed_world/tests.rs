@@ -1148,15 +1148,26 @@ def f(g):
         lines(&[&["del4", "entry"]])
     );
     // So it is when an exception or a jump leaves the handler. The name of the
-    // handler on line 5 never reaches the read.
-    for source in [
-        "def f(g):\n    try:\n        try:\n            g()\n        except KeyError as error:\n            raise ValueError\n    except ValueError:\n        pass\n    return error\n",
-        "def f(g):\n    try:\n        try:\n            g()\n        except KeyError as error:\n            return g()\n    finally:\n        print(error)\n",
-        "def f(g):\n    for item in g:\n        try:\n            g()\n        except KeyError as error:\n            break\n    return error\n",
+    // handler on line 5 never reaches the read. Each path out has its own delete:
+    // `return g()` has two, because the call can raise before the return.
+    let (one, two) = (&["del5", "entry"][..], &["del5", "del5", "entry"][..]);
+    for (source, expected) in [
+        (
+            "def f(g):\n    try:\n        try:\n            g()\n        except KeyError as error:\n            raise ValueError\n    except ValueError:\n        pass\n    return error\n",
+            one,
+        ),
+        (
+            "def f(g):\n    try:\n        try:\n            g()\n        except KeyError as error:\n            return g()\n    finally:\n        print(error)\n",
+            two,
+        ),
+        (
+            "def f(g):\n    for item in g:\n        try:\n            g()\n        except KeyError as error:\n            break\n    return error\n",
+            one,
+        ),
     ] {
         assert_eq!(
             reaching_lines(source, Some("f"), "error"),
-            lines(&[&["del5", "entry"]]),
+            lines(&[expected]),
             "{source}"
         );
     }
