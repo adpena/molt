@@ -862,7 +862,14 @@ pub(crate) fn molt_bytes_replace_attached_body(
     })
 }
 
-fn bytes_hex_separator(py: &PyToken<'_>, bits: u64) -> Result<u8, u64> {
+/// The byte of `sep`, or the error that CPython has for it once it has the bytes.
+/// An object of another type is asked for its length and then refused. That runs
+/// its code, so this refuses it at once, after `source` looked at the bytes.
+fn bytes_hex_separator(
+    py: &PyToken<'_>,
+    bits: u64,
+    source: impl FnOnce() -> Result<(), u64>,
+) -> Result<Result<u8, (BuiltinExc, &'static str)>, u64> {
     use molt_runtime_core::hex::Separator;
     let pointer = obj_from_bits(bits).as_ptr();
     let separator = match pointer.map(|ptr| (ptr, unsafe { object_type_id(ptr) })) {
@@ -873,23 +880,26 @@ fn bytes_hex_separator(py: &PyToken<'_>, bits: u64) -> Result<u8, u64> {
             Separator::Bytes(unsafe { bytes_like_slice(ptr) }.unwrap_or(&[]))
         }
         _ => {
+            source()?;
             let length = crate::molt_len_attached_body(py, bits);
             if exception_pending(py) {
                 return Err(MoltObject::none().bits());
             }
-            Separator::Other(to_i64(obj_from_bits(length)))
+            return Separator::Other(to_i64(obj_from_bits(length)))
+                .byte(false)
+                .map(Ok)
+                .map_err(|(kind, message)| raise_exception::<u64>(py, kind, message));
         }
     };
-    separator
-        .byte(false)
-        .map_err(|(kind, message)| raise_exception::<u64>(py, kind, message))
+    Ok(separator.byte(false))
 }
 
-/// The text of `hex`. `bytes` runs after the group size is converted, because
-/// that runs `__index__`, which can change or release the object.
+/// The text of `hex`. It borrows `bytes` after all user code of the call: the
+/// `__index__` of the group size and the `__len__` of the separator can change or
+/// release the object.
 pub(crate) fn bytes_hex_from_bits<B: AsRef<[u8]>>(
     _py: &PyToken<'_>,
-    bytes: impl FnOnce() -> Result<B, u64>,
+    bytes: impl Fn() -> Result<B, u64>,
     sep_bits: u64,
     bytes_per_sep_bits: u64,
 ) -> u64 {
@@ -910,18 +920,23 @@ pub(crate) fn bytes_hex_from_bits<B: AsRef<[u8]>>(
     if exception_pending(_py) {
         return MoltObject::none().bits();
     }
+    let separator = if sep_bits == missing_bits(_py) {
+        None
+    } else {
+        match bytes_hex_separator(_py, sep_bits, || bytes().map(drop)) {
+            Ok(separator) => Some(separator),
+            Err(error) => return error,
+        }
+    };
     let bytes = match bytes() {
         Ok(bytes) => bytes,
         Err(error) => return error,
     };
     let bytes = bytes.as_ref();
-    let text = if sep_bits == missing_bits(_py) {
-        molt_runtime_core::hex::encode(bytes)
-    } else {
-        match bytes_hex_separator(_py, sep_bits) {
-            Ok(separator) => molt_runtime_core::hex::encode_groups(bytes, separator, group),
-            Err(error) => return error,
-        }
+    let text = match separator {
+        None => molt_runtime_core::hex::encode(bytes),
+        Some(Ok(separator)) => molt_runtime_core::hex::encode_groups(bytes, separator, group),
+        Some(Err((kind, message))) => return raise_exception::<u64>(_py, kind, message),
     };
     let ptr = alloc_string(_py, &text);
     if ptr.is_null() {
