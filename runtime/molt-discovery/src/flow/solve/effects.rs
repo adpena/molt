@@ -329,6 +329,10 @@ pub(super) struct Effects {
     absences: IntSet<(Reader, u32)>,
 }
 
+/// The name of an absent module, and the module and place of the statement that
+/// asks for it.
+type Absence = (u32, Option<(u32, u32)>);
+
 /// What the seal did to find the statements that ask for absent modules.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AbsenceWalk {
@@ -464,7 +468,7 @@ impl Effects {
     /// Each absent module with each statement that asks for it. No statement:
     /// a root or the runtime asks. A computation leads to its statements by
     /// the links that carry its effects.
-    pub(super) fn absences(&mut self) -> (Vec<(u32, Option<(u32, u32)>)>, AbsenceWalk) {
+    pub(super) fn absences(&mut self) -> (Vec<Absence>, AbsenceWalk) {
         let start = Instant::now();
         let mut walk = AbsenceWalk::default();
         let mut rows = Vec::new();
