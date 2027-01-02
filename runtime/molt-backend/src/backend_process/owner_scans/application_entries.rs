@@ -4,6 +4,8 @@ use super::{initializers, wire};
 use molt_discovery::TargetMinor;
 use molt_ir::addressed_program::AddressedProgram;
 use molt_ir::ir::{BackendIrDocument, CodeTemperature, FunctionReturnAbi, SimpleIR};
+use molt_ir::native_callable_abi::NativeCallableAbi;
+use molt_ir::tir::op_routing::NativeCallableBinding;
 use molt_ir::{FunctionIR, OpIR, OpKind};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -250,6 +252,28 @@ impl EntryPackage<'_> {
                 call(RuntimeFn::ModuleImport.symbol(), &[NAME], MODULE),
             ],
         }
+    }
+}
+
+/// The body that the registry row of a C module names. The runtime gives it a
+/// spec to make the module, or a made module to execute. It passes both to the
+/// transaction that runs `init` of the C object.
+pub(super) fn c_module(symbol: &str, module: &str, init: &str) -> FunctionIR {
+    let invoke = operands(OpKind::InvokeFfi, &["v0", "p0", "p1"], Some("v1")).with_cold(|cold| {
+        cold.native_callable_export = Some(module.to_owned());
+        cold.native_callable_binding = Some(NativeCallableBinding::DirectSymbol);
+        cold.native_callable_abi = Some(NativeCallableAbi::PyinitModuleV1);
+        cold.native_callable_symbol = Some(init.to_owned());
+    });
+    let ops = vec![
+        text(module, "v0"),
+        invoke,
+        operands(OpKind::Ret, &["v1"], None),
+    ];
+    FunctionIR {
+        module: Some(module.to_owned()),
+        params: vec!["p0".to_owned(), "p1".to_owned()],
+        ..function(symbol, FunctionReturnAbi::Value, guard(ops, false))
     }
 }
 

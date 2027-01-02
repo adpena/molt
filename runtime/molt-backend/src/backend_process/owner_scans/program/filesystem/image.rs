@@ -1,10 +1,10 @@
 //! The image solver borrows the product's source search one request at a time.
 use super::wire;
 use super::{
-    AdmissionFacts, CapturedSource, Input, ModuleId, Observed, ProgramBinding, ProgramLeafKind,
-    ProviderCheck, ProviderFailure, ProviderLookups, ProviderPathKind, ProviderUse, RootOwner,
-    SourceAdmission, SourceAnalysis, SourceBinding, SourceDemand, SourceInputError,
-    SourceRevisions, SourceSearch, SourceView,
+    AdmissionFacts, CapturedSource, FixedProvider, Input, ModuleId, ModuleName, NativeBody,
+    Observed, ProgramBinding, ProgramLeafKind, ProviderCheck, ProviderFailure, ProviderLookups,
+    ProviderPathKind, ProviderUse, RootOwner, SourceAdmission, SourceAnalysis, SourceBinding,
+    SourceDemand, SourceInputError, SourceRevisions, SourceSearch, SourceView,
 };
 use crate::backend_process::owner_scans::image_program::SourceFile;
 use crate::backend_process::syntax_facts::bind_image_source;
@@ -96,6 +96,9 @@ pub(crate) enum ImageProvider<'a> {
     Namespace(&'a [PathBuf]),
     RuntimeOnly,
     NativeArtifact,
+    /// A module that CPython implements in C and that the library compiled from
+    /// the pinned text. Its C imports these modules by name.
+    PinnedC(&'a [ModuleName]),
     Extension,
     ObservedAbsent,
     /// The parser refuses the source. The path is there when it is not text.
@@ -267,6 +270,14 @@ where
                 }),
             });
         }
+        // The request decides it, also when only the C of another module asks.
+        if let Some(FixedProvider::NativeArtifact {
+            body: NativeBody::PinnedC(_),
+            runtime_imports,
+        }) = stage.fixed.get(name)
+        {
+            return Some(ImageProvider::PinnedC(runtime_imports));
+        }
         let selection = stage.resolved.get(name)?;
         if matches!(selection, super::ProviderSelection::Extension(_)) {
             return Some(ImageProvider::Extension);
@@ -419,6 +430,16 @@ where
                 } else {
                     Load::Absent
                 }
+            }
+            // It has no source, so its import and each of its names are open. The
+            // image gives it its row.
+            SourceAdmission::Leaf(_, ProgramLeafKind::NativeArtifact)
+                if matches!(
+                    stage.native_artifacts.get(name),
+                    Some((_, NativeBody::PinnedC(_)))
+                ) =>
+            {
+                Load::Absent
             }
             SourceAdmission::RuntimeOnly
             | SourceAdmission::Leaf(_, ProgramLeafKind::NativeArtifact) => {

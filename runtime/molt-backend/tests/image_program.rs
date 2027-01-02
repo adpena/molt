@@ -800,6 +800,36 @@ fn an_equal_build_does_no_work() {
     }
 }
 
+/// Two programs, one library: the first build makes it, and the second takes it
+/// from the store. The reply says which, so a caller needs no clock.
+#[cfg(unix)]
+#[test]
+fn a_reply_says_if_the_build_made_its_library() {
+    let scene = scene(Value::Null, "import helper\n", &|root, receipt, request| {
+        with_runtime(root, receipt);
+        receipt["library_store"] = json!(root.join("libraries"));
+        let link = &mut receipt["runtime"]["product"]["link"];
+        link["command"] = json!([
+            "/bin/sh",
+            "-c",
+            "echo > \"$0\"",
+            "the program",
+            "the object"
+        ]);
+        link["object"] = json!("the object");
+        link["executable"] = json!("the program");
+        request["output"] = json!({"executable": root.join("made")});
+    });
+    let request: Value = serde_json::from_str(&scene.request).unwrap();
+    let program = Path::new(request["cwd"].as_str().unwrap()).join("app.py");
+    for (text, outcome) in [("import helper\n", "made"), ("x = 2\n", "found")] {
+        fs::write(&program, text).unwrap();
+        let (status, reply) = scene.build();
+        assert_eq!(status, Some(0), "{reply}");
+        assert_eq!(reply["image"]["library"]["outcome"], outcome, "{reply}");
+    }
+}
+
 /// The step of the runtime starts after the build has read the program.
 #[cfg(unix)]
 #[test]

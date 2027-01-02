@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from molt import stdlib_sources
 from molt._stdlib_members_generated import CModule, ReleaseIndex, SourcePin
-from molt.cli import stdlib_c_archive
+from molt.cli import build_toolchain, stdlib_c_archive
+from molt.cli.build_toolchain import _c_modules
+from molt.native_target import resolve_native_target_spec
+from molt.target_python import TargetPythonVersion
 
 SOURCE = "Modules/_probe.c"
 
@@ -61,3 +65,43 @@ def test_one_changed_byte_of_the_c_text_is_refused(
     path.write_bytes(b"int y;\n")
     with pytest.raises(RuntimeError, match=r"pinned source changed for .*_probe\.c"):
         stdlib_sources.verified_c_sources(tmp_path, "3.15.2")
+
+
+@pytest.mark.parametrize("triple", ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"])
+def test_a_receipt_of_an_unproven_cell_has_no_archive(triple: str) -> None:
+    """The Rust compiler has no list of cells. It links what the receipt has."""
+    row = _c_modules(
+        TargetPythonVersion(3, 15, 2),
+        resolve_native_target_spec(triple),
+        codegen_backend="llvm",
+        cargo_profile="dev",
+        cargo_timeout=None,
+        published={},
+    )
+    assert row is None
+
+
+def test_a_receipt_has_no_archive_that_changed_after_its_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "c.a"
+    path.write_bytes(b"another build")
+    built = SimpleNamespace(
+        path=str(path), sha256=hashlib.sha256(b"this build").hexdigest()
+    )
+    monkeypatch.setattr(
+        build_toolchain,
+        "ensure_stdlib_c_archive",
+        lambda *args, **kwargs: SimpleNamespace(
+            requirements=SimpleNamespace(inputs=(built,))
+        ),
+    )
+    with pytest.raises(RuntimeError, match="changed during the step"):
+        _c_modules(
+            TargetPythonVersion(3, 15, 2),
+            resolve_native_target_spec("aarch64-unknown-linux-gnu"),
+            codegen_backend="llvm",
+            cargo_profile="dev",
+            cargo_timeout=None,
+            published={},
+        )

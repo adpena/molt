@@ -414,9 +414,13 @@ def _build(
         if done.returncode != _EXIT[type(reply)]:
             raise ValueError(f"exit status {done.returncode} contradicts the reply")
         output = request["output"]
-        for path in (output["executable"], *(output["rows"] or {}).values()):
-            if isinstance(reply, Built) != os.path.isfile(path):
-                raise ValueError("the output contradicts the reply")
+        files = (output["executable"], *(output["rows"] or {}).values())
+        # A build publishes its files complete, and then only the reply can fail.
+        made = isinstance(reply, Built) or (
+            isinstance(reply, Failed) and reply.stage == "reply"
+        )
+        if set(map(os.path.isfile, files)) != {made}:
+            raise ValueError("the output contradicts the reply")
         return reply
     except (msgspec.DecodeError, ValueError) as error:
         return done.as_build_failure(

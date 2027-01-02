@@ -637,15 +637,18 @@ provider, as before this change: the program builds, and the import raises
 `ModuleNotFoundError` with the module's name. A build that stops would take
 away programs that catch that error today.
 
+`_QUALIFIED_CELLS` in `stdlib_c_archive.py` is the one list. The toolchain step
+writes its answer into the receipt, and the Rust compiler reads that.
+
 | Cell | State at the first landing |
 | --- | --- |
 | aarch64 Linux, Cranelift and LLVM | Qualified by the differential |
-| x86-64 Linux; aarch64 macOS; Cranelift and LLVM on each | Same archive. Qualified by the same differential in the postsubmit cell; refused until it passed once |
+| x86-64 Linux; aarch64 macOS; Cranelift and LLVM on each | Same archive. Qualified by the same differential in the postsubmit cell; no provider until it passed once |
 | wasm32-wasip1, linked | Qualified in the same change: no linked WASM program has run a pinned module yet |
-| wasm32-unknown-unknown | Refused. `_sre` calls `tolower` and `isalnum`, and no libc is there |
-| Windows | Refused. No run of the bridge's C shim there is on record in this design |
-| Free-threaded | Refused. The headers stop with `#error` on `Py_GIL_DISABLED` |
-| Python 3.12, 3.13, 3.14 | Refused. The archive holds 3.15.2 |
+| wasm32-unknown-unknown | No provider. `_sre` calls `tolower` and `isalnum`, and no libc is there |
+| Windows | No provider. No run of the bridge's C shim there is on record in this design |
+| Free-threaded | No provider. The headers stop with `#error` on `Py_GIL_DISABLED` |
+| Python 3.12, 3.13, 3.14 | No provider. The archive holds 3.15.2 |
 
 *Size.* Prediction: `_sre` adds 90 to 160 KB of text, and the bridge entries
 it names add under 400 KB to a program that used no C before. The link takes
