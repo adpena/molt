@@ -162,9 +162,11 @@ unsafe fn new_module(
     if name.is_null() {
         return ptr::null_mut();
     }
-    let name_bytes = unsafe { CStr::from_ptr(name).to_bytes() };
+    let Some(name) = (unsafe { crate::api::strings::c_name(name) }) else {
+        return ptr::null_mut();
+    };
     // SAFETY: hook is initialised by molt-runtime at startup; stubs return 0 if not.
-    let bits = unsafe { allocate(name_bytes.as_ptr(), name_bytes.len()) };
+    let bits = unsafe { allocate(name.as_ptr(), name.len()) };
     if bits == 0 {
         return ptr::null_mut();
     }
@@ -556,7 +558,9 @@ pub unsafe extern "C" fn PyModule_AddObjectRef(
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return -1;
     }
-    let name_bytes = unsafe { CStr::from_ptr(name).to_bytes() };
+    let Some(name) = (unsafe { crate::api::strings::c_name(name) }) else {
+        return -1;
+    };
     let Some(module_value) = (unsafe { RuntimeValue::acquire(module) }) else {
         return -1;
     };
@@ -567,8 +571,8 @@ pub unsafe extern "C" fn PyModule_AddObjectRef(
     let rc = unsafe {
         (h.module_set_attr)(
             module_value.bits(),
-            name_bytes.as_ptr(),
-            name_bytes.len(),
+            name.as_ptr(),
+            name.len(),
             value_owner.bits(),
         )
     };
