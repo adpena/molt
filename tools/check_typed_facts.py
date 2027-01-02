@@ -337,6 +337,7 @@ def annotation_findings(
                 elif alias.name == "cast":
                     casts.add(alias.asname or alias.name)
     # A module-level alias of a type that holds Any is Any where it is used.
+    aliases: set[str] = set()
     for statement in tree.body:
         if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
             target, value = statement.targets[0], statement.value
@@ -348,10 +349,13 @@ def annotation_findings(
             continue
         if (
             isinstance(target, ast.Name)
-            and isinstance(value, (ast.Subscript, ast.BinOp))
+            and isinstance(
+                value, (ast.Subscript, ast.BinOp, ast.Name, ast.Attribute, ast.Constant)
+            )
             and _any_line(value, names, modules) is not None
         ):
             names.add(target.id)
+            aliases.add(target.id)
 
     for node in ast.walk(tree):
         if isinstance(
@@ -400,8 +404,12 @@ def annotation_findings(
                 *(arg.annotation for arg in signature),
                 node.returns,
             ):
-                if annotation is None or isinstance(
-                    annotation, (ast.Name, ast.Attribute)
+                if annotation is None or (
+                    # Ruff's ANN401 owns a bare Any. An alias is not bare.
+                    isinstance(annotation, (ast.Name, ast.Attribute))
+                    and not (
+                        isinstance(annotation, ast.Name) and annotation.id in aliases
+                    )
                 ):
                     continue
                 line = _any_line(annotation, names, modules, lines)

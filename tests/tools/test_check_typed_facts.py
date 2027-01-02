@@ -174,6 +174,7 @@ def give(report: Report) -> int:
     assert [(f.line, f.rule) for f in _findings(repo, "lib.py")] == [
         (3, "TYPED-ANY"),
         (3, "TYPED-ANY"),
+        (5, "TYPED-ANY"),
         (6, "TYPED-ANY"),
     ]
 
