@@ -1583,6 +1583,8 @@ pub(crate) fn molt_sqlite3_complete_statement_attached_body(
     })
 }
 
+include!("../attached_exports_generated/builtins/sqlite3.rs");
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1736,5 +1738,3 @@ mod tests {
         });
     }
 }
-
-include!("../attached_exports_generated/builtins/sqlite3.rs");

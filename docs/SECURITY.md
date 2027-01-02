@@ -10,7 +10,7 @@ establish those obligations.
 ## Capability and host boundaries
 
 The [capability contract](CAPABILITIES.md) owns permission resolution and native
-and WASM host checks. Build and run default to the generated ambientless tier;
+and WASM host checks. Build and run default to the generated base tier (the clock, random bytes and the program's own process ID);
 explicit grants are resolved through that same policy. Capability checks apply
 at the operations that implement them. They do not isolate arbitrary native
 code, foreign extensions or host callbacks from the authority of their process.

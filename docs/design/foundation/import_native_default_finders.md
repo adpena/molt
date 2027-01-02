@@ -738,7 +738,7 @@ frame, chained exceptions included.
 - **What it does not cover.** `logging`, `traceback.print_exc()` and Python's `warnings` read through
   `linecache`. They show the new line with no notice, as CPython does.
 
-**C1: a line without the grant.** `docs/CAPABILITIES.md` (lines 39-41) makes `none` the default tier. So
+**C1: a line without the grant.** `docs/CAPABILITIES.md` (Policy) makes `base` the default tier. So
 a default program has no `fs.read`. The native printer shows a line there only for `Same`. Today it
 shows any text that lies at a compiled path. That text can be one that the build never saw. What stays
 visible is one bit: the file is the same or not.

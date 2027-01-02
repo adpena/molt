@@ -75,10 +75,17 @@ def test_explicit_policy_tier_is_ambientless_and_tiers_are_monotone() -> None:
     schema = _gen().load_schema()
     generated = _generated()
     assert generated.EXPLICIT_CAPABILITY_TIER == "none"
+    assert generated.DEFAULT_CAPABILITY_TIER == "base"
     assert generated.capabilities_for_tier("none") == ()
+    assert generated.capabilities_for_tier("base") == (
+        "os.getpid",
+        "random",
+        "time.wall",
+    )
     assert generated.capabilities_for_tier("not-a-tier") is None
     tiers = {tier.name: set(tier.effective_grants) for tier in schema.tiers}
-    assert tiers["none"] < tiers["safe"] < tiers["standard"] < tiers["full"]
+    assert tiers["none"] < tiers["base"] < tiers["safe"]
+    assert tiers["safe"] < tiers["standard"] < tiers["full"]
     assert set(generated.CapabilityId) == {
         generated.CapabilityId(item) for item in tiers["full"]
     }
@@ -232,7 +239,7 @@ def test_profile_and_runtime_consumers_have_no_handwritten_grant_tables() -> Non
     assert "from molt._host_capabilities_generated import CAPABILITY_PROFILES" in policy
     assert "const TIER_SAFE" not in runtime
     assert "RuntimeCapabilityTier::grants" in runtime
-    assert "EXPLICIT_CAPABILITY_TIER" in browser
+    assert "DEFAULT_CAPABILITY_TIER" in browser
     assert ": 'full'" not in browser
     assert "wasiEnvMap.set('MOLT_EXECUTION_TARGET', 'browser')" in browser
     assert "wasmEnv.MOLT_EXECUTION_TARGET = 'wasi'" in wasi
@@ -336,7 +343,8 @@ def test_generated_split_worker_embeds_complete_resolved_policy(tmp_path: Path) 
         tmp_path, source, mode="split", deployment=deployment
     )
     assert observed == {**policy.to_env_vars(), "MOLT_EXECUTION_TARGET": "cloudflare"}
-    assert observed["MOLT_CAPABILITY_TIER"] == "safe"
+    assert observed["MOLT_CAPABILITY_TIER"] == "none"
+    assert "fs.read" in observed["MOLT_CAPABILITIES"].split(",")
     assert "net.connect" in observed["MOLT_CAPABILITIES"].split(",")
     assert observed["MOLT_AUDIT_ENABLED"] == "1"
     assert observed["MOLT_AUDIT_SINK"] == "jsonl"

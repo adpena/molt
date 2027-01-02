@@ -60,7 +60,7 @@ This is the generated human projection of the canonical built-in host permission
 | `os.getloadavg` | `safe` |
 | `os.getlogin` | `safe` |
 | `os.getpgrp` | `safe` |
-| `os.getpid` | `safe` |
+| `os.getpid` | `base` |
 | `os.getppid` | `safe` |
 | `os.getuid` | `safe` |
 | `os.kill` | `full` |
@@ -87,7 +87,7 @@ This is the generated human projection of the canonical built-in host permission
 | `process.exec` | `full` |
 | `process.spawn` | `full` |
 | `python.bridge` | `full` |
-| `random` | `full` |
+| `random` | `base` |
 | `select.devpoll` | `full` |
 | `select.epoll` | `full` |
 | `select.poll` | `full` |
@@ -111,7 +111,7 @@ This is the generated human projection of the canonical built-in host permission
 | `tempfile.mkstemp` | `standard` |
 | `thread.shared` | `standard` |
 | `thread.spawn` | `standard` |
-| `time.wall` | `safe` |
+| `time.wall` | `base` |
 | `websocket.connect` | `full` |
 | `websocket.listen` | `full` |
 

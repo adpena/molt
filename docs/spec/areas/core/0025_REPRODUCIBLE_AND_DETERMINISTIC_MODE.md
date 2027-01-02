@@ -150,15 +150,20 @@ and the late-TIR digests.
 ### 3.1 Time
 - In deterministic mode, `time.time()` and `time.monotonic()` return a
   deterministic clock anchored to process start.
-- Wall-clock access requires explicit capability grants.
+- Each program can read the wall clock. A policy that denies `time.wall` stops it.
 
 ### 3.2 Randomness
 - `random` and any internal RNG must use a fixed seed by default.
 - Explicit seeds override the default but remain deterministic.
 
 ### 3.3 Hashing
-- Hash randomization is disabled or fixed to a stable seed.
-- Hash results must be stable across runs and targets.
+- A program takes a new random key for the hash of `str` and `bytes` at each
+  start, as CPython does. So the order of a set of strings differs between runs.
+- `PYTHONHASHSEED` with a number fixes the key, and `0` also makes
+  `sys.flags.hash_randomization` 0. One number gives the same hashes on each run
+  and target. `molt run` sets `0` when the caller sets nothing.
+- A policy that denies `random` gives the key of `PYTHONHASHSEED=0`.
+- `molt build --deterministic` checks the inputs of the build. It sets no seed.
 
 ### 3.4 Scheduling
 - Task scheduling is deterministic for identical workloads.
@@ -173,8 +178,11 @@ and the late-TIR digests.
 - Environment: `MOLT_DETERMINISTIC=1`
 
 ### 4.2 Capability Gates
-- `time.wall`: allow wall-clock access.
-- `rand.nondeterministic`: allow nondeterministic RNG.
+- `time.wall`: wall-clock access.
+- `random`: nondeterministic random bytes.
+- `os.getpid`: the program's own process ID.
+
+All three are in the base of each program, and a policy can deny each one.
 
 ### 4.3 WASM Runtime Determinism
 

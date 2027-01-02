@@ -16,24 +16,23 @@ pub fn cpu_count_config() -> i32 {
     CPU_COUNT.load(Ordering::Relaxed)
 }
 
-/// Read `PYTHON_CPU_COUNT`. An invalid value ends the process, as CPython's
-/// `config_init_cpu_count` does.
-pub fn resolve_cpu_count_config() {
+/// Read `PYTHON_CPU_COUNT`. The caller ends the process at an invalid value, as
+/// CPython's `config_init_cpu_count` does.
+pub fn resolve_cpu_count_config() -> Result<(), &'static str> {
     let count = match std::env::var_os("PYTHON_CPU_COUNT") {
         None => UNSET,
         Some(value) if value.is_empty() || value == "default" => UNSET,
         Some(value) => match value.to_str().and_then(parse_positive_c_int) {
             Some(count) => count,
             None => {
-                eprintln!(
-                    "Fatal Python error: config_init_cpu_count: -X cpu_count=n option: n is missing or an invalid number, n must be greater than 0"
+                return Err(
+                    "config_init_cpu_count: -X cpu_count=n option: n is missing or an invalid number, n must be greater than 0",
                 );
-                eprintln!("Python runtime state: preinitialized");
-                std::process::exit(1);
             }
         },
     };
     CPU_COUNT.store(count, Ordering::Relaxed);
+    Ok(())
 }
 
 /// `strtol` in base 10: leading C whitespace and one sign, nothing after the

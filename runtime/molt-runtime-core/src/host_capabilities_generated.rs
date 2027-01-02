@@ -1434,6 +1434,7 @@ impl OperationId {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimeCapabilityTier {
     None,
+    Base,
     Safe,
     Standard,
     Full,
@@ -1443,6 +1444,7 @@ impl RuntimeCapabilityTier {
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "none" => Some(Self::None),
+            "base" => Some(Self::Base),
             "safe" => Some(Self::Safe),
             "standard" => Some(Self::Standard),
             "full" => Some(Self::Full),
@@ -1453,6 +1455,7 @@ impl RuntimeCapabilityTier {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
+            Self::Base => "base",
             Self::Safe => "safe",
             Self::Standard => "standard",
             Self::Full => "full",
@@ -1462,34 +1465,15 @@ impl RuntimeCapabilityTier {
     pub const fn grants(self) -> &'static [CapabilityId] {
         match self {
             Self::None => &[],
-            Self::Safe => &[
-                CapabilityId::EnvRead,
-                CapabilityId::EnvLen,
-                CapabilityId::EnvSnapshot,
-                CapabilityId::FsRead,
-                CapabilityId::FsStat,
-                CapabilityId::FsReaddir,
-                CapabilityId::GlobGlob,
-                CapabilityId::OsAccess,
-                CapabilityId::OsGetcwd,
-                CapabilityId::OsCpuCount,
+            Self::Base => &[
                 CapabilityId::OsGetpid,
-                CapabilityId::OsGetppid,
-                CapabilityId::OsGetuid,
-                CapabilityId::OsGeteuid,
-                CapabilityId::OsGetgid,
-                CapabilityId::OsGetegid,
-                CapabilityId::OsGetlogin,
-                CapabilityId::OsGetpgrp,
-                CapabilityId::OsGetloadavg,
-                CapabilityId::OsUname,
-                CapabilityId::OsReadlink,
-                CapabilityId::OsListdir,
-                CapabilityId::OsScandir,
-                CapabilityId::OsWalk,
+                CapabilityId::Random,
                 CapabilityId::TimeWall,
             ],
-            Self::Standard => &[
+            Self::Safe => &[
+                CapabilityId::OsGetpid,
+                CapabilityId::Random,
+                CapabilityId::TimeWall,
                 CapabilityId::EnvRead,
                 CapabilityId::EnvLen,
                 CapabilityId::EnvSnapshot,
@@ -1500,7 +1484,6 @@ impl RuntimeCapabilityTier {
                 CapabilityId::OsAccess,
                 CapabilityId::OsGetcwd,
                 CapabilityId::OsCpuCount,
-                CapabilityId::OsGetpid,
                 CapabilityId::OsGetppid,
                 CapabilityId::OsGetuid,
                 CapabilityId::OsGeteuid,
@@ -1514,7 +1497,34 @@ impl RuntimeCapabilityTier {
                 CapabilityId::OsListdir,
                 CapabilityId::OsScandir,
                 CapabilityId::OsWalk,
+            ],
+            Self::Standard => &[
+                CapabilityId::OsGetpid,
+                CapabilityId::Random,
                 CapabilityId::TimeWall,
+                CapabilityId::EnvRead,
+                CapabilityId::EnvLen,
+                CapabilityId::EnvSnapshot,
+                CapabilityId::FsRead,
+                CapabilityId::FsStat,
+                CapabilityId::FsReaddir,
+                CapabilityId::GlobGlob,
+                CapabilityId::OsAccess,
+                CapabilityId::OsGetcwd,
+                CapabilityId::OsCpuCount,
+                CapabilityId::OsGetppid,
+                CapabilityId::OsGetuid,
+                CapabilityId::OsGeteuid,
+                CapabilityId::OsGetgid,
+                CapabilityId::OsGetegid,
+                CapabilityId::OsGetlogin,
+                CapabilityId::OsGetpgrp,
+                CapabilityId::OsGetloadavg,
+                CapabilityId::OsUname,
+                CapabilityId::OsReadlink,
+                CapabilityId::OsListdir,
+                CapabilityId::OsScandir,
+                CapabilityId::OsWalk,
                 CapabilityId::EnvWrite,
                 CapabilityId::EnvClear,
                 CapabilityId::FsWrite,
@@ -1548,6 +1558,9 @@ impl RuntimeCapabilityTier {
                 CapabilityId::ThreadShared,
             ],
             Self::Full => &[
+                CapabilityId::OsGetpid,
+                CapabilityId::Random,
+                CapabilityId::TimeWall,
                 CapabilityId::EnvRead,
                 CapabilityId::EnvLen,
                 CapabilityId::EnvSnapshot,
@@ -1558,7 +1571,6 @@ impl RuntimeCapabilityTier {
                 CapabilityId::OsAccess,
                 CapabilityId::OsGetcwd,
                 CapabilityId::OsCpuCount,
-                CapabilityId::OsGetpid,
                 CapabilityId::OsGetppid,
                 CapabilityId::OsGetuid,
                 CapabilityId::OsGeteuid,
@@ -1572,7 +1584,6 @@ impl RuntimeCapabilityTier {
                 CapabilityId::OsListdir,
                 CapabilityId::OsScandir,
                 CapabilityId::OsWalk,
-                CapabilityId::TimeWall,
                 CapabilityId::EnvWrite,
                 CapabilityId::EnvClear,
                 CapabilityId::FsWrite,
@@ -1623,7 +1634,6 @@ impl RuntimeCapabilityTier {
                 CapabilityId::ProcessSpawn,
                 CapabilityId::GuiWindow,
                 CapabilityId::ModuleExtensionExec,
-                CapabilityId::Random,
                 CapabilityId::OsKill,
                 CapabilityId::OsWaitpid,
                 CapabilityId::OsSendfile,
@@ -1690,7 +1700,7 @@ impl CapabilityId {
             Self::OsGetloadavg => Some(RuntimeCapabilityTier::Safe),
             Self::OsGetlogin => Some(RuntimeCapabilityTier::Safe),
             Self::OsGetpgrp => Some(RuntimeCapabilityTier::Safe),
-            Self::OsGetpid => Some(RuntimeCapabilityTier::Safe),
+            Self::OsGetpid => Some(RuntimeCapabilityTier::Base),
             Self::OsGetppid => Some(RuntimeCapabilityTier::Safe),
             Self::OsGetuid => Some(RuntimeCapabilityTier::Safe),
             Self::OsKill => Some(RuntimeCapabilityTier::Full),
@@ -1717,7 +1727,7 @@ impl CapabilityId {
             Self::ProcessExec => Some(RuntimeCapabilityTier::Full),
             Self::ProcessSpawn => Some(RuntimeCapabilityTier::Full),
             Self::PythonBridge => Some(RuntimeCapabilityTier::Full),
-            Self::Random => Some(RuntimeCapabilityTier::Full),
+            Self::Random => Some(RuntimeCapabilityTier::Base),
             Self::SelectDevpoll => Some(RuntimeCapabilityTier::Full),
             Self::SelectEpoll => Some(RuntimeCapabilityTier::Full),
             Self::SelectPoll => Some(RuntimeCapabilityTier::Full),
@@ -1741,14 +1751,14 @@ impl CapabilityId {
             Self::TempfileMkstemp => Some(RuntimeCapabilityTier::Standard),
             Self::ThreadShared => Some(RuntimeCapabilityTier::Standard),
             Self::ThreadSpawn => Some(RuntimeCapabilityTier::Standard),
-            Self::TimeWall => Some(RuntimeCapabilityTier::Safe),
+            Self::TimeWall => Some(RuntimeCapabilityTier::Base),
             Self::WebsocketConnect => Some(RuntimeCapabilityTier::Full),
             Self::WebsocketListen => Some(RuntimeCapabilityTier::Full),
         }
     }
 }
 
-pub const DEFAULT_CAPABILITY_TIER: RuntimeCapabilityTier = RuntimeCapabilityTier::None;
+pub const DEFAULT_CAPABILITY_TIER: RuntimeCapabilityTier = RuntimeCapabilityTier::Base;
 pub const MAXIMUM_BUILTIN_CAPABILITY_TIER: RuntimeCapabilityTier = RuntimeCapabilityTier::Full;
 
 #[cfg(test)]
@@ -1764,6 +1774,9 @@ mod tests {
     #[test]
     fn tiers_are_monotone() {
         for capability in RuntimeCapabilityTier::None.grants() {
+            assert!(RuntimeCapabilityTier::Base.grants().contains(capability));
+        }
+        for capability in RuntimeCapabilityTier::Base.grants() {
             assert!(RuntimeCapabilityTier::Safe.grants().contains(capability));
         }
         for capability in RuntimeCapabilityTier::Safe.grants() {

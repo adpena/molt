@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Project the deny-policy WASM launch transport into molt-wasm-host test support.
 
-Every host test manifest carries the launch a deployment compiled without
-capability grants carries. The one authority for that transport is
+Every host test manifest carries the launch of a deployment that the empty tier
+compiled, which grants nothing. The one authority for that transport is
 molt.wasm_artifact.wasm_execution_manifest_launch of the deny policy
-(molt.capability_manifest.resolve_runtime_policy_from_env({})), which
+(molt.capability_manifest.resolve_runtime_policy_from_env of tier none), which
 tests/wasm_execution_manifest.py also uses; the Rust tests read this projection
 instead of a hand copy of its policy digest.
 """
@@ -32,7 +32,9 @@ def _deny_launch_environment() -> dict[str, str]:
     from molt.capability_manifest import resolve_runtime_policy_from_env
     from molt.wasm_artifact import wasm_execution_manifest_launch
 
-    launch = wasm_execution_manifest_launch(resolve_runtime_policy_from_env({}))
+    launch = wasm_execution_manifest_launch(
+        resolve_runtime_policy_from_env({"MOLT_CAPABILITY_TIER": "none"})
+    )
     environment = launch["environment"]
     assert isinstance(environment, dict)
     return {str(name): str(value) for name, value in environment.items()}
@@ -50,8 +52,8 @@ def generated_outputs() -> dict[Path, str]:
             "// Do not edit; run python tools/gen_wasm_host_test_launch.py --write.\n"
             "\n"
             "//! The deployment launch transport for host test manifests: the deny\n"
-            "//! policy's `launch`, which every deployment compiled without a\n"
-            "//! capability grant carries. Unit tests include this file by path and\n"
+            "//! policy's `launch`, which every deployment of the empty tier\n"
+            "//! carries. Unit tests include this file by path and\n"
             "//! integration tests through `support`.\n"
             "\n"
             "/// `launch.environment` of a deny-policy deployment.\n"

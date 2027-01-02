@@ -2585,12 +2585,68 @@ def test_native_os_env_snapshot_executes(tmp_path: Path) -> None:
             )
 
 
+def test_native_hash_seed_matches_cpython(tmp_path: Path) -> None:
+    """One key feeds the hashes and ``sys.flags``, and only a seed repeats it."""
+    source = (
+        "import sys\n"
+        "print(sys.flags.hash_randomization, hash('a'), hash(b'a'))\n"
+        # A table that a build hashed with another key would lose its items.
+        "word = ''.join(['ke', 'y'])\n"
+        "assert {'key': 1, b'key': 2}[word] == 1 and word in {'key', 'other'}\n"
+        "assert word in frozenset(('key', 'other'))\n"
+    )
+    oracle = tmp_path / "oracle.py"
+    oracle.write_text(source, encoding="utf-8")
+
+    def program(tier: str) -> tuple[Path, dict[str, str]]:
+        return _build_native_binary_with_env(
+            tmp_path,
+            source,
+            f"hash_seed_{tier}",
+            source_relpath="hash_seed.py",
+            session_id=NATIVE_BOOTSTRAP_SESSION_ID,
+            backend="cranelift",
+            extra_env={"MOLT_CAPABILITY_TIER": tier, "MOLT_CAPABILITIES": ""},
+            extra_build_args=["--no-trusted"],
+        )
+
+    def said(
+        command: list[str], env: dict[str, str], seed: str | None
+    ) -> tuple[int, str, str]:
+        env = {key: env[key] for key in env if key != "PYTHONHASHSEED"}
+        if seed is not None:
+            env["PYTHONHASHSEED"] = seed
+        run = run_native_test_process(
+            command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=60
+        )
+        return run.returncode, run.stdout, run.stderr
+
+    binary, env = program("base")
+    cpython = [sys.executable, "-S", "-B", str(oracle)]
+    refusal = 'PYTHONHASHSEED must be "random" or an integer in range [0; 4294967295]'
+    plain = ("0", "1", " 5", "+5", "4294967295", "4294967296", "5x", "+-5")
+    # A minus sign wraps at the width of C's unsigned long, which the target owns.
+    for seed in (*plain, "-0", "-1", "-18446744073709551615"):
+        expected = said(cpython, env, seed)
+        actual = said([str(binary)], env, seed)
+        assert actual[:2] == expected[:2], (seed, actual, expected)
+        assert (refusal in actual[2]) == (refusal in expected[2]), (seed, actual)
+        assert (refusal in expected[2]) == (expected[0] != 0), (seed, expected)
+    for command in (cpython, [str(binary)]):
+        runs = [said(command, env, seed) for seed in (None, "", "random")]
+        assert all(run[:1] == (0,) and run[1].startswith("1 ") for run in runs), runs
+        assert len({run[1] for run in runs}) == len(runs), runs
+    # Without random bytes the key is the one of seed 0.
+    denied, env = program("none")
+    assert said([str(denied)], env, None)[:2] == said(cpython, env, "0")[:2]
+
+
 def test_native_os_listdir_executes(tmp_path: Path) -> None:
     run = _build_and_run(
         tmp_path,
         "import os\nprint(type(os.listdir('.')).__name__)\n",
         "os_listdir_executes",
-        # The default tier is none (deny by default); grant only the read.
+        # The base tier has no file permission; grant only the read.
         capabilities=("fs.read",),
     )
     assert run.returncode == 0, run.stdout + run.stderr
@@ -2602,7 +2658,7 @@ def test_native_os_stat_executes(tmp_path: Path) -> None:
         tmp_path,
         "import os\nprint(type(os.stat('.')).__name__)\n",
         "os_stat_executes",
-        # The default tier is none (deny by default); grant only the read.
+        # The base tier has no file permission; grant only the read.
         capabilities=("fs.read",),
     )
     assert run.returncode == 0, run.stdout + run.stderr

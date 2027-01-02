@@ -255,7 +255,7 @@ def test_wasm_test_process_explicit_empty_env_does_not_adopt_ambient_grants(
         ["node", "runner.js"], role="guest-host", cwd=tmp_path, env=explicit
     )
     assert explicit == {}
-    assert observed[0]["MOLT_CAPABILITIES"] == ""
+    assert observed[0]["MOLT_CAPABILITIES"] == "os.getpid,random,time.wall"
     assert observed[0]["MOLT_CAPABILITY_TIER"] == "none"
     assert "AMBIENT_ONLY_SENTINEL" not in observed[0]
 
@@ -906,6 +906,16 @@ def test_wasm_test_build_env_delegates_cargo_parallelism_and_cache_policy(
     )
     assert explicit["CARGO_BUILD_JOBS"] == "3"
     assert explicit["MOLT_RUST_COMPILER_CACHE"] == "off"
+
+    artifacts = tmp_path / "artifacts"
+    for named, used in (
+        ({"MOLT_CACHE": str(tmp_path / "warm")}, tmp_path / "warm"),
+        ({}, artifacts / ".molt_cache"),
+    ):
+        cached = wasm_runner.wasm_test_build_env(
+            tmp_path, base_env=named, artifact_root=artifacts
+        )
+        assert cached["MOLT_CACHE"] == str(used)
 
 
 def test_wasm_builds_share_one_persistent_target_per_checkout(

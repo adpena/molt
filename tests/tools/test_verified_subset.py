@@ -616,7 +616,6 @@ def test_run_differential_suites_uses_projected_file_schedule(
     env = captured["kwargs"]["env"]
     assert env["MOLT_DIFF_RESULTS_JSONL"] == str(results)
     assert env["MOLT_DIFF_PYTHON"] == verified_subset.sys.executable
-    assert env["MOLT_CAPABILITY_TIER"] == "none"
     assert "MOLT_DIFF_CAPABILITIES" not in env
     assert "MOLT_CAPABILITIES" not in env
 

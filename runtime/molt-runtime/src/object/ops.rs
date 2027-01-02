@@ -27,8 +27,8 @@ pub(crate) use crate::object::ops_format::{
 
 // Re-export hash functions for backward compatibility with crate::object::ops::* paths
 pub(crate) use crate::object::ops_hash::{
-    HashContext, HashSecret, ensure_hashable, fatal_hash_seed, hash_bits, hash_bits_signed,
-    hash_int, hash_slice_bits, hash_string_bytes,
+    HashContext, HashSecret, ensure_hashable, hash_bits, hash_bits_signed, hash_int,
+    hash_randomization, hash_slice_bits, hash_string_bytes,
 };
 
 // Re-export encoding functions for backward compatibility with crate::object::ops::* paths
@@ -1054,7 +1054,7 @@ pub(crate) fn assert_no_leak_at_exit(_py: &PyToken<'_>) {
         allocs,
         deallocs,
     );
-    std::process::exit(137);
+    crate::state::runtime_state::exit_process(137);
 }
 
 /// Post-teardown TRUE-LEAK gauge (ownership_lattice_phase0.md §2.4).
@@ -1087,7 +1087,7 @@ pub(crate) fn assert_no_true_leak_post_teardown(_py: &PyToken<'_>) {
         return;
     }
     emit_leak_breakdown("MOLT_ASSERT_NO_TRUE_LEAK", live, limit, allocs, deallocs);
-    std::process::exit(137);
+    crate::state::runtime_state::exit_process(137);
 }
 
 /// Shared per-type leak diagnostic emission — one authority for both the
@@ -1154,23 +1154,6 @@ pub(super) fn first_handle_mismatch(lhs: &[u64], rhs: &[u64]) -> usize {
         |a: &[u64; 4], b: &[u64; 4]| a.iter().zip(b).fold(0, |bits, (a, b)| bits | (a ^ b)) != 0;
     let blocks = lhs.as_chunks().0.iter().zip(rhs.as_chunks().0);
     word_from(4 * blocks.take_while(|(a, b)| !differs(a, b)).count())
-}
-
-#[cfg(test)]
-mod kernel_tests {
-    use super::*;
-
-    #[test]
-    fn the_mismatch_scan_matches_one_word_at_a_time() {
-        // Words that differ in the lowest byte, in the highest byte, in all.
-        crate::kernel_cases::for_each_case(&[0, 1, 1 << 63, u64::MAX], |lhs, rhs| {
-            let expected = lhs.iter().zip(rhs).position(|(a, b)| a != b);
-            assert_eq!(
-                first_handle_mismatch(lhs, rhs),
-                expected.unwrap_or(lhs.len())
-            );
-        });
-    }
 }
 
 // Re-export slice indexing helpers from ops_sys (authoritative copy).
@@ -2718,3 +2701,20 @@ pub(crate) fn molt_tuple_getitem_borrowed_attached_body(
 }
 
 include!("../attached_exports_generated/object/ops.rs");
+
+#[cfg(test)]
+mod kernel_tests {
+    use super::*;
+
+    #[test]
+    fn the_mismatch_scan_matches_one_word_at_a_time() {
+        // Words that differ in the lowest byte, in the highest byte, in all.
+        crate::kernel_cases::for_each_case(&[0, 1, 1 << 63, u64::MAX], |lhs, rhs| {
+            let expected = lhs.iter().zip(rhs).position(|(a, b)| a != b);
+            assert_eq!(
+                first_handle_mismatch(lhs, rhs),
+                expected.unwrap_or(lhs.len())
+            );
+        });
+    }
+}

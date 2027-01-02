@@ -104,7 +104,8 @@ def _emit_wrapper_build_success_signals(payload: Mapping[str, Any]) -> None:
     data = _wrapper_build_payload_data(payload)
     stdout = data.get("stdout")
     if isinstance(stdout, str) and stdout:
-        print(stdout, end="")
+        # The program owns standard output.
+        print(stdout, end="", file=sys.stderr)
     stderr = data.get("stderr")
     if isinstance(stderr, str) and stderr:
         print(stderr, end="", file=sys.stderr)

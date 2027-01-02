@@ -23,7 +23,10 @@ from molt.cli.extension_scan_surface import _ExtensionScanSurface
 from molt.cli.extension_scan_surface import runtime_owned_link_symbol
 from molt.cli.native_link_plan import NativeLinkPlan, NativeLinkerKind
 from molt.native_target import LinkDialect
-from molt.cli.link_member_selection import selected_archive_members
+from molt.cli.link_member_selection import (
+    selected_archive_members,
+    stdout_diagnostics,
+)
 from molt.cli.native_symbol_inspection import (
     _NativeGlobalSymbolFacts,
     _native_object_global_symbol_facts,
@@ -302,7 +305,8 @@ class NativeLinkSelection:
     arguments: tuple[str, ...]
     why_extract: Path | None
 
-    def admit(self, *, stdout: str, stderr: str, output: Path) -> None:
+    def admit(self, *, stdout: str, stderr: str, output: Path) -> str:
+        """Write the receipt and return the linker output that is no trace."""
         proof = self.admission.admit(
             dialect=self.dialect,
             stdout=stdout,
@@ -312,6 +316,9 @@ class NativeLinkSelection:
             else None,
         )
         write_link_selection(output, {"binary": proof})
+        if not self.arguments:
+            return stdout
+        return stdout_diagnostics(stdout, dialect=self.dialect)
 
 
 @contextlib.contextmanager

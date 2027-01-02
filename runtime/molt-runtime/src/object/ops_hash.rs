@@ -44,72 +44,87 @@ fn hash_secret(_py: &PyToken<'_>) -> &'static HashSecret {
         .get_or_init(|| init_hash_secret(_py))
 }
 
+/// `sys.flags.hash_randomization`: false when `PYTHONHASHSEED=0` or a denied
+/// `random` capability leaves the key at zero.
+pub(crate) fn hash_randomization(_py: &PyToken<'_>) -> bool {
+    let secret = hash_secret(_py);
+    (secret.k0, secret.k1) != (0, 0)
+}
+
+/// CPython's `config_init_hash_seed`: an empty variable is an absent one.
 fn init_hash_secret(_py: &PyToken<'_>) -> HashSecret {
-    match std::env::var("PYTHONHASHSEED") {
-        Ok(value) => {
-            if value == "random" {
-                if !crate::operation_allowed(
-                    _py,
-                    crate::OperationId::RandomEntropy,
-                    crate::audit::AuditArgs::None,
-                ) {
-                    fatal_hash_seed_capability_denied();
-                }
-                if !os_random_supported() {
-                    fatal_hash_seed_unavailable();
-                }
-                return random_hash_secret();
-            }
-            let seed: u32 = value.parse().unwrap_or_else(|_| fatal_hash_seed(&value));
-            if seed == 0 {
-                return HashSecret { k0: 0, k1: 0 };
-            }
-            let bytes = lcg_hash_seed(seed);
-            HashSecret {
-                k0: u64::from_ne_bytes(bytes[..8].try_into().unwrap()),
-                k1: u64::from_ne_bytes(bytes[8..].try_into().unwrap()),
-            }
-        }
-        Err(_) => {
-            if crate::operation_allowed(
-                _py,
-                crate::OperationId::RandomEntropy,
-                crate::audit::AuditArgs::None,
-            ) && os_random_supported()
-            {
-                random_hash_secret()
-            } else {
-                HashSecret { k0: 0, k1: 0 }
-            }
-        }
+    let setting = std::env::var_os("PYTHONHASHSEED").filter(|value| !value.is_empty());
+    let named = setting.as_ref().is_some_and(|value| value == "random");
+    if let Some(value) = setting.filter(|_| !named) {
+        let value = value.to_string_lossy();
+        return seeded_hash_secret(hash_seed(&value).unwrap_or_else(|| fatal_hash_seed(&value)));
+    }
+    let allowed = crate::operation_allowed(
+        _py,
+        crate::OperationId::RandomEntropy,
+        crate::audit::AuditArgs::None,
+    );
+    match (allowed, os_random_supported()) {
+        (true, true) => random_hash_secret(),
+        (false, _) if named => fatal_hash_seed_capability_denied(),
+        (true, false) if named => fatal_hash_seed_unavailable(),
+        _ => seeded_hash_secret(0),
     }
 }
 
-pub(crate) fn fatal_hash_seed(value: &str) -> ! {
+/// The number that C's `strtoul` reads: white space, one sign and digits. A
+/// minus sign wraps the number at the width of the target's `unsigned long`.
+fn hash_seed(text: &str) -> Option<u32> {
+    let text = text.trim_start_matches(|c| matches!(c, ' ' | '\t'..='\r'));
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if !digits.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let number: std::ffi::c_ulong = digits.parse().ok()?;
+    let wrapped = if text.starts_with('-') {
+        number.wrapping_neg()
+    } else {
+        number
+    };
+    wrapped.to_u32()
+}
+
+fn seeded_hash_secret(seed: u32) -> HashSecret {
+    if seed == 0 {
+        return HashSecret { k0: 0, k1: 0 };
+    }
+    let bytes = lcg_hash_seed(seed);
+    HashSecret {
+        k0: u64::from_ne_bytes(bytes[..8].try_into().unwrap()),
+        k1: u64::from_ne_bytes(bytes[8..].try_into().unwrap()),
+    }
+}
+
+fn fatal_hash_seed(value: &str) -> ! {
     eprintln!(
         "Fatal Python error: PYTHONHASHSEED must be \"random\" or an integer in range [0; {PY_HASHSEED_MAX}]"
     );
     eprintln!("PYTHONHASHSEED={value}");
-    std::process::exit(1);
+    crate::state::runtime_state::exit_process(1);
 }
 
 fn fatal_hash_seed_unavailable() -> ! {
     eprintln!("Fatal Python error: PYTHONHASHSEED=random is unavailable on wasm-freestanding");
     eprintln!("Use PYTHONHASHSEED=0 or an explicit integer seed.");
-    std::process::exit(1);
+    crate::state::runtime_state::exit_process(1);
 }
 
 fn fatal_hash_seed_capability_denied() -> ! {
     eprintln!("Fatal Python error: PYTHONHASHSEED=random requires the 'random' capability");
-    eprintln!("Grant MOLT_CAPABILITIES=random or select MOLT_CAPABILITY_TIER=full.");
-    std::process::exit(1);
+    eprintln!("Grant MOLT_CAPABILITIES=random or select MOLT_CAPABILITY_TIER=base.");
+    crate::state::runtime_state::exit_process(1);
 }
 
 fn random_hash_secret() -> HashSecret {
     let mut bytes = [0u8; 16];
     if let Err(err) = fill_os_random(&mut bytes) {
         eprintln!("Failed to initialize hash seed: {err}");
-        std::process::exit(1);
+        crate::state::runtime_state::exit_process(1);
     }
     HashSecret {
         k0: u64::from_ne_bytes(bytes[..8].try_into().unwrap()),

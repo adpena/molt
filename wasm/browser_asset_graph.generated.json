@@ -199,7 +199,7 @@
         "wasi_errno_generated.js"
       ],
       "role": "browser",
-      "sha256": "a779cbfb2a136814002fdecd7e7effe0a06187f04fe36434a0daf632f5520ece",
+      "sha256": "60eeac3bb3a65bd6bd9bd6c4467d642d90c9df6c3427b26a6dce8cf1c4398feb",
       "source_type": "module"
     },
     "browser_target_features.js": {
@@ -236,7 +236,7 @@
       "reference_facts": [],
       "references": [],
       "role": "browser",
-      "sha256": "ae3c1ee62b9638f780a1f2d4ccc862e69297f7efb5ff3c1682ebefb5f009800a",
+      "sha256": "32941d88a84419cc5c4f3a0a59914c7d575f1b5913753c1e392a91191b15d54a",
       "source_type": "module"
     },
     "loader_bridge.js": {

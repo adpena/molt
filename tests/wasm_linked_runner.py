@@ -207,13 +207,15 @@ def wasm_test_build_env(
 
     The pinned build session scopes scratch, never the Cargo target: the
     target is `wasm_test_cargo_target_dir`, so builds stay warm across tests.
+    A compile cache that the gate names stays too (storage_authority.md, "Tests
+    and custody"); without it each pytest run compiles the library again.
     """
     base = ProcessEnvironmentBuilder(os.environ if base_env is None else base_env)
     base["CARGO_TARGET_DIR"] = str(wasm_test_cargo_target_dir(root, base))
     if artifact_root is not None:
         base[ARTIFACT_ROOT_ENV] = str(artifact_root)
         base["MOLT_HOME"] = str(artifact_root)
-        base["MOLT_CACHE"] = str(artifact_root / ".molt_cache")
+        base.setdefault("MOLT_CACHE", str(artifact_root / ".molt_cache"))
         # Let DX assign the child scratch path from this artifact root.
         for key in ("TMPDIR", "TMP", "TEMP"):
             base.pop(key, None)
