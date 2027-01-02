@@ -1,6 +1,7 @@
 use super::*;
 use crate::BuiltinExc;
 use molt_codegen_abi::{DICT_MIN_SLOTS, DictKeys, TABLE_TOMBSTONE};
+use std::ops::BitXor;
 
 #[cfg(test)]
 #[path = "dict_binding_tests.rs"]
@@ -1556,39 +1557,49 @@ pub(crate) unsafe fn dict_find_entry(
 }
 
 /// Whether two byte spans of one length are equal. Dictionary keys are short, so
-/// up to 31 bytes take two loads that overlap. Longer spans use the kernels of
-/// `byte_compare`.
+/// two words that overlap cover each short span, and no byte loop is left. The
+/// order of the tests is by cost: a jump table costs more than the compares.
 ///
 /// # Safety
 /// Both pointers are valid for `len` bytes.
 #[inline(always)]
 pub(in crate::object) unsafe fn same_bytes(a: *const u8, b: *const u8, len: usize) -> bool {
-    /// The first and the last word of a span that has at least one.
-    unsafe fn ends<T: Copy>(ptr: *const u8, len: usize) -> [T; 2] {
-        // SAFETY: the caller's span has `len` bytes, at least one `T`.
-        unsafe {
-            [
-                ptr.cast::<T>().read_unaligned(),
-                ptr.add(len - size_of::<T>()).cast::<T>().read_unaligned(),
-            ]
-        }
+    /// The bits in which two words at `at` differ.
+    ///
+    /// # Safety
+    /// Both pointers are valid for a `T` at `at`.
+    #[inline(always)]
+    unsafe fn differ<T: BitXor<Output = T>>(a: *const u8, b: *const u8, at: usize) -> T {
+        // SAFETY: the caller's contract, and the reads need no alignment.
+        unsafe { a.add(at).cast::<T>().read_unaligned() ^ b.add(at).cast::<T>().read_unaligned() }
     }
-    // SAFETY: the caller's contract; each arm gives `ends` a word that fits.
+    // SAFETY: the caller's contract. Each arm reads a word only where the span
+    // holds all of it.
     unsafe {
-        match len {
-            0 => true,
-            1 => *a == *b,
-            2..4 => ends::<u16>(a, len) == ends::<u16>(b, len),
-            4..8 => ends::<u32>(a, len) == ends::<u32>(b, len),
-            8..16 => ends::<u64>(a, len) == ends::<u64>(b, len),
-            16..32 => ends::<u128>(a, len) == ends::<u128>(b, len),
-            _ => {
-                let (a, b) = (
-                    std::slice::from_raw_parts(a, len),
-                    std::slice::from_raw_parts(b, len),
-                );
-                molt_obj_model::byte_compare::first_difference(a, b) == len
+        if len >= 16 {
+            if len < 32 {
+                return differ::<u128>(a, b, 0) | differ::<u128>(a, b, len - 16) == 0;
             }
+            // `memcmp` has wider vectors on the hosts, and a byte loop on wasm32.
+            if len > 64 && !cfg!(target_arch = "wasm32") {
+                return std::slice::from_raw_parts(a, len) == std::slice::from_raw_parts(b, len);
+            }
+            let mut at = 0;
+            while len - at > 16 {
+                if differ::<u128>(a, b, at) != 0 {
+                    return false;
+                }
+                at += 16;
+            }
+            differ::<u128>(a, b, len - 16) == 0
+        } else if len >= 8 {
+            differ::<u64>(a, b, 0) | differ::<u64>(a, b, len - 8) == 0
+        } else if len >= 4 {
+            differ::<u32>(a, b, 0) | differ::<u32>(a, b, len - 4) == 0
+        } else if len >= 2 {
+            differ::<u16>(a, b, 0) | differ::<u16>(a, b, len - 2) == 0
+        } else {
+            len == 0 || *a == *b
         }
     }
 }

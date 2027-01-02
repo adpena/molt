@@ -1136,16 +1136,24 @@ fn emit_leak_breakdown(label: &str, live: u64, limit: u64, allocs: u64, deallocs
 }
 
 /// The first index at which two runs of handles differ bit for bit, or the
-/// shorter length. This is identity, not equality. Plain integers: the compiler
-/// selects the vector form, so no processor feature has to be named or checked.
+/// shorter length. This is identity, not equality. Most tuples are short or
+/// differ at once, so one word at a time serves them. Blocks of four serve the
+/// rest. Plain integers: the compiler selects the vector form, so no processor
+/// feature has to be named or checked.
 pub(super) fn first_handle_mismatch(lhs: &[u64], rhs: &[u64]) -> usize {
     let len = lhs.len().min(rhs.len());
     let (lhs, rhs) = (&lhs[..len], &rhs[..len]);
+    let word_from = |from: usize| {
+        let mut words = lhs[from..].iter().zip(&rhs[from..]);
+        words.position(|(a, b)| a != b).map_or(len, |at| from + at)
+    };
+    if len < 12 || lhs[0] != rhs[0] {
+        return word_from(0);
+    }
     let differs =
         |a: &[u64; 4], b: &[u64; 4]| a.iter().zip(b).fold(0, |bits, (a, b)| bits | (a ^ b)) != 0;
     let blocks = lhs.as_chunks().0.iter().zip(rhs.as_chunks().0);
-    let from = 4 * blocks.take_while(|(a, b)| !differs(a, b)).count();
-    (from..len).find(|&i| lhs[i] != rhs[i]).unwrap_or(len)
+    word_from(4 * blocks.take_while(|(a, b)| !differs(a, b)).count())
 }
 
 #[cfg(test)]
