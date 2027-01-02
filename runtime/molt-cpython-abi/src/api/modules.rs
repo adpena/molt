@@ -162,9 +162,11 @@ unsafe fn new_module(
     if name.is_null() {
         return ptr::null_mut();
     }
-    let name_bytes = unsafe { CStr::from_ptr(name).to_bytes() };
+    let Some(name) = (unsafe { crate::api::strings::c_name(name) }) else {
+        return ptr::null_mut();
+    };
     // SAFETY: hook is initialised by molt-runtime at startup; stubs return 0 if not.
-    let bits = unsafe { allocate(name_bytes.as_ptr(), name_bytes.len()) };
+    let bits = unsafe { allocate(name.as_ptr(), name.len()) };
     if bits == 0 {
         return ptr::null_mut();
     }
@@ -552,11 +554,32 @@ pub unsafe extern "C" fn PyModule_AddObjectRef(
     name: *const c_char,
     value: *mut PyObject,
 ) -> c_int {
-    if module.is_null() || name.is_null() || value.is_null() {
+    // CPython Python/modsupport.c checks the module, the value, then the name.
+    if unsafe { PyModule_Check(module) } == 0 {
+        unsafe {
+            crate::api::errors::PyErr_SetString(
+                (&raw mut crate::abi_types::PyExc_TypeError).cast::<PyObject>(),
+                c"PyModule_AddObjectRef() first argument must be a module".as_ptr(),
+            );
+        }
+        return -1;
+    }
+    if value.is_null() {
+        // The caller passes the result of a call that failed: keep its error.
+        if !module_error_pending() {
+            set_module_system_error(
+                "PyModule_AddObjectRef() must be called with an exception raised if value is NULL",
+            );
+        }
+        return -1;
+    }
+    if name.is_null() {
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return -1;
     }
-    let name_bytes = unsafe { CStr::from_ptr(name).to_bytes() };
+    let Some(name) = (unsafe { crate::api::strings::c_name(name) }) else {
+        return -1;
+    };
     let Some(module_value) = (unsafe { RuntimeValue::acquire(module) }) else {
         return -1;
     };
@@ -567,8 +590,8 @@ pub unsafe extern "C" fn PyModule_AddObjectRef(
     let rc = unsafe {
         (h.module_set_attr)(
             module_value.bits(),
-            name_bytes.as_ptr(),
-            name_bytes.len(),
+            name.as_ptr(),
+            name.len(),
             value_owner.bits(),
         )
     };
