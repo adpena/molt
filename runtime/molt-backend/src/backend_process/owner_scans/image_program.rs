@@ -2395,6 +2395,20 @@ mod tests {
         }
     }
 
+    /// The limit is of the build, and no content of a program sets it. A whole
+    /// build cannot show this: the variable of the limit also bounds the process.
+    #[test]
+    fn a_solve_without_memory_is_a_fault() {
+        let exhausted = Exhausted {
+            table: molt_discovery::flow::room::Table::Cells,
+            table_bytes: 1,
+            request_bytes: None,
+            held_bytes: 1,
+            budget_bytes: Some(1),
+        };
+        assert!(Refusal::Unsealed(Unsealed::Memory(exhausted)).is_fault());
+    }
+
     /// Solve, plan and lower, as a build does.
     fn lowered(app: &mut App, start: Start) -> Lowered<'static> {
         let mut sources = ExecutionSources {

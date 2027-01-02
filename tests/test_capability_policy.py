@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -124,7 +125,9 @@ def test_the_toolchain_step_reads_what_the_compiler_sends_and_no_file(
     from molt.cli.build_toolchain import _capability_policy, _CapabilityInputError
 
     def policy(**sent: object) -> object:
-        return _capability_policy(received_capability_input(json.dumps(sent)))
+        content = json.dumps(sent).encode()
+        digest = hashlib.sha256(content).hexdigest()
+        return _capability_policy(received_capability_input(content, digest))
 
     toml = '[capabilities]\nallow = ["fs"]\n'
     held = [
@@ -148,6 +151,8 @@ def test_the_toolchain_step_reads_what_the_compiler_sends_and_no_file(
             policy(**wrong)
     with pytest.raises(ValueError, match="sent no capability input"):
         policy(path="fs")
+    with pytest.raises(ValueError, match="not the one of its digest"):
+        received_capability_input(b'{"names": ["fs"]}', "0" * 64)
 
 
 def test_a_directory_with_the_name_of_a_capability_hides_no_capability(

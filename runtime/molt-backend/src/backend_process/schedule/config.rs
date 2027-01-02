@@ -16,15 +16,15 @@ use toml::{Table, Value};
 use crate::backend_process::cause_text::as_text;
 
 use super::{
-    BuildFault, BuildProfile, BuildRefusal, BuildRequest, Capabilities, CapabilityInput, Entry,
-    Inputs, Project, StdlibProfile, TargetPython,
+    BuildFault, BuildProfile, BuildRefusal, BuildRequest, Capabilities, CapabilityInput,
+    CapabilityRequest, Entry, InputOwner, Inputs, Project, StdlibProfile, TargetPython,
 };
 
 /// The request and its project's config as one.
 pub(super) struct Settings<'a> {
     /// The Python of the program. None: a cause says why.
     pub(super) python: Option<&'a TargetPython>,
-    pub(super) entry: Option<Entry>,
+    pub(super) entry: Option<(Entry, InputOwner)>,
     /// The physical directory of the project.
     pub(super) project: Option<PathBuf>,
     pub(super) lib_paths: Vec<PathBuf>,
@@ -35,8 +35,7 @@ pub(super) struct Settings<'a> {
     /// The program's file, from `out_dir` or else from the project.
     pub(super) output: Option<PathBuf>,
     pub(super) out_dir: Option<PathBuf>,
-    /// None: those of the toolchain step.
-    pub(super) capabilities: Option<Capabilities>,
+    pub(super) capabilities: CapabilityRequest,
 }
 
 #[derive(Serialize)]
@@ -175,7 +174,7 @@ struct Build {
     build_profile: Option<BuildProfile>,
     output: Option<PathBuf>,
     out_dir: Option<PathBuf>,
-    capabilities: Option<Capabilities>,
+    capabilities: CapabilityRequest,
 }
 
 /// One file while it is read, with the causes that it gives.
@@ -196,15 +195,19 @@ impl<'a> Settings<'a> {
                 Some(name) => named(name),
                 None => pythons.first(),
             },
-            entry: request.entry.clone(),
+            entry: (request.entry.clone()).map(|entry| (entry, InputOwner::Request)),
             project: project(request, inputs),
             lib_paths: request.lib_paths.clone(),
             stdlib_profile: request.stdlib_profile,
             build_profile: request.build_profile,
             output: None,
             out_dir: None,
-            capabilities: (request.capabilities.as_ref())
-                .and_then(|text| Capabilities::named(text, &request.cwd, None, inputs)),
+            capabilities: match &request.capabilities {
+                Some(text) => {
+                    CapabilityRequest::named(text, &request.cwd, InputOwner::Request, inputs)
+                }
+                None => CapabilityRequest::Unasked,
+            },
         };
         let lacks = |asked: &str| BuildFault::Python {
             asked: asked.to_owned(),
@@ -262,7 +265,8 @@ impl<'a> Settings<'a> {
                     }
                 }
             }
-            settings.entry = settings.entry.or(build.entry);
+            let owner = InputOwner::File(reader.file);
+            settings.entry = settings.entry.or(build.entry.map(|entry| (entry, owner)));
             settings
                 .lib_paths
                 .extend(build.lib_paths.into_iter().flatten());
@@ -360,10 +364,8 @@ impl Reader<'_> {
         // Those of each command. The build's own win over them.
         let common = "capabilities";
         if let Some(value) = molt.get(common) {
-            match self.capabilities(project, value) {
-                Ok(held) => build.capabilities = build.capabilities.or(held),
-                Err(cause) => self.refuse(common, cause),
-            }
+            let held = self.capabilities(project, common, value);
+            build.capabilities = build.capabilities.or(held);
         }
         for name in unassigned(molt).filter(|name| *name != common) {
             self.refuse(name, ConfigCause::Unread);
@@ -371,24 +373,22 @@ impl Reader<'_> {
         build
     }
 
-    /// The step of the runtime reads the names. Here is only the form. None: the
-    /// value names a file, and a cause of this build says why it has none.
-    fn capabilities(
-        &mut self,
-        project: &Path,
-        value: &Value,
-    ) -> Result<Option<Capabilities>, ConfigCause> {
+    /// The step of the runtime reads the names. Here is only the form.
+    fn capabilities(&mut self, project: &Path, key: &str, value: &Value) -> CapabilityRequest {
+        let owner = InputOwner::File(self.file.clone());
         let input = match value {
             Value::String(text) => {
-                let file = Some(self.file.as_path());
-                return Ok(Capabilities::named(text, project, file, self.inputs));
+                return CapabilityRequest::named(text, project, owner, self.inputs);
             }
-            Value::Array(_) => CapabilityInput::Names(parse(value).ok_or(ConfigCause::Value)?),
-            Value::Table(policy) => CapabilityInput::Policy(policy.clone()),
-            _ => return Err(ConfigCause::Value),
+            Value::Array(_) => parse(value).map(CapabilityInput::Names),
+            Value::Table(policy) => Some(CapabilityInput::Policy(policy.clone())),
+            _ => None,
         };
-        let file = Some(self.file.clone());
-        Ok(Some(Capabilities { input, file }))
+        let Some(input) = input else {
+            self.refuse(key, ConfigCause::Value);
+            return CapabilityRequest::Lost;
+        };
+        CapabilityRequest::Given(Capabilities { input, owner })
     }
 
     /// `molt.toml` had the build keys in `[build]`, in `[tool.molt.build]`, or
@@ -447,9 +447,10 @@ impl Reader<'_> {
             | Key::BuildDiagnosticsFile
             | Key::DiagnosticsVerbosity
             | Key::BuildDiagnosticsVerbosity => Err(ConfigCause::Caller),
-            Key::Capabilities => self
-                .capabilities(project, value)
-                .map(|capabilities| build.capabilities = capabilities),
+            Key::Capabilities => {
+                build.capabilities = self.capabilities(project, name, value);
+                Ok(())
+            }
             Key::Trusted | Key::Sysroot | Key::SysrootPath => Err(ConfigCause::Toolchain),
             Key::IncludeModules
             | Key::LinkedOutput

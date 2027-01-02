@@ -2847,7 +2847,11 @@ def test_the_compiler_reads_a_capabilities_file_and_its_step_reads_none(
         # No file has this name, so it is the name of a grant.
         assert said(toolchain, "rights") == "denied"
         rights = tmp_path / "rights"
-        rights.write_text("[capabilities]\nallow = ['fs.read']\n", encoding="utf-8")
+        # Linux takes no argument of more than 128 KiB.
+        padding = "# a comment\n" * (200 * 1024 // 12)
+        rights.write_text(
+            f"[capabilities]\nallow = ['fs.read']\n{padding}", encoding="utf-8"
+        )
         assert said(toolchain, "rights") == "read"
         (tmp_path / "wrong.toml").write_text("[", encoding="utf-8")
         (tmp_path / "bytes.toml").write_bytes(b"\xff")
