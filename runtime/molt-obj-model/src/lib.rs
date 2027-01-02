@@ -8,6 +8,10 @@ pub mod argument_diagnostics;
 mod attribute_lookup;
 pub use attribute_lookup::AttributeLookup;
 
+#[cfg(test)]
+#[path = "../../test_support/kernel_cases.rs"]
+mod kernel_cases;
+
 pub mod byte_compare;
 pub mod byte_replace;
 /// The builtin exception layouts are ABI: codegen and the runtime read one table.

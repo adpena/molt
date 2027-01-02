@@ -12,7 +12,7 @@ use std::cmp::Ordering;
 pub(crate) mod builtin_families;
 mod sequence;
 
-use super::ops::{is_float_extended, simd_bytes_eq, simd_find_first_mismatch};
+use super::ops::{first_handle_mismatch, is_float_extended, same_bytes};
 
 pub(crate) fn compare_type_error(
     _py: &PyToken<'_>,
@@ -942,7 +942,7 @@ pub(crate) unsafe fn string_storage_equal(left_bits: u64, right_bits: u64) -> bo
         }
         let len = string_len(left);
         string_len(right) == len
-            && (left == right || simd_bytes_eq(string_bytes(left), string_bytes(right), len))
+            && (left == right || same_bytes(string_bytes(left), string_bytes(right), len))
     }
 }
 

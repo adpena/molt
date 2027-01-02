@@ -810,6 +810,19 @@ pub extern "C" fn __molt_math_seq_snapshot(
     }
 }
 
+#[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_math_tuple_snapshot"))]
+pub extern "C" fn __molt_math_tuple_snapshot(
+    __molt_context: u64,
+    bits: u64,
+    out_ptr: *mut *const u64,
+    out_len: *mut usize,
+) -> i32 {
+    {
+        let _py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
+        unsafe { crate::seq_snapshot_bridge::export_tuple(_py, bits, out_ptr, out_len) }
+    }
+}
+
 #[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_math_list_swap"))]
 pub extern "C" fn __molt_math_list_swap(
     __molt_context: u64,
