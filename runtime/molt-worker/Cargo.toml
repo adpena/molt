@@ -9,7 +9,7 @@ license = "Apache-2.0"
 [dependencies]
 arrow = "60"
 base64 = "0.23"
-chrono = "=0.4.45"
+chrono = "=0.4.46"
 crossbeam-channel = "0.5"
 # Temporary upstream split: tokio-postgres/postgres-protocol are still on
 # fallible-iterator 0.2 while rusqlite is on 0.3.
