@@ -51,10 +51,7 @@ class TestGenerateWorkerInjectionPrevention:
         assert deployment["fixture_metadata"] == payload
         expected_env = payload if isinstance(payload, str) else json.dumps(payload)
         assert deployment["launch"]["environment"]["FIXTURE_VALUE"] == expected_env
-        assert (
-            deployment["launch"]["environment"]["MOLT_CAPABILITIES"]
-            == "random,time.wall"
-        )
+        assert deployment["launch"]["environment"]["MOLT_CAPABILITIES"] == ""
         assert deployment["launch"]["environment"]["MOLT_CAPABILITY_TIER"] == "none"
 
     def test_single_quotes_escaped(self, tmp_path):

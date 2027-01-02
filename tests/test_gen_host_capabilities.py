@@ -284,7 +284,7 @@ def test_literal_runtime_audit_relations_are_registry_owned() -> None:
         assert capabilities == registered[operation]
 
 
-def test_generated_split_worker_starts_from_the_base_grants(tmp_path: Path) -> None:
+def test_generated_split_worker_is_default_deny(tmp_path: Path) -> None:
     from molt.cli.wasm import _generate_split_worker_js
     from tests.test_generate_worker import _observe_generated_worker_environment
     from tests.wasm_module_fixtures import with_execution_context_abi
@@ -299,7 +299,7 @@ def test_generated_split_worker_starts_from_the_base_grants(tmp_path: Path) -> N
     observed = _observe_generated_worker_environment(
         tmp_path, source, mode="split", deployment=deployment
     )
-    assert observed["MOLT_CAPABILITIES"] == "random,time.wall"
+    assert observed["MOLT_CAPABILITIES"] == ""
     assert observed["MOLT_CAPABILITY_TIER"] == "none"
     assert observed["MOLT_EXECUTION_TARGET"] == "cloudflare"
     assert set(observed) == {

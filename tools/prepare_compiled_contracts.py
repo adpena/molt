@@ -33,7 +33,10 @@ from molt.cargo_execution_policy import proof_command_timeout_seconds  # noqa: E
 from molt.cli.build_inputs import _collect_env_overrides  # noqa: E402
 from molt.cli.env_paths import _base_env, _compiler_child_env  # noqa: E402
 from molt.cli.project_roots import _find_project_root  # noqa: E402
-from molt.cli.script_commands import _apply_run_capability_policy  # noqa: E402
+from molt.cli.script_commands import (  # noqa: E402
+    _apply_run_capability_policy,
+    _caller_grants,
+)
 from molt.cli.wrapper_build import _parse_wrapper_build_contract_payload  # noqa: E402
 from molt.process_environment import ProcessEnvironment, ProcessEnvironmentBuilder  # noqa: E402
 from molt.dx import artifact_root  # noqa: E402
@@ -74,6 +77,7 @@ def run_build_environment(
     selected_overrides = ProcessEnvironmentBuilder(overrides)
     selected_overrides.update(_collect_env_overrides(str(source)))
     environment.update(selected_overrides)
+    caller_grants = _caller_grants(environment)
     error = _apply_run_capability_policy(
         environment,
         capabilities=None,
@@ -83,7 +87,7 @@ def run_build_environment(
     if error is not None:
         raise ValueError(error)
     return project_root, _compiler_child_env(
-        ProcessEnvironment(environment),
+        ProcessEnvironment(environment).updated(caller_grants),
         molt_root=compiler_root,
         overrides=selected_overrides,
     )

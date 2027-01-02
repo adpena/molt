@@ -154,6 +154,40 @@ def _wasm_node_runner(molt_root: Path) -> Path:
     return wasm_root / "run_wasm.js"
 
 
+def _caller_grants(env: Mapping[str, str]) -> dict[str, str]:
+    """The grants that the caller selected, before any policy joins them.
+
+    `run` resolves its policy into ``env`` for the program. The build resolves the
+    same policy from the same flags, so it has to start from these grants too.
+    """
+    return {
+        "MOLT_CAPABILITY_TIER": env.get(
+            "MOLT_CAPABILITY_TIER", DEFAULT_CAPABILITY_TIER
+        ),
+        "MOLT_CAPABILITIES": env.get("MOLT_CAPABILITIES", ""),
+    }
+
+
+def _policy_build_args(
+    *,
+    capability_manifest: str | None,
+    require_signed_manifest: bool,
+    audit_log: str | None,
+    io_mode: str | None,
+) -> list[str]:
+    """The policy flags of `run` for its build, which has another directory."""
+    args: list[str] = []
+    if capability_manifest is not None:
+        args += ["--capability-manifest", str(Path(capability_manifest).absolute())]
+    if require_signed_manifest:
+        args.append("--require-signed-manifest")
+    if audit_log is not None:
+        args += ["--audit-log", audit_log]
+    if io_mode is not None:
+        args += ["--io-mode", io_mode]
+    return args
+
+
 def _apply_run_capability_policy(
     env: ProcessEnvironmentBuilder,
     *,
@@ -274,6 +308,14 @@ def _run_script_cross(
         return _fail(str(exc), json_output, command="run")
     if trusted:
         env["MOLT_CAPABILITY_TIER"] = MAXIMUM_BUILTIN_CAPABILITY_TIER
+    caller_grants = _caller_grants(env)
+    # The caller's own build arguments come last, so they win.
+    build_args[:0] = _policy_build_args(
+        capability_manifest=capability_manifest,
+        require_signed_manifest=require_signed_manifest,
+        audit_log=audit_log,
+        io_mode=io_mode,
+    )
     capability_error = _apply_run_capability_policy(
         env,
         capabilities=capabilities,
@@ -319,7 +361,9 @@ def _run_script_cross(
             file_path=file_path,
             module=module,
             build_args=build_args,
-            env=_compiler_child_env(env, molt_root=molt_root, overrides=overrides),
+            env=_compiler_child_env(
+                env.updated(caller_grants), molt_root=molt_root, overrides=overrides
+            ),
             project_root=project_root,
             json_output=json_output,
             command="run",
@@ -597,6 +641,14 @@ def run_script(
         return _fail(str(exc), json_output, command="run")
     if trusted:
         env["MOLT_CAPABILITY_TIER"] = MAXIMUM_BUILTIN_CAPABILITY_TIER
+    caller_grants = _caller_grants(env)
+    # The caller's own build arguments come last, so they win.
+    build_args[:0] = _policy_build_args(
+        capability_manifest=capability_manifest,
+        require_signed_manifest=require_signed_manifest,
+        audit_log=audit_log,
+        io_mode=io_mode,
+    )
     capability_error = _apply_run_capability_policy(
         env,
         capabilities=capabilities,
@@ -638,7 +690,9 @@ def run_script(
             file_path=file_path,
             module=module,
             build_args=build_args,
-            env=_compiler_child_env(env, molt_root=molt_root, overrides=overrides),
+            env=_compiler_child_env(
+                env.updated(caller_grants), molt_root=molt_root, overrides=overrides
+            ),
             project_root=project_root,
             json_output=json_output,
             command="run",
@@ -909,6 +963,7 @@ def compare(
         env.update(_build_inputs._collect_env_overrides(file_path))
     if trusted:
         env["MOLT_CAPABILITY_TIER"] = MAXIMUM_BUILTIN_CAPABILITY_TIER
+    caller_grants = _caller_grants(env)
     if capabilities is not None:
         resolved_input = parse_capability_input(capabilities)
         if resolved_input.errors:
@@ -918,7 +973,12 @@ def compare(
                 command="compare",
             )
         if resolved_input.policy is not None:
-            env.update(CapabilityManifest().to_env_vars(resolved_input.policy))
+            env.update(
+                CapabilityManifest().to_env_vars(
+                    resolved_input.policy,
+                    tier=caller_grants["MOLT_CAPABILITY_TIER"].strip().casefold(),
+                )
+            )
 
     env = ProcessEnvironment(env)
     requested_python_selector = python_exe
@@ -1055,7 +1115,7 @@ def compare(
             build_cmd.append(file_path)
         build_res = _run_command_timed(
             build_cmd,
-            env=env,
+            env=env.updated(caller_grants),
             cwd=project_root,
             verbose=verbose,
             capture_output=True,

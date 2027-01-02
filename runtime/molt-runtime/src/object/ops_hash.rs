@@ -101,7 +101,7 @@ fn fatal_hash_seed_unavailable() -> ! {
 
 fn fatal_hash_seed_capability_denied() -> ! {
     eprintln!("Fatal Python error: PYTHONHASHSEED=random requires the 'random' capability");
-    eprintln!("Grant MOLT_CAPABILITIES=random or select MOLT_CAPABILITY_TIER=full.");
+    eprintln!("Grant MOLT_CAPABILITIES=random or select MOLT_CAPABILITY_TIER=base.");
     std::process::exit(1);
 }
 

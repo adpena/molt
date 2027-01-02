@@ -301,10 +301,6 @@ class CapabilityManifest(CapabilityPolicy):
         tier_grants = capabilities_for_tier(tier)
         if tier_grants is None:
             raise ManifestError(f"unknown capability tier {tier!r}")
-        # The list below is complete. Another tier beside it would return to the
-        # program what the policy denies. The maximum tier also marks trust.
-        if tier != MAXIMUM_BUILTIN_CAPABILITY_TIER:
-            tier = EXPLICIT_CAPABILITY_TIER
         selected_policy = self if policy is None else policy
         combined_policy = merge_capability_policies(
             CapabilityPolicy(allow=list(tier_grants)), selected_policy
@@ -313,6 +309,11 @@ class CapabilityManifest(CapabilityPolicy):
         grants = resolve_capability_policy(combined_policy)
         if grants.errors:
             raise ManifestError("; ".join(grants.errors))
+        # This list is complete. Another tier beside it would return to the program
+        # what the policy denies. The maximum tier also marks a trusted program,
+        # and a program with a denied capability is not one.
+        if tier != MAXIMUM_BUILTIN_CAPABILITY_TIER or grants.denied:
+            tier = EXPLICIT_CAPABILITY_TIER
         mounts = tuple(
             ResolvedVirtualMount(
                 path=mount.path,

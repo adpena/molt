@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -219,7 +220,7 @@ def test_run_cli_and_manifest_grants_form_one_explicit_runtime_policy(
     assert env["MOLT_CAPABILITIES"] == ",".join(expected)
 
 
-@pytest.mark.parametrize("tier", ["base", "safe", "standard"])
+@pytest.mark.parametrize("tier", ["base", "safe", "standard", "full"])
 def test_no_tier_returns_a_denied_capability(tier: str) -> None:
     """The runtime adds the grants of the tier to the list, so the list of a
     resolved policy goes with the empty tier, also after a second resolution."""
@@ -234,6 +235,59 @@ def test_no_tier_returns_a_denied_capability(tier: str) -> None:
         seen = {*grants, *sent["MOLT_CAPABILITIES"].split(",")}
         assert "time.wall" not in seen
         assert "random" in seen
+
+
+@pytest.mark.parametrize("command", ["run", "compare"])
+@pytest.mark.parametrize("tier", [None, "safe"])
+def test_the_build_of_a_run_starts_from_the_grants_of_the_caller(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str, tier: str | None
+) -> None:
+    """`run` gave its build the resolved tier `none` and the policy flag too, so
+    the built program had the flag alone: no clock, and no tier of the caller."""
+    from types import SimpleNamespace
+
+    from molt.cli import script_commands
+
+    for name in ("MOLT_CAPABILITY_TIER", "MOLT_CAPABILITIES"):
+        monkeypatch.delenv(name, raising=False)
+    if tier is not None:
+        monkeypatch.setenv("MOLT_CAPABILITY_TIER", tier)
+    source = tmp_path / "program.py"
+    source.write_text("pass\n", encoding="utf-8")
+    manifest = tmp_path / "policy.toml"
+    manifest.write_text('[capabilities]\nallow = ["env.read"]\n', encoding="utf-8")
+    seen: dict[str, object] = {}
+
+    def wrapper(**kwargs: object) -> tuple[None, float, int]:
+        seen.update(kwargs)
+        return None, 0.0, 71
+
+    def timed(build: list[str], **kwargs: object) -> object:
+        seen.update(kwargs, build_args=build)
+        return SimpleNamespace(returncode=71, stdout="", stderr="", elapsed_s=0.0)
+
+    monkeypatch.setattr(script_commands, "_run_wrapper_build", wrapper)
+    monkeypatch.setattr(script_commands, "_run_command_timed", timed)
+    if command == "run":
+        status = script_commands.run_script(
+            str(source),
+            None,
+            [],
+            capabilities=["net.connect"],
+            capability_manifest=str(manifest),
+        )
+        assert status == 71
+    else:
+        script_commands.compare(
+            str(source), None, None, [], capabilities=["net.connect"]
+        )
+    env, args = seen["env"], seen["build_args"]
+    assert isinstance(env, Mapping) and isinstance(args, list)
+    assert env["MOLT_CAPABILITY_TIER"] == (tier or "base")
+    assert env["MOLT_CAPABILITIES"] == ""
+    assert args[args.index("--capabilities") + 1] == "net.connect"
+    if command == "run":
+        assert args[args.index("--capability-manifest") + 1] == str(manifest)
 
 
 def test_trusted_tier_composes_with_explicit_grants_and_policy_overrides() -> None:

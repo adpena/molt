@@ -3,8 +3,8 @@
 // Do not edit; run python tools/gen_wasm_host_test_launch.py --write.
 
 //! The deployment launch transport for host test manifests: the deny
-//! policy's `launch`, which every deployment compiled without a
-//! capability grant carries. Unit tests include this file by path and
+//! policy's `launch`, which every deployment of the empty tier
+//! carries. Unit tests include this file by path and
 //! integration tests through `support`.
 
 /// `launch.environment` of a deny-policy deployment.

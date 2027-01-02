@@ -59,7 +59,9 @@ def wasm_execution_launch(
 ) -> dict[str, object]:
     """Fixture transport with explicit grants, defaulting to the deny policy."""
     return wasm_execution_manifest_launch(
-        policy if policy is not None else resolve_runtime_policy_from_env({})
+        policy
+        if policy is not None
+        else resolve_runtime_policy_from_env({"MOLT_CAPABILITY_TIER": "none"})
     )
 
 

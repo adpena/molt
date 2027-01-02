@@ -28,7 +28,6 @@ bind_repository_imports(__file__)
 
 from molt.dx import scratch_dir  # noqa: E402
 from molt.exact_json import ExactJsonError, loads_exact  # noqa: E402
-from molt._host_capabilities_generated import EXPLICIT_CAPABILITY_TIER  # noqa: E402
 from molt.file_publication import is_link_like  # noqa: E402
 from molt.toolchain_identity import (  # noqa: E402
     StableRegularFileIdentity,
@@ -699,7 +698,6 @@ def run_differential_suites(
     env = _profile_environment(build_profile, backend=coordinate.backend)
     env["MOLT_DIFF_RESULTS_JSONL"] = str(results_path)
     env["MOLT_DIFF_PYTHON"] = sys.executable
-    env["MOLT_CAPABILITY_TIER"] = EXPLICIT_CAPABILITY_TIER
     env.pop("MOLT_DIFF_CAPABILITIES", None)
     env.pop("MOLT_CAPABILITIES", None)
     cmd = [
