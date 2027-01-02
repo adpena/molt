@@ -554,7 +554,26 @@ pub unsafe extern "C" fn PyModule_AddObjectRef(
     name: *const c_char,
     value: *mut PyObject,
 ) -> c_int {
-    if module.is_null() || name.is_null() || value.is_null() {
+    // CPython Python/modsupport.c checks the module, the value, then the name.
+    if unsafe { PyModule_Check(module) } == 0 {
+        unsafe {
+            crate::api::errors::PyErr_SetString(
+                (&raw mut crate::abi_types::PyExc_TypeError).cast::<PyObject>(),
+                c"PyModule_AddObjectRef() first argument must be a module".as_ptr(),
+            );
+        }
+        return -1;
+    }
+    if value.is_null() {
+        // The caller passes the result of a call that failed: keep its error.
+        if !module_error_pending() {
+            set_module_system_error(
+                "PyModule_AddObjectRef() must be called with an exception raised if value is NULL",
+            );
+        }
+        return -1;
+    }
+    if name.is_null() {
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return -1;
     }

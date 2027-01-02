@@ -77,7 +77,7 @@ pub unsafe extern "C" fn PyImport_ImportModule(name: *const c_char) -> *mut PyOb
     let Some(name) = (unsafe { crate::api::strings::c_name(name) }) else {
         return ptr::null_mut();
     };
-    crate::capi_trace::trace_call("PyImport_ImportModule", Some(name));
+    crate::capi_trace::trace_call("PyImport_ImportModule", Some(&name));
     unsafe { import_module_bytes(name.as_bytes()) }
 }
 
