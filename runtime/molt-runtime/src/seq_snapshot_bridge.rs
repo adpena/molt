@@ -80,6 +80,12 @@ pub(crate) unsafe fn export_tuple(
     let Some(tuple) = crate::object::tuple_storage::TupleStorage::from_bits(py, bits) else {
         return 0;
     };
+    if let Some(ptr) = tuple.managed() {
+        return match unsafe { export(py, ptr, out_ptr, out_len) } {
+            0 => -1,
+            _ => 1,
+        };
+    }
     let Some(len) = tuple.len() else { return -1 };
     let mut items = molt_runtime_core::RuntimeValueCollection::with_capacity(py.core_token(), len);
     for index in 0..len {

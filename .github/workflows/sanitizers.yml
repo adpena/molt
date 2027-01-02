@@ -16,8 +16,8 @@ name: Sanitizers
 #   AddressSanitizer (backend lib tests):
 #     RUSTFLAGS='-Zsanitizer=address' RUSTDOCFLAGS='-Zsanitizer=address' \
 #     cargo +nightly-2026-09-29 test -p molt-backend --lib --target <triple> -Zbuild-std
-#   Miri (NaN-boxing object model):
-#     cargo +nightly-2026-09-29 miri test -p molt-lang-obj-model --lib
+#   Miri (object model and text storage):
+#     cargo +nightly-2026-09-29 miri test -p molt-lang-obj-model -p molt-text-storage --lib
 #
 # Feasibility notes (see the hardening-wave baton):
 #   * ASan + -Zbuild-std: WORKS on aarch64-apple-darwin and x86_64 Linux.
@@ -93,9 +93,9 @@ jobs:
         uses: ./.github/actions/save-cargo-cache
 
   miri-obj-model:
-    name: Miri (NaN-boxing object model)
+    name: Miri (object model and text storage)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -118,7 +118,7 @@ jobs:
           mkdir -p "$scratch"
           printf 'TMPDIR=%s\nMOLT_DIFF_TMPDIR=%s\n' "$scratch" "$scratch" >> "$GITHUB_ENV"
 
-      - name: Miri — obj-model lib unit tests
+      - name: Miri — obj-model and text-storage lib unit tests
         # Permissive provenance: molt's NaN-boxing recovers TAG_PTR values via
         # exposed provenance by design; explicit registry membership does not
         # govern object decoding. Strict provenance is intentionally NOT enabled.
@@ -126,7 +126,7 @@ jobs:
           RUST_NIGHTLY: ${{ steps.project.outputs.rust-toolchain }}
         run: |
           python3 tools/guarded_exec.py --prefix MOLT_TEST_SUITE -- \
-            cargo "+$RUST_NIGHTLY" miri test -p molt-lang-obj-model --lib
+            cargo "+$RUST_NIGHTLY" miri test -p molt-lang-obj-model -p molt-text-storage --lib
 
       - name: Miri — obj-model NaN-boxing property tests
         env:

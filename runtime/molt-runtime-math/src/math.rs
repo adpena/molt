@@ -1746,12 +1746,13 @@ pub fn molt_math_dist_attached_body(
     molt_runtime_core::with_attached_entry!(_py, _py, {
         // CPython takes both points first, then compares their lengths, then
         // converts the coordinates in pairs.
-        let Some(p) = tuple_items(_py, p_bits) else {
+        let Some(p) = TupleItems::read(_py, p_bits) else {
             return MoltObject::none().bits();
         };
-        let Some(q) = tuple_items(_py, q_bits) else {
+        let Some(q) = TupleItems::read(_py, q_bits) else {
             return MoltObject::none().bits();
         };
+        let (p, q) = (p.bits(), q.bits());
         if p.len() != q.len() {
             return raise_exception::<_>(
                 _py,
@@ -1760,7 +1761,7 @@ pub fn molt_math_dist_attached_body(
             );
         }
         let mut differences: Vec<f64> = Vec::with_capacity(p.len());
-        for (&p, &q) in p.as_bits_slice().iter().zip(q.as_bits_slice()) {
+        for (&p, &q) in p.iter().zip(q) {
             let Some(p) = float_as_double(_py, p) else {
                 return MoltObject::none().bits();
             };
@@ -2222,20 +2223,28 @@ fn collect_values_vec<'py>(
     }
 }
 
-/// The items of a tuple, or of `tuple(value)`. A tuple subclass gives the items
-/// that it stores, and its `__iter__` does not run (`PyTuple_Check`).
-fn tuple_items<'py>(
-    _py: &'py PyToken,
-    bits: u64,
-) -> Option<molt_runtime_core::RuntimeValueCollection<'py>> {
-    let Some(items) = tuple_snapshot(_py, bits).ok()? else {
-        return collect_values_vec(_py, bits);
-    };
-    let mut out = molt_runtime_core::RuntimeValueCollection::with_capacity(_py, items.len());
-    for &item in items.iter() {
-        out.push(OwnedRuntimeValue::retain(_py, item));
+/// The items of `tuple(value)`, each with one reference that this owns.
+enum TupleItems<'py> {
+    Stored(OwnedBridgeHandleSnapshot<'py>),
+    Iterated(molt_runtime_core::RuntimeValueCollection<'py>),
+}
+
+impl<'py> TupleItems<'py> {
+    /// A tuple subclass gives the items that it stores, and its `__iter__` does
+    /// not run (`PyTuple_Check`).
+    fn read(py: &'py PyToken, bits: u64) -> Option<Self> {
+        Some(match tuple_snapshot(py, bits).ok()? {
+            Some(items) => Self::Stored(items),
+            None => Self::Iterated(collect_values_vec(py, bits)?),
+        })
     }
-    Some(out)
+
+    fn bits(&self) -> &[u64] {
+        match self {
+            Self::Stored(items) => items,
+            Self::Iterated(items) => items.as_bits_slice(),
+        }
+    }
 }
 
 fn statistics_sorted_values(_py: &PyToken, data_bits: u64) -> Option<u64> {

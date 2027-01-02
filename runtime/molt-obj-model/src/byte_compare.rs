@@ -22,7 +22,7 @@ pub fn compare_bytes(left: &[u8], right: &[u8]) -> Ordering {
 /// kernel names its processor feature, and rustc then refuses an intrinsic above
 /// it.
 #[inline]
-fn first_difference(a: &[u8], b: &[u8]) -> usize {
+pub fn first_difference(a: &[u8], b: &[u8]) -> usize {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: the processor has AVX2.
