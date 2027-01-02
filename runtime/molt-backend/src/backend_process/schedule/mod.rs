@@ -74,7 +74,7 @@ struct BuildRequest {
     /// Without one, the project's config or else the receipt names it.
     stdlib_profile: Option<StdlibProfile>,
     /// The text that the caller's user gave: names, or the path of a manifest
-    /// from `cwd`, which has a separator. Without one, the project's config or else the receipt has them.
+    /// from `cwd`. Without one, the project's config or else the receipt has them.
     capabilities: Option<String>,
     /// The directory in which a build keeps what a later one can reuse.
     store: PathBuf,
@@ -302,25 +302,38 @@ pub(super) struct Capabilities {
 }
 
 impl Capabilities {
-    /// A text with a separator is the path of a manifest, and any other text is
-    /// names: no name of a capability has a separator. `file` has the text, or
-    /// else the request.
+    /// A text names a manifest if a file is there, or if it can only be a path: no
+    /// name of a capability has a separator. `file` has the text, or else the
+    /// request.
     fn named(text: &str, base: &Path, file: Option<&Path>, inputs: &mut Inputs) -> Option<Self> {
-        if !text.contains(std::path::is_separator) {
-            let names = text.split(|c: char| c == ',' || c.is_whitespace());
-            let names = names.filter(|name| !name.is_empty()).map(str::to_owned);
-            return Some(Self {
-                input: CapabilityInput::Names(names.collect()),
-                file: file.map(Path::to_owned),
-            });
-        }
         let path = base.join(text);
-        let content = match inputs.reads.read(&path) {
-            Host::Absent => {
+        let is_path = text.contains(std::path::is_separator);
+        let place = match inputs.reads.look(&path) {
+            Host::Absent => None,
+            place => Some(inputs.answer(place)?),
+        };
+        let content = match place.map(|place| place.kind) {
+            // A directory can have the name of a capability.
+            None | Some(Kind::Directory) if !is_path => {
+                let names = text.split(|c: char| c == ',' || c.is_whitespace());
+                let names = names.filter(|name| !name.is_empty()).map(str::to_owned);
+                return Some(Self {
+                    input: CapabilityInput::Names(names.collect()),
+                    file: file.map(Path::to_owned),
+                });
+            }
+            None => {
                 inputs.faults.push(BuildFault::MissingRoot(path));
                 return None;
             }
-            content => inputs.answer(content)?,
+            // A file that goes away after the look is a fault, and no name.
+            Some(_) => match inputs.reads.read(&path).required(&path) {
+                Ok(content) => content,
+                Err(fault) => {
+                    inputs.faults.push(BuildFault::Host(fault));
+                    return None;
+                }
+            },
         };
         let json = path
             .extension()

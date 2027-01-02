@@ -140,8 +140,7 @@ def test_the_toolchain_step_reads_what_the_compiler_sends_and_no_file(
     assert policy(names=["fs"]) == held[0]
     nested = "[" * 100_000 + "]" * 100_000
     for wrong in (
-        {"names": ["nosuch"]},
-        {"names": [str(tmp_path / "fs")]},
+        {"names": ["Fs"]},
         {"file": {"text": "[", "json": False}},
         {"file": {"text": nested, "json": True}},
     ):

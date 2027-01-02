@@ -219,9 +219,10 @@ fn site_directories(
             }
             // CPython leaves a name of nothing out of `sys.path`.
             match inputs.look(&packages.join(line)) {
-                Some(Place { physical, kind }) if kind == Kind::Directory => {
-                    directories.push(physical);
-                }
+                Some(Place {
+                    physical,
+                    kind: Kind::Directory,
+                }) => directories.push(physical),
                 Some(Place { physical, .. }) => {
                     inputs.refusals.push(BuildRefusal::PathEntry(physical));
                 }

@@ -169,10 +169,9 @@ Alternatively, use a manifest file:
   }
 }
 ```
-`molt build --capabilities ./profile.json main.py`
+`molt build --capabilities profile.json main.py`
 
 Notes:
-- Give the path of a file with a separator. A text without one is names.
 - `allow` accepts explicit capability tokens or built-in profiles (e.g. `net`, `fs`).
 - Profiles expand first; `deny` then removes exact capabilities from the global allowlist.
 - `effects` is an allowlist for package effect annotations.

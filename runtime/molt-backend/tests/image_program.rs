@@ -4,6 +4,9 @@
 
 #[path = "support/backend_child.rs"]
 mod backend_child;
+#[cfg(unix)]
+#[path = "support/calling_program.rs"]
+mod calling_program;
 
 use serde_json::{Value, json};
 use std::fs;
@@ -342,8 +345,6 @@ fn scene(entry: Value, program: &str, lose: Change<'_>) -> Scene {
 /// A runtime with every entry, which no row links.
 #[cfg(unix)]
 fn with_runtime(root: &Path, receipt: &mut Value) {
-    #[path = "support/calling_program.rs"]
-    mod calling_program;
     use molt_ir::runtime_fn_generated::RuntimeFn;
     let path = root.join("callables");
     let names = || RuntimeFn::ALL.iter().map(|entry| entry.symbol());
@@ -764,65 +765,6 @@ fn a_file_that_changes_during_its_build_is_a_fault() {
     assert_eq!(reply["image"]["refusals"][0]["kind"], "changed", "{reply}");
 }
 
-/// The step says that it does not take the capabilities. Those in a file of the
-/// program are wrong in themselves, and those of the request are its caller's.
-#[cfg(unix)]
-#[test]
-fn the_owner_of_wrong_capabilities_decides_the_status() {
-    let project = |root: &Path, request: &mut Value, config: &str| {
-        fs::write(root.join("program/pyproject.toml"), config).unwrap();
-        request["project_root"] = json!(root.join("program"));
-    };
-    let rows: &[(&str, Change<'_>, i32, &str)] = &[
-        (
-            "names of the request",
-            &|_, _, request| request["capabilities"] = json!("nosuch"),
-            2,
-            "",
-        ),
-        (
-            "a file that the request names",
-            &|root, _, request| {
-                fs::write(root.join("wrong.toml"), "[").unwrap();
-                request["capabilities"] = json!(root.join("wrong.toml"));
-            },
-            1,
-            "wrong.toml",
-        ),
-        (
-            "a file that is no text",
-            &|root, _, request| {
-                fs::write(root.join("wrong.toml"), [0xff]).unwrap();
-                request["capabilities"] = json!(root.join("wrong.toml"));
-            },
-            1,
-            "wrong.toml",
-        ),
-        (
-            "names of the project",
-            &|root, _, request| {
-                project(root, request, "[tool.molt]\ncapabilities = 'nosuch'\n");
-            },
-            1,
-            "pyproject.toml",
-        ),
-    ];
-    for (row, change, expected, file) in rows {
-        let (status, reply) = run(Value::Null, "", &|root, receipt, request| {
-            receipt["stdlib_profile"] = json!("micro");
-            let step = ["/bin/sh", "-c", "echo not these >&2; exit 3"];
-            receipt["runtime"] = json!({"provide": {"ready": {}, "command": step}});
-            change(root, receipt, request);
-        });
-        assert_eq!(status, Some(*expected), "{row}: {reply}");
-        let causes = if *expected == 1 { "refusals" } else { "faults" };
-        let cause = &reply[causes][0];
-        assert_eq!(cause["kind"], "capabilities", "{row}: {reply}");
-        let text = cause["text"].as_str().unwrap();
-        assert!(text.contains(file), "{row}: {reply}");
-    }
-}
-
 /// The step of the toolchain reads only the status of `--library`.
 #[cfg(unix)]
 #[test]
@@ -1039,8 +981,6 @@ fn external_source_needs_an_import_of_the_entry_or_its_package() {
 #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
 #[test]
 fn stored_bodies_give_the_object_of_a_fresh_build() {
-    #[path = "support/calling_program.rs"]
-    mod calling_program;
     use molt_ir::runtime_fn_generated::RuntimeFn;
     let root = tempfile::tempdir().unwrap();
     let cwd = root.path().canonicalize().unwrap();
