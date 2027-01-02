@@ -190,6 +190,20 @@ unsafe fn unicode_from_utf8_bytes(bytes: &[u8]) -> *mut PyObject {
     }
 }
 
+/// The text of a C name that goes to the runtime. A name that is not UTF-8
+/// raises `UnicodeDecodeError`, as `PyUnicode_FromString` does in CPython. The
+/// result owns its text: user code that runs later can free the C string.
+pub(crate) unsafe fn c_name(name: *const c_char) -> Option<String> {
+    let bytes = unsafe { CStr::from_ptr(name) }.to_bytes();
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Some(text.to_owned()),
+        Err(error) => {
+            unsafe { raise_utf8_decode_error(bytes, error) };
+            None
+        }
+    }
+}
+
 /// Set an exception of type `exc` with a runtime-formatted message.
 unsafe fn set_exc(exc: *mut PyObject, msg: &str) {
     unsafe { crate::api::errors::set_python_error_bytes(exc, msg.as_bytes()) };
