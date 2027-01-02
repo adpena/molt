@@ -1239,11 +1239,7 @@ impl<'t> Emitter<'t> {
             // A nested cleanup can propagate its pending exception to any
             // enclosing suite. Include the original edge before cleanup.
             for join in &mut self.protected_homes {
-                join.include(if self.writable_frame {
-                    &[]
-                } else {
-                    &self.homes
-                });
+                join.include(&self.homes);
             }
         }
         op.source_line = pos.map(|p| p.line).or(self.current_line).map(i64::from);

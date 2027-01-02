@@ -2014,9 +2014,19 @@ mod tests {
         );
         assert!(has(&deleted, OpKind::Missing));
         let message = "def identity(item):\n    assert item, (x := 1)\n    return x\n";
+        let suite = "def identity(item):\n    try:\n        x = item()\n    except E:\n        pass\n    return ";
         for exposed in [false, true] {
             let conditional = compile(15, exposed, message);
             assert!(has(&conditional, OpKind::Missing));
+            // The suite can end before its store, never without the parameter.
+            assert!(has(
+                &compile(15, exposed, &format!("{suite}x\n")),
+                OpKind::Missing
+            ));
+            assert!(!has(
+                &compile(15, exposed, &format!("{suite}item\n")),
+                OpKind::Missing
+            ));
         }
         assert_eq!(
             read_only.into_fragment(OPEN_IMPORTS, &[], true).err(),
