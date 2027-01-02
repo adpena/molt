@@ -1784,7 +1784,7 @@ class _ShardJudge:
     stop_admission: Callable[[], None]
 
 
-_WORKER_TIR: compat_backends.TirCorpus | None = None
+_WORKER_IMAGE: compat_backends.ImageCorpus | None = None
 
 
 def _diff_worker(
@@ -1810,7 +1810,7 @@ def _diff_worker(
             targets=targets,
             target_python=target_python,
             item_budget=item_budget and item_budget.on_admitted_time(),
-            tir_reference=_WORKER_TIR,
+            image_corpus=_WORKER_IMAGE,
             compiler_frontend=compiler_frontend,
         )
     return {
@@ -1829,32 +1829,34 @@ def _diff_worker(
 def _install_worker_state(
     suite_stop: object,
     live: bool = False,
-    judge: _ShardJudge | None = None,
+    image: _ShardJudge | compat_backends.ImageCorpus | None = None,
     jobs: int = 1,
 ) -> None:
     """Bind stop custody and the admitted jobs, and preserve stdout before item
     capture redirects it."""
-    global _WORKER_DIAGNOSTIC_STDOUT, _WORKER_TIR
+    global _WORKER_DIAGNOSTIC_STDOUT, _WORKER_IMAGE
     _WORKER_DIAGNOSTIC_STDOUT = sys.stdout if live else None
     compat_backends.bind_suite_stop(suite_stop)
     compat_backends.bind_suite_jobs(jobs)
     _install_worker_orphan_guard()
     from multiprocessing.util import Finalize
 
-    if judge is not None:
+    if isinstance(image, compat_backends.ImageCorpus):
+        _WORKER_IMAGE = image
+    elif image is not None:
         resources = contextlib.ExitStack()
-        _WORKER_TIR = resources.enter_context(
+        _WORKER_IMAGE = resources.enter_context(
             tir_corpus(
-                judge.products, judge.policy, stop_admission=judge.stop_admission
+                image.products, image.policy, stop_admission=image.stop_admission
             )
         )
-        with judge.active.get_lock():
-            judge.active.value += 1
+        with image.active.get_lock():
+            image.active.value += 1
 
         def close() -> None:
             resources.close()
-            with judge.active.get_lock():
-                judge.active.value -= 1
+            with image.active.get_lock():
+                image.active.value -= 1
 
         # Multiprocessing workers exit via their own finalizer stack.
         # The parent refuses an unclosed runtime even on a clean pool exit.
@@ -1942,7 +1944,7 @@ def _diff_run_single(
     item_budget: compat_backends.ItemBudget | None = None,
     *,
     compiler_frontend: compat_backends.CompilerFrontend | None = None,
-    tir_reference: compat_backends.TirCorpus | None = None,
+    image_corpus: compat_backends.ImageCorpus | None = None,
     build_only: bool = False,
     first_run: FirstRun | None = None,
 ) -> dict[str, object]:
@@ -1960,7 +1962,7 @@ def _diff_run_single(
             targets=targets,
             target_python=target_python,
             item_budget=item_budget and item_budget.on_admitted_time(),
-            tir_reference=tir_reference,
+            image_corpus=image_corpus,
             compiler_frontend=compiler_frontend,
             first_run=first_run,
         )
@@ -3630,11 +3632,13 @@ class _ReplayDeadline(_InterruptedReplay):
 
 
 @contextlib.contextmanager
-def tir_products(
+def image_programs(
     programs: Iterable[str] | None = None,
     frontend: compat_backends.CompilerFrontend | None = None,
-) -> Generator[TirProducts, None, None]:
-    """Build the judge and the toolchains that these programs select.
+    *,
+    build_profile: str,
+) -> Generator[compat_backends.ImageCorpus, None, None]:
+    """Make the toolchains that these programs select, and the compiled library.
 
     Without a list, the programs are generated later and declare nothing."""
     env = os.environ.copy()
@@ -3661,15 +3665,28 @@ def tir_products(
             continue  # The program reports its own invalid metadata.
         keys.add(image_route.ToolchainKey.select(item, _diff_capabilities(item)))
     started = time.monotonic()
-    with image_route.toolchains(keys, python, env) as toolchains:
-        ready = time.monotonic()
-        judge = build_tir_reference()
+    with image_route.toolchains(keys, python, env, build_profile) as toolchains:
         _emit_line(
-            f"[TIR] toolchains={len(toolchains)} toolchain_s={ready - started:.1f} "
-            f"judge_s={time.monotonic() - ready:.1f}",
+            f"[IMAGE] toolchains={len(toolchains)} build_profile={build_profile} "
+            f"toolchain_s={time.monotonic() - started:.1f}",
             None,
         )
-        yield TirProducts(judge, toolchains)
+        yield compat_backends.ImageCorpus(toolchains)
+
+
+@contextlib.contextmanager
+def tir_products(
+    programs: Iterable[str] | None = None,
+    frontend: compat_backends.CompilerFrontend | None = None,
+    *,
+    build_profile: str,
+) -> Generator[TirProducts, None, None]:
+    """Build the judge and what ``image_programs`` makes."""
+    with image_programs(programs, frontend, build_profile=build_profile) as images:
+        started = time.monotonic()
+        judge = build_tir_reference()
+        _emit_line(f"[TIR] judge_s={time.monotonic() - started:.1f}", None)
+        yield TirProducts(judge, images.toolchains)
 
 
 @contextlib.contextmanager
@@ -3703,7 +3720,7 @@ def tir_corpus(
 
     with stream:
         current = stream.enter_context(_judge_stream(products))
-        yield compat_backends.TirCorpus(exchange, products.toolchains, policy)
+        yield compat_backends.TirCorpus(products.toolchains, exchange, policy)
 
 
 _Exchange = Callable[[bytes, float | None], dict[str, Any]]
@@ -3853,6 +3870,8 @@ def _replay_tir(
     if context.reference is None:
         return refuse("missing replay context")
     corpus, expected = context.reference
+    if not isinstance(corpus, compat_backends.TirCorpus):
+        return refuse("missing TIR judge")
     if expected.stdout is None:
         return refuse("missing CPython output")
     context.budget.check()
@@ -4002,12 +4021,16 @@ def _run_backend_for_diff(
                 file_path,
                 context=context,
                 toolchains=corpus.toolchains,
-                replay=lambda subject, guest, argv0: _replay_tir(
-                    backend, subject, guest, context, argv0
-                ),
+                replay=(
+                    lambda subject, guest, argv0: _replay_tir(
+                        backend, subject, guest, context, argv0
+                    )
+                )
+                if isinstance(corpus, compat_backends.TirCorpus)
+                else None,
             )
         elif context.args:
-            raise ValueError("only the reference run gives a program its arguments")
+            raise ValueError("only an image run gives a program its arguments")
         else:
             result = adapter.build_and_run(file_path, context=context)
     except compat_backends.ItemBudgetExpired as error:
@@ -4150,6 +4173,12 @@ def _exit_signal(result: compat_backends.BackendResult) -> dict[str, object] | N
     return memory_guard.exit_signal_payload(returncode)
 
 
+def _error_text(outcome: compat_backends.BackendResult) -> str | None:
+    return compat_comparison.error_text(
+        outcome.child_stderr or "", root=str(_repo_root())
+    )
+
+
 def _record_backend_result(
     record: dict[str, object],
     file_path: str,
@@ -4185,6 +4214,7 @@ def _record_backend_result(
             **dict(outcome.build_identity or ()),
         }
         stdout, stderr = outcome.stdout or "", outcome.child_stderr or ""
+        facts["error_text"] = _error_text(outcome)
     else:
         facts = {
             "returncode": None,
@@ -4197,6 +4227,7 @@ def _record_backend_result(
             "rss_limit_exceeded": False,
             "guard_signal": None,
             "detail": outcome.reason,
+            "error_text": None,
         }
         stdout, stderr = "", outcome.reason
     row: dict[str, object] = {
@@ -4220,53 +4251,28 @@ def _record_backend_result(
     backend_rows.append(row)
 
 
-def _expected_failure_pin_failure(
-    meta: test_policy.TestMetadata,
+def _ending_mismatch(
+    mark: test_policy.ExpectedFailure,
     per_backend: dict[str, compat_backends.BackendResult],
-) -> tuple[str, str] | None:
-    """Why an expected failure did not end the exact way it pins, or None.
+) -> str | None:
+    """Why an expected failure did not end the exact way its mark names, or None.
 
-    An expected failure passes only when every backend ends with the pinned
-    exit status and stdout; any other ending is a new failure. Exact twins
-    must pin it, or two tiers that fail the same new way would read as the
-    known gap.
+    Any other ending of any backend is a new failure.
     """
-    if meta.expected_molt_returncode is not None:
-        endings = []
-        for name, outcome in sorted(per_backend.items()):
-            stdout = outcome.stdout
-            digest = (
-                None
-                if stdout is None
-                else hashlib.sha256(
-                    stdout.encode("utf-8", errors="surrogateescape")
-                ).hexdigest()
-            )
-            if (
-                outcome.returncode != meta.expected_molt_returncode
-                or digest != meta.expected_molt_stdout_sha256
-            ):
-                endings.append(
-                    f"{name} exited {outcome.returncode} with stdout "
-                    f"{stdout!r:.120} (sha256 {digest})"
-                )
-        if endings:
-            return "pinned_outcome_mismatch", (
-                f"the pin is exit {meta.expected_molt_returncode} with stdout "
-                f"sha256 {meta.expected_molt_stdout_sha256}; " + "; ".join(endings)
-            )
-        return None
-    if meta.expect_molt_fail and any(
-        compat_backends.exact_twins(first, second)
-        for first in per_backend
-        for second in per_backend
-        if first < second
-    ):
-        return "unpinned_expected_failure", (
-            "an expected failure compared as exact twins must pin how Molt fails "
-            "(expect_molt_returncode and expect_molt_stdout_sha256)"
+    endings = {
+        name: test_policy.Ending(
+            outcome.returncode,
+            None
+            if outcome.stdout is None
+            else hashlib.sha256(
+                outcome.stdout.encode("utf-8", errors="surrogateescape")
+            ).hexdigest(),
+            _error_text(outcome),
         )
-    return None
+        for name, outcome in sorted(per_backend.items())
+    }
+    wrong = [f"{name}: {end}" for name, end in endings.items() if end != mark.ending]
+    return f"the mark names {mark.ending}; {'; '.join(wrong)}" if wrong else None
 
 
 def diff_test(
@@ -4277,7 +4283,7 @@ def diff_test(
     target_python: str | TargetPythonVersion | None = None,
     item_budget: compat_backends.ItemBudget | None = None,
     compiler_frontend: compat_backends.CompilerFrontend | None = None,
-    tir_reference: compat_backends.TirCorpus | None = None,
+    image_corpus: compat_backends.ImageCorpus | None = None,
     build_only: bool = False,
     first_run: FirstRun | None = None,
 ) -> dict[str, object]:
@@ -4332,9 +4338,12 @@ def diff_test(
     }
     if first_run is not None:
         record.update(jobs=1, first_run=first_run.row())
+    judged = isinstance(image_corpus, compat_backends.TirCorpus)
+    # The end of a program that the image route never saw.
+    unbuilt = image_route.ImageEnd.NO_ORACLE
 
     def _impl() -> None:
-        nonlocal python_exe
+        nonlocal python_exe, unbuilt
         item_budget.check()
         if build_only:
             context = _backend_execution_context(
@@ -4368,14 +4377,16 @@ def diff_test(
             return
         python_exe = _resolve_python_command(python_exe, budget=item_budget)
         meta = test_policy.parse_metadata(file_path)
-        expect_molt_fail = meta.expect_molt_fail
-        expect_fail_reason = meta.expected_failure_reason
+        mark = meta.expected_failure
+        expect_molt_fail = mark is not None
+        expect_fail_reason = None if mark is None else mark.reason
         record["expect_molt_fail"] = expect_molt_fail
         record["expected_failure_reason"] = expect_fail_reason
         try:
             inputs = _program_inputs(file_path, meta)
         except (OSError, RuntimeError, ValueError) as error:
             print(f"[UNCALIBRATED] {file_path} (no program inputs: {error})")
+            unbuilt = image_route.ImageEnd.INFRASTRUCTURE
             record["raw_status"] = record["resolved_status"] = "uncalibrated"
             record["reason_tag"] = "infrastructure_error"
             return
@@ -4418,6 +4429,7 @@ def diff_test(
             reason = "; ".join(reasons) or "not applicable to requested backends"
             note = f" ({reason})" if reason else ""
             print(f"[SKIP] {file_path}{note}")
+            unbuilt = image_route.ImageEnd.SKIPPED
             # skip/oom never reach _finalize_status; record raw==resolved so the
             # honesty sink sees every test, not just the compared ones.
             record["raw_status"] = "skip"
@@ -4425,8 +4437,8 @@ def diff_test(
             record["exclusion_reason"] = reason
             return
 
-        stdout_mode = "exact" if tir_reference is not None else meta.stdout_mode
-        stderr_mode = "exact" if tir_reference is not None else meta.stderr_mode
+        stdout_mode = "exact" if judged else meta.stdout_mode
+        stderr_mode = "exact" if judged else meta.stderr_mode
 
         print(f"Testing {file_path} against {_python_command_display(python_exe)}...")
         cpython = run_cpython(file_path, python_exe, inputs=inputs, budget=item_budget)
@@ -4454,21 +4466,31 @@ def diff_test(
             record["raw_status"] = raw_status
             record["resolved_status"] = resolved_status
             record["reason_tag"] = reason_tag
+            image = record.get("image")
+            if reason_tag is not None and isinstance(
+                image, image_route.ImageObservation
+            ):
+                record["image"] = replace(
+                    image,
+                    end=image_route.ImageEnd.EXPECTED_FAILURE
+                    if reason_tag == "xfail"
+                    else image_route.ImageEnd.UNEXPECTED_PASS,
+                )
             if reason_tag == "xfail":
-                reason_text = expect_fail_reason or "expected dynamic-semantics gap"
-                print(f"[XFAIL] {file_path} ({reason_text})")
+                print(f"[XFAIL] {file_path} ({expect_fail_reason})")
             elif reason_tag == "xpass":
-                reason_text = expect_fail_reason or "expected dynamic-semantics gap"
-                print(f"[XPASS] {file_path} ({reason_text})")
+                print(f"[XPASS] {file_path} ({expect_fail_reason})")
 
         if cpython.guard_signal is not None:
             record["guard_signal"] = cpython.guard_signal
             record["raw_status"] = record["resolved_status"] = "uncalibrated"
             record["reason_tag"] = "guard_interrupted"
+            unbuilt = image_route.ImageEnd.INTERRUPTED
             print(f"[UNCALIBRATED] {file_path} (cpython: operator interrupted)")
             print(cpython.stderr)
             return
         if cpython.infrastructure_failure is not None:
+            unbuilt = image_route.ImageEnd.INFRASTRUCTURE
             print(f"[UNCALIBRATED] {file_path} (cpython infrastructure failed)")
             print(cpython.stderr)
             print(cpython.detail)
@@ -4482,6 +4504,7 @@ def diff_test(
             record["reason_tag"] = "no_oracle"
             return
         if cpython.resource_failure is not None:
+            unbuilt = image_route.ImageEnd.MEMORY
             print(f"[OOM] {file_path} (cpython)")
             print(cpython.stderr)
             record["raw_status"] = "oom"
@@ -4544,11 +4567,11 @@ def diff_test(
         any_unavailable = False
         any_infrastructure_failure = False
         per_backend: dict[str, compat_backends.BackendResult] = {}
-        if tir_reference is not None:
+        if image_corpus is not None:
             execution_context = replace(
                 execution_context,
                 reference=(
-                    tir_reference,
+                    image_corpus,
                     compat_comparison.Outputs(cp_out, cp_err, cp_ret),
                 ),
             )
@@ -4563,6 +4586,7 @@ def diff_test(
                     file_path, backend, "uncalibrated", outcome.reason
                 )
                 any_unavailable = True
+                unbuilt = image_route.ImageEnd.INFRASTRUCTURE
                 _record_backend_result(
                     record,
                     file_path,
@@ -4573,6 +4597,8 @@ def diff_test(
                     execution_context,
                 )
                 continue
+            if image_corpus is not None:
+                record["image"] = image_route.ImageObservation.of(outcome)
             if outcome.guard_signal is not None:
                 _record_backend_result(
                     record,
@@ -4627,15 +4653,26 @@ def diff_test(
             per_backend[backend] = outcome
             any_timeout |= outcome.timed_out
             ok, detail = _verdict(outcome)
-            if outcome.image is not None:
-                image = outcome.image
-                if (
-                    ok
-                    and outcome.tir is not None
-                    and outcome.tir.outcome is compat_backends.TirOutcome.AGREED
-                ):
-                    image = replace(image, reached=image_route.ImageStage.EQUAL)
+            image = record.get("image")
+            judge = None if outcome.tir is None else outcome.tir.outcome
+            # A guest whose judge gave no answer stays ``not_compared``.
+            unjudged = judged and judge in (
+                None,
+                compat_backends.TirOutcome.REFUSED,
+                compat_backends.TirOutcome.LIMIT,
+            )
+            if isinstance(image, image_route.ImageObservation) and not (
+                ok and unjudged
+            ):
+                image = image.compared(
+                    equal=ok and judge is not compat_backends.TirOutcome.DIFFERENCE,
+                    source_rejected=cpython.build_failed,
+                    crashed=_exit_signal(outcome) is not None,
+                )
                 record["image"] = image
+                if ok and cpython.build_failed and image.end.status != "pass":
+                    # A fault of the compiler can print the error of CPython.
+                    ok, detail = False, outcome.detail
             if ok:
                 _emit_backend_pass(file_path, backend, single=len(targets) == 1)
             else:
@@ -4655,7 +4692,7 @@ def diff_test(
                 execution_context,
             )
 
-        if tir_reference is not None:
+        if judged:
             trace = compat_backends.TirObservation.compare_targets(
                 targets, per_backend, differing_backends
             )
@@ -4681,6 +4718,13 @@ def diff_test(
                 return
             if trace.error is not None:
                 any_unavailable = True
+        elif image_corpus is not None and any(
+            row.build_failed and not cpython.build_failed
+            for row in per_backend.values()
+        ):
+            # The route gave no program to compare. An expected failure names a
+            # gap of the language, so it never covers a refusal.
+            any_unavailable = True
 
         # Infrastructure failures are not expected language divergences. Resolve
         # them before any semantic/xfail overlay, including cross-backend checks.
@@ -4717,14 +4761,15 @@ def diff_test(
             record["raw_status"] = record["resolved_status"] = "fail"
             record["reason_tag"] = "cross_backend_divergence"
             return
-        pin_failure = _expected_failure_pin_failure(meta, per_backend)
-        if pin_failure is not None:
-            tag, detail = pin_failure
-            print(f"[FAIL] {file_path} {tag.upper().replace('_', ' ')}")
-            print(f"  {detail}")
-            record["raw_status"] = record["resolved_status"] = "fail"
-            record["reason_tag"] = tag
-            return
+        # A marked program that agrees with CPython is an unexpected pass.
+        if mark is not None and differing_backends:
+            mismatch = _ending_mismatch(mark, per_backend)
+            if mismatch is not None:
+                print(f"[FAIL] {file_path} PINNED OUTCOME MISMATCH")
+                print(f"  {mismatch}")
+                record["raw_status"] = record["resolved_status"] = "fail"
+                record["reason_tag"] = "pinned_outcome_mismatch"
+                return
 
         if differing_backends:
             return _finalize_status("fail")
@@ -4738,6 +4783,7 @@ def diff_test(
             print(f"[FAIL] {file_path} ({error})")
             record["raw_status"] = record["resolved_status"] = "fail"
             record["reason_tag"] = "timeout"
+            unbuilt = image_route.ImageEnd.ITEM_TIMEOUT
         return record
     except BaseException as error:
         primary = error
@@ -4745,6 +4791,13 @@ def diff_test(
     finally:
         try:
             record["duration_s"] = round(time.monotonic() - started, 6)
+            if image_corpus is not None and "image" not in record:
+                record["image"] = image_route.ImageObservation(
+                    unbuilt, error=f"{unbuilt.value} before the image build"
+                )
+            if isinstance(image := record.get("image"), image_route.ImageObservation):
+                # One program has one end, and the end is its verdict.
+                record["resolved_status"] = image.end.status
             # Only executed comparisons can supply a keyed differential witness.
             if not build_only:
                 rows = record.get("backend_rows")
@@ -4871,10 +4924,13 @@ def run_diff(
     oracle_version: str | None = None,
     tir_policy: compat_backends.ReplayPolicy | None = None,
     tir_sample: bool = False,
+    image: bool = False,
     rerun_within_s: float | None = None,
 ) -> dict:
     """``rerun_within_s`` lets a mismatch from a parallel run run once more,
-    at one job, inside that many seconds of this process. None lets none run."""
+    at one job, inside that many seconds of this process. None lets none run.
+    ``image`` builds with the Rust image route, as ``tir_policy`` always does."""
+    image = image or tir_policy is not None
     admission = _AdmissionDeadline.for_run(deadline_s, targets)
     # The guard ends the gate on wall time, so the second runs use it too.
     bounds = [
@@ -4935,27 +4991,33 @@ def run_diff(
         path: str,
         status: str,
         trace: object,
-        image: object,
+        built: object,
         log: io.TextIOBase | None,
     ) -> None:
         # Workers capture stdout. Publish every completed observation from the
         # parent, independently of guest failure logging and summary closure.
+        if not image:
+            return
+        if not isinstance(built, image_route.ImageObservation):
+            raise TypeError(f"{path} has no image observation")
+        image_by_path[path] = built.row()
         if tir_policy is None:
+            _emit_line(
+                f"[IMAGE] {path} {status} end={built.end.value} "
+                f"reached={built.reached.value} "
+                f"{built.error or ''}".rstrip(),
+                log,
+            )
             return
         if not isinstance(trace, compat_backends.TirObservation):
             trace = compat_backends.TirObservation.refused(
                 f"{status} before TIR execution"
             )
         tir_by_path[path] = trace.row()
-        if not isinstance(image, image_route.ImageObservation):
-            image = image_route.ImageObservation(
-                image_route.ImageStage.NONE, error=f"{status} before the image build"
-            )
-        image_by_path[path] = image.row()
         routes = " ".join(f"{name}={route.value}" for name, route in trace.routes)
         _emit_line(
             f"[TIR] {path} {trace.observations} matching observations "
-            f"{trace.outcome.value} image={image.reached.value} {routes} "
+            f"{trace.outcome.value} image={built.reached.value} {routes} "
             f"{trace.error or ''}".rstrip(),
             log,
         )
@@ -4968,9 +5030,9 @@ def run_diff(
     )
     builds: frozenset[Path] = frozenset()
     if build_only is not None:
-        if targets != ("native",) or tir_policy is not None or warm_cache:
+        if targets != ("native",) or image or warm_cache:
             raise ValueError(
-                "--build-only requires native without TIR or cache warming"
+                "--build-only requires native without images or cache warming"
             )
         builds = frozenset(
             test_policy.collect_test_files((build_only,), pattern="**/*.py")
@@ -5068,14 +5130,23 @@ def run_diff(
     ) -> None:
         resources = contextlib.ExitStack()
         with resources:
-            tir_reference = None
+            image_corpus: compat_backends.ImageCorpus | None = None
             if tir_policy is not None and interrupted is not None:
                 files = tuple(files)
                 products = resources.enter_context(
-                    tir_products(map(str, files), compiler_frontend)
+                    tir_products(
+                        map(str, files), compiler_frontend, build_profile=build_profile
+                    )
                 )
-                tir_reference = resources.enter_context(
+                image_corpus = resources.enter_context(
                     tir_corpus(products, tir_policy, stop_admission=interrupted.set)
+                )
+            elif image:
+                files = tuple(files)
+                image_corpus = resources.enter_context(
+                    image_programs(
+                        map(str, files), compiler_frontend, build_profile=build_profile
+                    )
                 )
             for file_path in files:
                 if suite_trip_outcome() is not None or not admits(admission):
@@ -5090,7 +5161,7 @@ def run_diff(
                     compiler_target_python,
                     admission.new_budget(build_only=file_path in builds),
                     build_only=file_path in builds,
-                    tir_reference=tir_reference,
+                    image_corpus=image_corpus,
                     compiler_frontend=compiler_frontend,
                     first_run=first_run,
                 )
@@ -5160,7 +5231,7 @@ def run_diff(
             atexit.register(close_suite_sentinel)
         os.environ.setdefault("CARGO_TARGET_DIR", str(_diff_cargo_target_root()))
         test_files = _order_test_files(test_files, jobs)
-        if warm_cache and tir_policy is None:
+        if warm_cache and not image:
             shared_cache = os.environ.get("MOLT_CACHE")
             if not shared_cache:
                 shared_cache = str(_diff_cache_root())
@@ -5220,15 +5291,28 @@ def run_diff(
                 with _open_log_file(log_aggregate) as aggregate_handle:
                     executor_kwargs: dict[str, int] = {"max_workers": jobs}
                     judge = None
+                    images: compat_backends.ImageCorpus | None = None
                     resources = contextlib.ExitStack()
                     if tir_policy is not None and interrupted is not None:
                         judge = _ShardJudge(
                             resources.enter_context(
-                                tir_products(map(str, test_files), compiler_frontend)
+                                tir_products(
+                                    map(str, test_files),
+                                    compiler_frontend,
+                                    build_profile=build_profile,
+                                )
                             ),
                             tir_policy,
                             worker_context.Value("i", 0),
                             interrupted.set,
+                        )
+                    elif image:
+                        images = resources.enter_context(
+                            image_programs(
+                                map(str, test_files),
+                                compiler_frontend,
+                                build_profile=build_profile,
+                            )
                         )
                     max_tasks_per_child = (
                         _diff_max_tasks_per_child() if judge is None else None
@@ -5238,7 +5322,12 @@ def run_diff(
                     executor_params = {
                         "mp_context": worker_context,
                         "initializer": _install_worker_state,
-                        "initargs": (suite_stop, preview_failures, judge, jobs),
+                        "initargs": (
+                            suite_stop,
+                            preview_failures,
+                            judge or images,
+                            jobs,
+                        ),
                     }
                     try:
                         executor_ctx = concurrent.futures.ProcessPoolExecutor(
@@ -5445,17 +5534,38 @@ def run_diff(
                 run_id, limit if _diff_measure_rss() else 0, phase="build"
             )
         ]
-        if tir_policy is not None:
-            agreed = sum(row["agreed"] for row in tir_by_path.values())
-            reached = sorted(
-                {op for row in tir_by_path.values() for op in row["opcodes"]}
+        if image:
+            for path in not_run_files:
+                image_by_path[path] = image_route.ImageObservation(
+                    image_route.ImageEnd.NOT_RUN, error=not_run_cause
+                ).row()
+            ends = image_route.end_counts(image_by_path.values())
+            print(
+                f"[PROGRAMS] selected={len(test_files)} "
+                + " ".join(f"{end}={count}" for end, count in ends.items())
             )
-            stages = image_route.stage_counts(image_by_path.values())
+            stages = image_route.stage_counts(
+                image_by_path.values(), judged=tir_policy is not None
+            )
             print(
                 "[IMAGE] "
                 + " ".join(
                     f"{stage}={count['programs']}" for stage, count in stages.items()
                 )
+            )
+            failures = image_route.failure_counts(image_by_path.values())
+            for stage, programs in failures.items():
+                print(f"[FAILED] {stage} programs={programs}")
+            refusals = image_route.refusal_census(image_by_path.values())
+            for kind, count in refusals.items():
+                print(
+                    f"[REFUSED] {kind} programs={count['programs']} "
+                    f"only={count['only']}"
+                )
+        if tir_policy is not None:
+            agreed = sum(row["agreed"] for row in tir_by_path.values())
+            reached = sorted(
+                {op for row in tir_by_path.values() for op in row["opcodes"]}
             )
             print(
                 f"[TIR] {agreed}/{len(test_files)} agreed on every requested target, {len(reached)} distinct opcodes executed"
@@ -5475,6 +5585,19 @@ def run_diff(
                     }
                 }
                 if tir_policy is not None
+                else {}
+            ),
+            **(
+                {
+                    "image": {
+                        "build_profile": build_profile,
+                        "ends": ends,
+                        "stages": stages,
+                        "failures": failures,
+                        "refusals": refusals,
+                    }
+                }
+                if image
                 else {}
             ),
             "discovered": discovered,
@@ -5516,6 +5639,7 @@ def run_diff(
                     "status": "not_run",
                     "duration_s": None,
                     "reason": not_run_cause,
+                    **({"image": image_by_path[path]} if image else {}),
                     **(
                         {
                             "tir": compat_backends.TirObservation.refused(
@@ -5563,7 +5687,7 @@ def run_diff(
                 )
                 or "",
                 "warm_cache": warm_cache,
-                "batch_compile_server": tir_policy is None
+                "batch_compile_server": not image
                 and _diff_batch_compile_server_enabled(),
                 "memory_guard": {
                     "enabled": True,
@@ -5715,7 +5839,14 @@ if __name__ == "__main__":
         action="store_true",
         help="Select a fixed suite-stratified sample of up to 200 programs for --tir-reference",
     )
-    parser.add_argument(
+    route = parser.add_mutually_exclusive_group()
+    route.add_argument(
+        "--image-route",
+        action="store_true",
+        help="Build each program with the Rust image route and compare its output. "
+        "The summary counts the programs that each refusal kind stops",
+    )
+    route.add_argument(
         "--tir-reference",
         action="store_true",
         help="Build each program with the Rust image route, then judge its rows and its output",
@@ -5818,14 +5949,14 @@ if __name__ == "__main__":
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(2)
 
-    if args.tir_reference:
+    if args.tir_reference or args.image_route:
         if backend_targets != ("native",):
-            parser.error("--tir-reference judges images, which are native only")
+            parser.error("the image route builds native programs only")
         if (
             args.python_version
             != python_interpreter.parse_target_python_version(None).short
         ):
-            parser.error("--tir-reference requires the pinned CPython target")
+            parser.error("the image route requires the pinned CPython target")
 
     if args.tir_steps is not None and not args.tir_reference:
         parser.error("--tir-steps requires --tir-reference")
@@ -5901,6 +6032,7 @@ if __name__ == "__main__":
                 build_only=args.build_only,
                 tir_policy=tir_policy,
                 tir_sample=args.tir_sample,
+                image=args.image_route,
                 target_python=args.molt_target_python,
                 jobs=args.jobs,
                 log_dir=log_dir,
@@ -5944,6 +6076,7 @@ if __name__ == "__main__":
             build_profile=build_profile,
             targets=backend_targets,
             tir_policy=tir_policy,
+            image=args.image_route,
             target_python=args.molt_target_python,
             jobs=args.jobs,
             log_dir=log_dir,

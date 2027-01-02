@@ -92,7 +92,8 @@ performance claims require actual target proof. See the
 
 ## Too-Dynamic Differential Policy
 - Intentional unsupported dynamism cases declare their policy at the test source:
-  `# MOLT_META: verified_subset_scope=dynamic_execution_policy expect_fail=molt expect_fail_reason=too_dynamic_policy`.
+  `# MOLT_META: verified_subset_scope=dynamic_execution_policy expect_fail=molt expect_fail_reason=too_dynamic_policy expect_molt_returncode=<n> expect_molt_stdout_sha256=<digest> expect_molt_error=<percent-encoded stderr, or none>`.
+  A mark without an ending does not load.
 - `tools/compat/test_policy.py` projects that scope for verified-subset and
   suite-honesty consumers; there is no separate stdlib path manifest.
 - `tests/molt_diff.py` applies expected-failure behavior from the metadata:

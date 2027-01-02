@@ -101,10 +101,9 @@ def program_citations(root: Path = ROOT) -> Iterator[Citation]:
     """Differential programs whose pinned expected failure names a finding."""
     for path in sorted((root / DIFFERENTIAL_ROOT).rglob("*.py")):
         metadata = test_policy.parse_metadata(path)
-        if metadata.finding is not None:
-            yield Citation(
-                metadata.finding, "program", path.relative_to(root).as_posix()
-            )
+        mark = metadata.expected_failure
+        if mark is not None and mark.finding is not None:
+            yield Citation(mark.finding, "program", path.relative_to(root).as_posix())
 
 
 def manifest_citations(manifest: Mapping[str, object]) -> Iterator[Citation]:

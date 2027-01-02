@@ -1,4 +1,4 @@
-# MOLT_META: expect_fail=molt expect_fail_reason=open_finding finding=HF-1405 expect_molt_returncode=0 expect_molt_stdout_sha256=5e7e28c216af5b368887c510bf16f35d46034e67492e27d5c64644fdc461eb78
+# MOLT_META: expect_fail=molt expect_fail_reason=open_finding finding=HF-1405 expect_molt_returncode=0 expect_molt_stdout_sha256=5e7e28c216af5b368887c510bf16f35d46034e67492e27d5c64644fdc461eb78 expect_molt_error=none
 """Purpose: the display of the library for a stream that nobody closed.
 
 `warnings` imports `tracemalloc` for the source of the warning. That module
