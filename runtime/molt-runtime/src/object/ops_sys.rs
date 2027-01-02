@@ -412,19 +412,6 @@ pub(crate) fn env_non_negative_i64(var: &str) -> Option<i64> {
         .filter(|value| *value >= 0)
 }
 
-pub(crate) fn sys_flags_hash_randomization(_py: &PyToken<'_>) -> i64 {
-    match std::env::var("PYTHONHASHSEED") {
-        Ok(value) => {
-            if value == "random" {
-                return i64::from(crate::has_capability(_py, crate::CapabilityId::Random));
-            }
-            let seed: u32 = value.parse().unwrap_or_else(|_| fatal_hash_seed(&value));
-            if seed == 0 { 0 } else { 1 }
-        }
-        Err(_) => i64::from(crate::has_capability(_py, crate::CapabilityId::Random)),
-    }
-}
-
 /// The target and whether it is provisional. A read commits nothing.
 #[inline]
 pub(crate) fn current_sys_version_info(state: &RuntimeState) -> (PythonVersionInfo, bool) {
@@ -2111,7 +2098,7 @@ pub(crate) fn molt_sys_flags_payload_attached_body(_py: &crate::PyToken<'_>) -> 
             (b"verbose", env_flag_level("PYTHONVERBOSE").unwrap_or(0)),
             (b"bytes_warning", 0),
             (b"quiet", 0),
-            (b"hash_randomization", sys_flags_hash_randomization(_py)),
+            (b"hash_randomization", i64::from(hash_randomization(_py))),
             (b"isolated", 0),
             (b"dev_mode", env_flag_bool("PYTHONDEVMODE").unwrap_or(0)),
             (

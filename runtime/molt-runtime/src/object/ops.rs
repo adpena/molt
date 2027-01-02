@@ -27,8 +27,8 @@ pub(crate) use crate::object::ops_format::{
 
 // Re-export hash functions for backward compatibility with crate::object::ops::* paths
 pub(crate) use crate::object::ops_hash::{
-    HashContext, HashSecret, ensure_hashable, fatal_hash_seed, hash_bits, hash_bits_signed,
-    hash_int, hash_slice_bits, hash_string_bytes,
+    HashContext, HashSecret, ensure_hashable, hash_bits, hash_bits_signed, hash_int,
+    hash_randomization, hash_slice_bits, hash_string_bytes,
 };
 
 // Re-export encoding functions for backward compatibility with crate::object::ops::* paths

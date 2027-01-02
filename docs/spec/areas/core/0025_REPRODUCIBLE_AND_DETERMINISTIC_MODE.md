@@ -157,8 +157,13 @@ and the late-TIR digests.
 - Explicit seeds override the default but remain deterministic.
 
 ### 3.3 Hashing
-- Hash randomization is disabled or fixed to a stable seed.
-- Hash results must be stable across runs and targets.
+- A program takes a new random key for the hash of `str` and `bytes` at each
+  start, as CPython does. So the order of a set of strings differs between runs.
+- `PYTHONHASHSEED` with a number fixes the key, and `0` also makes
+  `sys.flags.hash_randomization` 0. One number gives the same hashes on each run
+  and target. `molt run` sets `0` when the caller sets nothing.
+- A policy that denies `random` gives the key of `PYTHONHASHSEED=0`.
+- `molt build --deterministic` checks the inputs of the build. It sets no seed.
 
 ### 3.4 Scheduling
 - Task scheduling is deterministic for identical workloads.

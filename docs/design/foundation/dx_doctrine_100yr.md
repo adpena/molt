@@ -167,7 +167,7 @@ Determinism is a **testable contract with two halves plus a boundary clause**, u
 
 **Half B — Execution determinism:** *same binary + same input → byte-identical stdout, identical exception signature (type+message), compatible exit code — across runs, backends, AND optimization profiles.* Guaranteed by: IEEE-754 parity with **no FP contraction** by default (the subtle one — FMA fusion can be on at `-O2` even without `-ffast-math`; must be explicitly `-ffp-contract=off`); dict insertion order preserved (a *language guarantee* since 3.7, not optional); finalization order defined by the **ownership lattice** (CLAUDE.md Council Doctrine), invariant across profiles/backends.
 
-**The CPython-parity calibration (binding):** by default molt is *exactly as deterministic as CPython with the same hash seed* — runtime hash seed is random by default (faithful to `PYTHONHASHSEED` unset), so a program whose output depends on set-of-strings iteration order is nondeterministic under molt *exactly as it is under CPython*. molt must never be *less* deterministic than CPython-same-seed, and `--deterministic` makes it *more* (pins seed to 0). (Report C, 1.3–1.4; `ops_hash.rs` reproduces CPython's SipHash key schedule bit-for-bit.)
+**The CPython-parity calibration (binding):** by default molt is *exactly as deterministic as CPython with the same hash seed* — runtime hash seed is random by default (faithful to `PYTHONHASHSEED` unset), so a program whose output depends on set-of-strings iteration order is nondeterministic under molt *exactly as it is under CPython*. molt must never be *less* deterministic than CPython-same-seed, and `PYTHONHASHSEED=0` makes it *more*. (Report C, 1.3–1.4; `ops_hash.rs` reproduces CPython's SipHash key schedule bit-for-bit.)
 
 ### 3.2 Which fast-but-nondeterministic behaviors are opt-in (off by default)
 
@@ -179,14 +179,14 @@ The compiler currently emits strict floating-point arithmetic. The decorator and
 |---|---|---|---|
 | FP fast-math (reassoc/FMA/reciprocal/finite-only) | OFF | Proposed `@fast_math` decorator — **function-scoped only**, no global `--fast-math` | output may diverge from CPython and across CPU/backends; **excluded** from parity + reproducible-output gates |
 | FP contraction (FMA fusion) | OFF | folded into `@fast_math`, never standalone | last-bit divergence from CPython |
-| Runtime hash seed | **random (CPython parity)** | `--deterministic` pins to 0; or honor `PYTHONHASHSEED` | deterministic mode makes set/str-dict order stable run-to-run |
+| Runtime hash seed | **random (CPython parity)** | `PYTHONHASHSEED=0`, which `molt run` sets when the caller sets nothing | a fixed seed makes set/str-dict order stable run-to-run |
 | Non-deterministic codegen (high codegen-units) | allowed in **dev** profile only | release-output/`--deterministic` force reproducible config | dev binaries labeled `determinism: relaxed` |
 
 **Provenance (binding):** every binary embeds a determinism manifest — which opt-ins were active, target version, profile, toolchain hash. A clean build is labeled `determinism: strict`; any `@fast_math` function or dev-profile build is `determinism: relaxed` with reasons. This lets CI and `molt config` answer "is this in the reproducible+parity class?" deterministically.
 
 ### 3.3 `--deterministic` is the explicit *strengthening* (already exists; formalized)
 
-`--deterministic` (default-on, `entrypoint_parser.py:276`) means precisely: pin runtime hash seed to 0; **forbid `@fast_math`** (compile error unless `--allow-fast-math` acknowledges the downgrade); select reproducible codegen/link config; set `SOURCE_DATE_EPOCH` + path remapping; assert the manifest is `strict`.
+`--deterministic` (default-on, `entrypoint_parser.py:276`) means precisely (it does not touch the runtime hash seed): **forbid `@fast_math`** (compile error unless `--allow-fast-math` acknowledges the downgrade); select reproducible codegen/link config; set `SOURCE_DATE_EPOCH` + path remapping; assert the manifest is `strict`.
 
 ### 3.4 The subset boundary as friendly, early, deterministic compile errors
 
@@ -248,7 +248,7 @@ The former footgun is now structurally closed: `config_resolution.resolve_stdlib
 - *Conducive:* rich *operational* tunability (env vars, PGO/BOLT/snapshot/split-runtime, capability manifests, type-facts feedback); **one coherent toml+flag config surface** with a single resolver (`config_resolution.py:28-36`) and `molt config` introspection — genuinely SOTA-shaped.
 - *Not conducive (the strategic gap):* **no typed, composable API** to add a backend (hard-coded enum, verified `entrypoint_parser.py:256,833`), a pass (internal, coarse env dials only), a type, or a Repr. **Zero** `register_*`/`entry_point`/`plugin` surface in the CLI (verified by grep). The only external boundary is the ad-hoc C-ABI. **Power users can tune molt deeply; they cannot extend it without forking.** This is the single largest deviation from the operator vision.
 
-**(c) Determinism — STRONG, among the best commitments in the tree.** Default-on (`entrypoint_parser.py:276`), enforced via lockfiles + pinned hash seed (`ops_hash.rs` CPython-faithful) + IR-determinism gates with *named bug classes* (`test_ir_determinism.py` #34/#73) + a static entropy audit (`test_entropy_audit.py`). This axis is already conducive; it needs *unification under one name* and three gap-closures (§3.5), not invention.
+**(c) Determinism — STRONG, among the best commitments in the tree.** Default-on (`entrypoint_parser.py:276`), enforced via lockfiles + IR-determinism gates with *named bug classes* (`test_ir_determinism.py` #34/#73) + a static entropy audit (`test_entropy_audit.py`). This axis is already conducive; it needs *unification under one name* and three gap-closures (§3.5), not invention.
 
 **(d) Config authority — MOSTLY one surface, with a documented parallel authority.** The toml+flag resolver is coherent and introspectable. The defect: ~70 `MOLT_*` env vars form a second, ungoverned authority that the code *itself* documents as drift-prone (`entrypoint_dispatch.py:247-262`, verified `cargo_profiles.py` reads env directly). D5/§4.4 fix this.
 
