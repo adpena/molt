@@ -293,14 +293,11 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
         "a2b_base64",
         "binascii",
     ),
-    "molt_binascii_a2b_hex": PublicObjectIdentity(
-        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "a2b_hex", "a2b_hex", "binascii"
-    ),
-    "molt_binascii_a2b_qp": PublicObjectIdentity(
-        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "a2b_qp", "a2b_qp", "binascii"
-    ),
-    "molt_binascii_a2b_uu": PublicObjectIdentity(
-        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "a2b_uu", "a2b_uu", "binascii"
+    "molt_binascii_a2b_base64_315": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "a2b_base64",
+        "a2b_base64",
+        "binascii",
     ),
     "molt_binascii_b2a_base64": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
@@ -308,26 +305,86 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
         "b2a_base64",
         "binascii",
     ),
-    "molt_binascii_b2a_hex": PublicObjectIdentity(
-        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "b2a_hex", "b2a_hex", "binascii"
+    "molt_binascii_b2a_base64_315": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "b2a_base64",
+        "b2a_base64",
+        "binascii",
     ),
-    "molt_binascii_b2a_qp": PublicObjectIdentity(
-        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "b2a_qp", "b2a_qp", "binascii"
+    "molt_binascii_a2b_base32": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "a2b_base32",
+        "a2b_base32",
+        "binascii",
     ),
-    "molt_binascii_b2a_uu": PublicObjectIdentity(
-        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "b2a_uu", "b2a_uu", "binascii"
+    "molt_binascii_b2a_base32": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "b2a_base32",
+        "b2a_base32",
+        "binascii",
     ),
-    "molt_binascii_crc_hqx": PublicObjectIdentity(
-        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "crc_hqx", "crc_hqx", "binascii"
+    "molt_binascii_a2b_base85": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "a2b_base85",
+        "a2b_base85",
+        "binascii",
     ),
-    "molt_binascii_hexlify": PublicObjectIdentity(
-        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "hexlify", "hexlify", "binascii"
+    "molt_binascii_b2a_base85": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "b2a_base85",
+        "b2a_base85",
+        "binascii",
+    ),
+    "molt_binascii_a2b_ascii85": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "a2b_ascii85",
+        "a2b_ascii85",
+        "binascii",
+    ),
+    "molt_binascii_b2a_ascii85": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "b2a_ascii85",
+        "b2a_ascii85",
+        "binascii",
+    ),
+    "molt_binascii_a2b_hex": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "a2b_hex", "a2b_hex", "binascii"
+    ),
+    "molt_binascii_a2b_hex_315": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "a2b_hex", "a2b_hex", "binascii"
     ),
     "molt_binascii_unhexlify": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
         "unhexlify",
         "unhexlify",
         "binascii",
+    ),
+    "molt_binascii_unhexlify_315": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "unhexlify",
+        "unhexlify",
+        "binascii",
+    ),
+    "molt_binascii_b2a_hex": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "b2a_hex", "b2a_hex", "binascii"
+    ),
+    "molt_binascii_hexlify": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "hexlify", "hexlify", "binascii"
+    ),
+    "molt_binascii_a2b_qp": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "a2b_qp", "a2b_qp", "binascii"
+    ),
+    "molt_binascii_b2a_qp": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "b2a_qp", "b2a_qp", "binascii"
+    ),
+    "molt_binascii_a2b_uu": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "a2b_uu", "a2b_uu", "binascii"
+    ),
+    "molt_binascii_b2a_uu": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "b2a_uu", "b2a_uu", "binascii"
+    ),
+    "molt_binascii_crc_hqx": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "crc_hqx", "crc_hqx", "binascii"
     ),
     "molt_callable_builtin": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "callable", "callable", "builtins"
@@ -1559,16 +1616,6 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "_codecs.register": "molt_codecs_register",
     "_codecs.unregister": "molt_codecs_unregister",
     "_codecs.lookup": "molt_codecs_lookup",
-    "binascii.a2b_hex": "molt_binascii_a2b_hex",
-    "binascii.a2b_qp": "molt_binascii_a2b_qp",
-    "binascii.a2b_uu": "molt_binascii_a2b_uu",
-    "binascii.b2a_base64": "molt_binascii_b2a_base64",
-    "binascii.b2a_hex": "molt_binascii_b2a_hex",
-    "binascii.b2a_qp": "molt_binascii_b2a_qp",
-    "binascii.b2a_uu": "molt_binascii_b2a_uu",
-    "binascii.crc_hqx": "molt_binascii_crc_hqx",
-    "binascii.hexlify": "molt_binascii_hexlify",
-    "binascii.unhexlify": "molt_binascii_unhexlify",
     "builtins.callable": "molt_callable_builtin",
     "builtins.chr": "molt_chr",
     "builtins.compile": "molt_compile_builtin",
@@ -1726,7 +1773,6 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "itertools.tee": "molt_itertools_tee",
     "math.perm": "molt_math_perm",
     "_math_integer.perm": "molt_math_perm",
-    "binascii.crc32": "molt_binascii_crc32",
     "select.poll": "molt_select_poll",
     "posix.close": "molt_os_close",
     "posix.dup": "molt_os_dup",
@@ -1781,6 +1827,121 @@ PUBLIC_CALL_SIGNATURES: dict[str, PublicCallSignature] = {
     "molt_codecs_normalize_encoding": PublicCallSignature(
         (), ("encoding",), (), (), (), None, None
     ),
+    "molt_binascii_a2b_base64": PublicCallSignature(
+        ("data",), (), (), ("strict_mode",), ("False",), None, None
+    ),
+    "molt_binascii_a2b_base64_315": PublicCallSignature(
+        ("data",),
+        (),
+        (),
+        ("strict_mode", "padded", "alphabet", "ignorechars", "canonical"),
+        ("Missing", "True", "Missing", "Missing", "False"),
+        None,
+        None,
+    ),
+    "molt_binascii_b2a_base64": PublicCallSignature(
+        ("data",), (), (), ("newline",), ("True",), None, None
+    ),
+    "molt_binascii_b2a_base64_315": PublicCallSignature(
+        ("data",),
+        (),
+        (),
+        ("padded", "wrapcol", "newline", "alphabet"),
+        ("True", "0", "True", "Missing"),
+        None,
+        None,
+    ),
+    "molt_binascii_a2b_base32": PublicCallSignature(
+        ("data",),
+        (),
+        (),
+        ("padded", "alphabet", "ignorechars", "canonical"),
+        ("True", "Missing", "Missing", "False"),
+        None,
+        None,
+    ),
+    "molt_binascii_b2a_base32": PublicCallSignature(
+        ("data",),
+        (),
+        (),
+        ("padded", "wrapcol", "alphabet"),
+        ("True", "0", "Missing"),
+        None,
+        None,
+    ),
+    "molt_binascii_a2b_base85": PublicCallSignature(
+        ("data",),
+        (),
+        (),
+        ("alphabet", "ignorechars", "canonical"),
+        ("Missing", "Missing", "False"),
+        None,
+        None,
+    ),
+    "molt_binascii_b2a_base85": PublicCallSignature(
+        ("data",),
+        (),
+        (),
+        ("pad", "wrapcol", "alphabet"),
+        ("False", "0", "Missing"),
+        None,
+        None,
+    ),
+    "molt_binascii_a2b_ascii85": PublicCallSignature(
+        ("data",),
+        (),
+        (),
+        ("foldspaces", "adobe", "ignorechars", "canonical"),
+        ("False", "False", "Missing", "False"),
+        None,
+        None,
+    ),
+    "molt_binascii_b2a_ascii85": PublicCallSignature(
+        ("data",),
+        (),
+        (),
+        ("foldspaces", "wrapcol", "pad", "adobe"),
+        ("False", "0", "False", "False"),
+        None,
+        None,
+    ),
+    "molt_binascii_a2b_hex": PublicCallSignature(
+        ("hexstr",), (), (), (), (), None, None
+    ),
+    "molt_binascii_a2b_hex_315": PublicCallSignature(
+        ("hexstr",), (), (), ("ignorechars",), ("Missing",), None, None
+    ),
+    "molt_binascii_unhexlify": PublicCallSignature(
+        ("hexstr",), (), (), (), (), None, None
+    ),
+    "molt_binascii_unhexlify_315": PublicCallSignature(
+        ("hexstr",), (), (), ("ignorechars",), ("Missing",), None, None
+    ),
+    "molt_binascii_b2a_hex": PublicCallSignature(
+        (), ("data", "sep", "bytes_per_sep"), ("Missing", "1"), (), (), None, None
+    ),
+    "molt_binascii_hexlify": PublicCallSignature(
+        (), ("data", "sep", "bytes_per_sep"), ("Missing", "1"), (), (), None, None
+    ),
+    "molt_binascii_a2b_qp": PublicCallSignature(
+        (), ("data", "header"), ("False",), (), (), None, None
+    ),
+    "molt_binascii_b2a_qp": PublicCallSignature(
+        (),
+        ("data", "quotetabs", "istext", "header"),
+        ("False", "True", "False"),
+        (),
+        (),
+        None,
+        None,
+    ),
+    "molt_binascii_a2b_uu": PublicCallSignature(("data",), (), (), (), (), None, None),
+    "molt_binascii_b2a_uu": PublicCallSignature(
+        ("data",), (), (), ("backtick",), ("False",), None, None
+    ),
+    "molt_binascii_crc_hqx": PublicCallSignature(
+        ("data", "crc"), (), (), (), (), None, None
+    ),
     "molt_sys_get_lazy_imports_filter": PublicCallSignature(
         (), (), (), (), (), None, None
     ),
@@ -1788,6 +1949,9 @@ PUBLIC_CALL_SIGNATURES: dict[str, PublicCallSignature] = {
         (), ("filter",), (), (), (), None, None
     ),
     "molt_math_fma": PublicCallSignature(("x", "y", "z"), (), (), (), (), None, None),
+    "molt_binascii_crc32": PublicCallSignature(
+        ("data", "crc"), (), ("0",), (), (), None, None
+    ),
     "molt_math_gcd": PublicCallSignature((), (), (), (), (), "integers", None),
     "molt_math_lcm": PublicCallSignature((), (), (), (), (), "integers", None),
     "molt_math_hypot": PublicCallSignature((), (), (), (), (), "coordinates", None),

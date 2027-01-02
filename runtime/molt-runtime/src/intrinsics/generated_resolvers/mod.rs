@@ -4,7 +4,6 @@ mod array_resolver;
 mod ast_resolver;
 mod asyncio_resolver;
 mod atexit_resolver;
-mod base64_resolver;
 mod binascii_resolver;
 mod bisect_resolver;
 mod buffer_resolver;
@@ -124,9 +123,6 @@ pub(crate) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         return Some(v);
     }
     if let Some(v) = atexit_resolver::resolve_symbol(symbol) {
-        return Some(v);
-    }
-    if let Some(v) = base64_resolver::resolve_symbol(symbol) {
         return Some(v);
     }
     if let Some(v) = binascii_resolver::resolve_symbol(symbol) {

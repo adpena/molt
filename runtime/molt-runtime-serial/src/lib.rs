@@ -9,7 +9,7 @@ pub mod bridge;
 #[path = "../../molt-runtime-core/src/bridge_test_stubs.rs"]
 mod bridge_test_stubs;
 
-pub mod base64_mod;
+mod base_n;
 pub mod binascii;
 pub mod configparser;
 pub mod csv;
