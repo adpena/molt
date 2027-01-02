@@ -58,6 +58,7 @@ from molt.cli.source_extension_target import (
     source_extension_link_dialect,
 )
 from molt.compilation_target import Target, artifact_triple, resolve_artifact_target
+from molt.c_api_symbols import is_cpython_abi_link_symbol
 from molt.cpython_private_header import write_private_headers
 from molt.file_hashing import _sha256_file
 from molt.native_target import NativeTargetSpec
@@ -67,8 +68,8 @@ from molt.target_python import TargetPythonVersion
 _PACKAGE = "molt-stdlib-c"
 _ARCHIVE = "libmolt_stdlib_c.a"
 _HEADERS = "molt-stdlib-c-headers"
-# A cell enters when its differential has passed there. In every other cell the
-# module stays without a provider, and an import raises ModuleNotFoundError.
+# A cell enters when its differential has passed there (HF-1350). In every other
+# cell the module has no provider, and an import raises ModuleNotFoundError.
 _QUALIFIED_CELLS = frozenset(
     {
         ("aarch64-unknown-linux-gnu", "bin", "cranelift"),
@@ -215,12 +216,14 @@ def ensure_stdlib_c_archive(
         requested_target=cargo_target,
     )
     source_paths = stdlib_c_source_paths(project_root)
-    archive = target_root / triple / cargo_profile_directory(cargo_profile) / _ARCHIVE
+    profile_root = target_root / triple / cargo_profile_directory(cargo_profile)
+    # The archive of one release never replaces that of another.
+    archive = profile_root / f"stdlib-c-{pinned.release}" / _ARCHIVE
     fingerprint_path = _runtime_fingerprint_path(
         project_root,
         archive,
         cargo_profile,
-        f"{triple}.stdlib-c",
+        f"{triple}.stdlib-c-{pinned.release}",
     )
 
     def identity() -> RuntimeBuildIdentity:
@@ -331,11 +334,22 @@ def _link_requirements(
     if missing := entries.difference(*(symbols.defined for symbols in reached)):
         raise ValueError(f"The archive does not define {sorted(missing)}")
     undefined = frozenset().union(*(symbols.undefined for symbols in reached))
+    # Each stdlib profile of the runtime has the whole bridge, so one check is for
+    # all of them.
+    exports = cpython_abi_link_exports()
+    required = undefined.difference(*(symbols.defined for symbols in reached))
+    if unexported := {
+        name for name in required - exports if is_cpython_abi_link_symbol(name)
+    }:
+        raise ValueError(
+            f"The C of {', '.join(modules)} needs {sorted(unexported)}, which Molt's "
+            "C API does not export"
+        )
     return PinnedCArchive(
         SourceExtensionLinkRequirements(
             triple,
             (SourceExtensionLinkInput(str(archive), _sha256_file(archive)),),
             tuple(sorted(prefix + name for name in modules)),
         ),
-        undefined & frozenset(cpython_abi_link_exports()),
+        undefined & exports,
     )

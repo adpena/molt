@@ -119,12 +119,18 @@ macro_rules! bind_targets {
 
 attached_word_targets!(bind_targets);
 
+// The C modules that this image links: the symbol and the address of each.
+include!(concat!(env!("OUT_DIR"), "/test_c_initializers.rs"));
+
 #[derive(Clone, Copy)]
 struct Object(u64, Source);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     ActivationSlot(molt_ir::tir::ValueId),
+    /// The word is a position in `C_INITIALIZERS`. Only the call that runs an
+    /// initializer takes it.
+    CInitializer,
     Stable,
     /// The scheduler pins the poll receiver for this invocation. That loan
     /// permits reads. Only a separate retain pays for a transfer or drop.
@@ -159,6 +165,7 @@ impl Source {
             Self::Credit(_) => "owned",
             Self::SavedHome { .. } => "saved binding",
             Self::ActivationSlot(_) => "activation slot",
+            Self::CInitializer => "C initializer",
             Self::Stable => "stable",
             Self::PollReceiver => "poll receiver",
         }
@@ -588,11 +595,14 @@ fn callback_result(
     run: impl FnOnce(&Image<'_>) -> Result<u64, String>,
 ) -> u64 {
     let result = Image::current(|image| {
-        // Static calls use the stepper's explicit stack. Reentrant runtime
-        // callbacks, however, consume the libtest thread stack even if
-        // Python has raised its recursion limit. Bound these independently
-        // and unwind through the existing error channel before exhausting it.
-        const MAX_HOST_CALLBACKS: usize = 16;
+        // Static calls use the stepper's explicit stack. A reentrant runtime
+        // callback uses the machine stack, so it gets a new segment when the
+        // one of this thread has less room than one callback can need. The
+        // count is CPython's default recursion limit. It ends a program that
+        // raised its own limit, before the segments fill the memory.
+        const MAX_HOST_CALLBACKS: usize = 1000;
+        const CALLBACK_ROOM: usize = 1 << 20;
+        const SEGMENT: usize = 8 << 20;
         let depth = image.callback_depth.get();
         let caller = image.last_step.get();
         if depth >= MAX_HOST_CALLBACKS {
@@ -604,7 +614,8 @@ fn callback_result(
             })
         } else {
             image.callback_depth.set(depth + 1);
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(image)))
+            let work = || stacker::maybe_grow(CALLBACK_ROOM, SEGMENT, || run(image));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
                 .unwrap_or_else(|_| {
                     Err(match image.last_step.get() {
                         Some(site) => format!("callback failed after entering {site}"),
@@ -1344,6 +1355,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
                 .last()
                 .is_some_and(|frame| frame.identities.contains_key(&id)),
             Source::Stable => true,
+            Source::CInitializer => false,
             Source::PollReceiver => self.poll.is_some(),
             Source::StaticCell { module, index } => Image::current(|image| {
                 Ok(image
@@ -1393,6 +1405,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
                 Source::StaticCell { .. } => "replaced static cell value",
                 Source::ActivationSlot(_) => "expired activation slot",
                 Source::PollReceiver => "expired poll receiver",
+                Source::CInitializer => "use of a C initializer outside the call that runs it",
                 Source::Stable => unreachable!("stable values are always live"),
             }
             .into())
@@ -1415,10 +1428,10 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
     fn withdraw(&mut self, word: Object, end: CreditEnd) -> Result<(), String> {
         self.validate(word)?;
         if word.1 != Source::Stable {
-            let credit = self
-                .credits
-                .get_mut(&word.0)
-                .ok_or("transfer of a borrowed binding without a retain")?;
+            let credit = self.credits.get_mut(&word.0).ok_or_else(|| {
+                let kind = word.1.kind();
+                format!("transfer of a borrowed {kind} without a retain")
+            })?;
             credit.count -= 1;
             if credit.count == 0 {
                 // Cleanup pops the first acquisition itself on the last release.
@@ -1964,8 +1977,18 @@ impl ExecutionHost for Invocation<'_, '_> {
         use crate::builtins::{exceptions, frames};
         use molt_ir::tir::op_kinds_generated::RefcountBalanceRole;
         use molt_ir::{OpKind, frame_entry::FrameEntryKind};
+        // Every other use of an initializer is refused with its operand.
+        let initializer = match (op.runtime, args) {
+            (
+                Some(RuntimeFn::CpythonAbiRunStaticExtensionInit),
+                &[Object(at, Source::CInitializer), ..],
+            ) => Some(at),
+            _ => None,
+        };
         for (index, &arg) in args.iter().enumerate() {
-            self.validate_operand(op, index, arg)?;
+            if index > 0 || initializer.is_none() {
+                self.validate_operand(op, index, arg)?;
+            }
         }
         use molt_ir::tir::op_kinds_generated::{ActivationSlot, activation_slot};
         if let Some(ActivationSlot::Reserve) = activation_slot(op.opcode) {
@@ -2023,6 +2046,31 @@ impl ExecutionHost for Invocation<'_, '_> {
             .any(|arg| matches!(arg.1, Source::ActivationSlot(_)))
         {
             return Err("activation slot escaped its borrower".into());
+        }
+        if op.opcode == OpCode::NativeSymbolAddr {
+            let symbol = op
+                .routing()
+                .native_callable_symbol
+                .map(|name| body.names().resolve(name))
+                .ok_or("a symbol address without its symbol")?;
+            let at = C_INITIALIZERS
+                .iter()
+                .position(|(name, _)| *name == symbol)
+                .ok_or_else(|| format!("this judge links no C module with {symbol}"))?;
+            return Ok(Effect::One(Object(at as u64, Source::CInitializer)));
+        }
+        if let Some(at) = initializer {
+            let [_, name, spec, module] = args else {
+                return Err("the call of a C initializer takes four operands".into());
+            };
+            let (_, initializer) = C_INITIALIZERS[at as usize];
+            // The entry reads back an address that compiled code passes in a word.
+            let address = crate::provenance::abi::expose_address(initializer as *const ());
+            let bits =
+                crate::cpython_abi_hooks::molt_cpython_abi_run_static_extension_init_attached_body(
+                    self.py, address, name.0, spec.0, module.0,
+                );
+            return self.finish_call(op, bits);
         }
         if matches!(
             op.runtime,
@@ -3305,6 +3353,66 @@ fn boxed_loop_exit_preserves_pending_exception() {
         assert_eq!(tests, 2);
         assert_eq!(words.len(), 1);
         assert_eq!(words[0].0, inputs[1].0);
+    });
+}
+
+// HF-1652. The word of a C initializer is a position in a table. Read as an
+// object it is a small float, so each use but its call must be refused.
+#[test]
+fn a_c_initializer_has_one_use() {
+    let mut body = TirFunction::new(
+        molt_ir::PROGRAM_ENTRY_SYMBOL.into(),
+        vec![TirType::DynBox; 4],
+        TirType::DynBox,
+        molt_ir::FunctionReturnAbi::Value,
+    );
+    let result = body.fresh_value();
+    let operand = molt_ir::tir::ValueId;
+    RuntimeTestTransaction::with_explicit_capabilities("", |py| {
+        let slots = Default::default();
+        let literals = Default::default();
+        let mut host = Invocation::new(py, &slots, &literals);
+        let address = Object(0, Source::CInitializer);
+        let none = Object(MoltObject::none().bits(), Source::Stable);
+        let refused = |answer: Result<(), String>| {
+            let error = answer.expect_err("a use of the address as an object");
+            assert!(error.contains("outside the call that runs it"), "{error}");
+        };
+        for opcode in [
+            OpCode::BoxVal,
+            OpCode::UnboxVal,
+            OpCode::IncRef,
+            OpCode::DecRef,
+            OpCode::Bool,
+            OpCode::CheckException,
+        ] {
+            let op = TirOp::new(opcode, vec![operand(0)], vec![result]);
+            refused(host.apply(&body, &op, &[address]).map(drop));
+        }
+        for opcode in [OpCode::And, OpCode::Or] {
+            let op = TirOp::new(opcode, vec![operand(0), operand(1)], vec![result]);
+            refused(host.apply(&body, &op, &[address, none]).map(drop));
+            refused(host.apply(&body, &op, &[none, address]).map(drop));
+        }
+        let len = TirOp::new(OpCode::CallRuntime, vec![operand(0)], vec![result])
+            .with_runtime(RuntimeFn::Len);
+        refused(host.apply(&body, &len, &[address]).map(drop));
+        let run = TirOp::new(
+            OpCode::CallRuntime,
+            (0..4).map(operand).collect(),
+            vec![result],
+        )
+        .with_runtime(RuntimeFn::CpythonAbiRunStaticExtensionInit);
+        refused(
+            host.apply(&body, &run, &[none, address, none, none])
+                .map(drop),
+        );
+        let copy = TirOp::new(OpCode::Copy, vec![operand(0)], vec![result]);
+        refused(host.copy_value(&copy, &address).map(drop));
+        refused(host.export_results(&body, &mut [address]));
+        refused(host.discard_result(address));
+        assert_eq!(host.predicate(&address), None);
+        assert_eq!(host.switch_key(&address), None);
     });
 }
 

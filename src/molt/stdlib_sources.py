@@ -113,6 +113,7 @@ def _installed(tree: _SourceTree) -> bool:
 def upstream_c_sources(checkout: Path, release: str) -> Path:
     """The root of the pinned `Include` and `Modules` files."""
     root = _c_tree(checkout, source_index(release)).root
+    input_report.report_probe(root)
     if not root.is_dir() or root.resolve(strict=True) != root:
         raise RuntimeError(
             f"missing pinned CPython {release} C sources at {root}. "

@@ -14,6 +14,12 @@
 //! The module phase compiles a body with the facts that its own module proves:
 //! any program can link it, so no fact rests on what a program does not do.
 //!
+//! A module that CPython implements in C is a member as well. The step that
+//! writes the receipt compiles the pinned text. The library takes that object and
+//! compiles the function that calls its `PyInit`. Only that function names the
+//! object, and only a registry row names the function, so a program that does not
+//! import the module links neither.
+//!
 //! The files are in one directory of the compile cache, which has the name
 //! of its inputs: the digest of the compiler, then that of the request. The facts
 //! hold the same digest, so a reader never takes another library for the one that
@@ -21,7 +27,7 @@
 //! does, and so does one after the retention of the cache removed a directory that
 //! no build used for a day.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -33,7 +39,7 @@ use molt_build_record::writer::generation;
 use molt_discovery::TargetMinor;
 use molt_discovery::flow::solve::{Load, Use};
 use molt_host_process::{current_process_peak_rss_bytes, current_process_rss_bytes};
-use molt_ir::addressed_program::AppCallableRequirements;
+use molt_ir::addressed_program::{AppCallableRequirements, CompilerBodies};
 use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::ir::FunctionIR;
@@ -45,23 +51,35 @@ use molt_ir::tir::final_program::{
 };
 use molt_passes::memory_budget::backend_memory_headroom_bytes;
 use molt_source_capture::host::{self, HostFault, Kind};
+use object::{Object as _, ObjectSymbol as _};
 use serde::{Deserialize, Serialize};
 
 use super::codegen::{self, CodegenCause};
 use super::{
-    BodyStep, BoundModule, ImageProvider, ImageSearch, LostSites, OwnerSession, ProviderGap,
-    ProviderRefusal, Target, Uncompiled, Unit, catalogue, is_builtin, isolated, live_requirements,
-    lower, source_row, wire,
+    Admission, BodyStep, BoundModule, ImageProvider, ImageSearch, LostSites, OwnerSession,
+    ProviderGap, ProviderRefusal, Row, Target, Uncompiled, Unit, application_entries, c_row,
+    catalogue, is_builtin, isolated, live_requirements, lower, source_row, symbols, wire,
 };
 use crate::backend_process::BackendResources;
 use crate::backend_process::input::ContentIdentity;
 use crate::backend_process::native_batch::{MappedObject, write_native_archive_objects};
 use crate::backend_process::shared_stdlib_cache::refresh_cache_entry_recency;
 
-/// The files of one directory.
+/// The one file of a directory that a later library replaces.
 const FACTS: &str = "facts";
-const ARCHIVE: &str = "library.a";
-const FINAL_TIR: &str = "library.final";
+
+/// The archive has the name of its content, and no one writes to it in place. So a
+/// link by this path reads what the facts say. A library made again never changes the archive of
+/// a build that read the earlier facts. An archive stays as long as its directory.
+fn archive_name(content: &ContentIdentity) -> String {
+    format!("{}.a", content.sha256)
+}
+
+/// As [`archive_name`].
+fn final_name(digest: &[u8; 32]) -> String {
+    format!("{}.final", bytes_to_lower_hex(digest))
+}
+
 /// One process at a time makes a library, because it takes the whole machine. The
 /// one file serves every library of the cache, so no library leaves a lock.
 const MAKER: &str = "maker.lock";
@@ -81,6 +99,85 @@ struct Module {
     builtin: bool,
     /// The member of the archive, or why it has none.
     body: Result<Body, Uncompiled>,
+}
+
+/// The modules of one release that CPython implements in C and that this target
+/// compiles from the pinned text.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::backend_process) struct CModules {
+    /// The digest of the pins of that text.
+    pins: [u8; 32],
+    /// Each module, with what its C imports by name.
+    modules: BTreeMap<String, Vec<String>>,
+    archive: CArchive,
+}
+
+/// The archive that has one object for each module.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CArchive {
+    path: PathBuf,
+    sha256: String,
+}
+
+impl CModules {
+    pub(in crate::backend_process) fn providers(
+        &self,
+    ) -> impl Iterator<Item = wire::ProgramFixedProvider> {
+        self.modules
+            .iter()
+            .map(|(name, imports)| wire::ProgramFixedProvider {
+                name: name.clone(),
+                kind: wire::ProgramProviderKind::PinnedC,
+                sha256: Some(self.pins.to_vec()),
+                python_exports: Vec::new(),
+                runtime_imports: imports.clone(),
+            })
+    }
+
+    /// What selects a library. The place of the archive does not.
+    pub(in crate::backend_process) fn content(&self) -> impl Serialize {
+        (&self.pins, &self.modules, &self.archive.sha256)
+    }
+
+    /// The object that defines each symbol of `inits`, from the archive that the
+    /// receipt names.
+    fn objects(&self, inits: &[String]) -> io::Result<Vec<Vec<u8>>> {
+        let CArchive { path, sha256 } = &self.archive;
+        let bytes = host::read(path).required(path)?;
+        let failed = |cause: &str| io::Error::other(format!("{}: {cause}", path.display()));
+        if ContentIdentity::of_bytes(&bytes).sha256 != *sha256 {
+            return Err(failed("the C archive changed after the toolchain step"));
+        }
+        let archive = object::read::archive::ArchiveFile::parse(&*bytes);
+        let archive = archive.map_err(io::Error::other)?;
+        let mut objects = vec![None; inits.len()];
+        for member in archive.members() {
+            let data = member.and_then(|member| member.data(&*bytes));
+            let data = data.map_err(io::Error::other)?;
+            let file = object::File::parse(data).map_err(io::Error::other)?;
+            for symbol in file.symbols().filter(|symbol| symbol.is_global()) {
+                let name = symbol.name().map_err(io::Error::other)?;
+                let name = match file.format() {
+                    object::BinaryFormat::MachO => name.strip_prefix('_').unwrap_or(name),
+                    _ => name,
+                };
+                if symbol.is_definition()
+                    && let Some(index) = inits.iter().position(|init| init == name)
+                {
+                    objects[index] = Some(data.to_vec());
+                }
+            }
+        }
+        inits
+            .iter()
+            .zip(objects)
+            .map(|(init, object)| {
+                object.ok_or_else(|| failed(&format!("no object defines {init}")))
+            })
+            .collect()
+    }
 }
 
 /// What a program must know of a body that it links.
@@ -109,7 +206,8 @@ pub(in crate::backend_process) struct Library {
     #[serde(skip)]
     pub(in crate::backend_process) archive: PathBuf,
     pub(in crate::backend_process) content: ContentIdentity,
-    /// The archive when its writer hashed it. A later one is hashed again.
+    /// The archive at its place, when its writer knew its hash. Another file there
+    /// is hashed again.
     written: Option<StatToken>,
     /// Where the file of the final TIR of each body of the archive is, if a
     /// build asked for it.
@@ -119,16 +217,33 @@ pub(in crate::backend_process) struct Library {
     final_digest: [u8; 32],
     /// In the order of their names.
     modules: Vec<Module>,
+    /// The function of each C module, or why the library has no object of it.
+    c_modules: BTreeMap<String, Result<Body, Uncompiled>>,
     /// Why a name of the library has no source to compile.
     unread: Vec<Uncompiled>,
+    /// Facts that a file gave are of a library that was there.
+    #[serde(skip)]
+    outcome: LibraryOutcome,
+}
+
+/// If a build took the library from the store, or did the work itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LibraryOutcome {
+    #[default]
+    Found,
+    Made,
 }
 
 /// What one image took from a library.
 #[derive(Serialize)]
 pub(in crate::backend_process) struct LibraryUse {
+    outcome: LibraryOutcome,
     /// The modules with a body, and those that the image took.
     modules: usize,
     linked: usize,
+    /// The C modules among the linked ones.
+    c_modules: Vec<String>,
     /// Each module without a body. A program that has it reports the cause.
     absent: Vec<Absent>,
 }
@@ -151,12 +266,12 @@ impl Library {
         let Ok(mut library) = rmp_serde::from_slice::<Self>(&content) else {
             return Ok(None);
         };
-        library.archive = facts.with_file_name(ARCHIVE);
+        library.archive = facts.with_file_name(archive_name(&library.content));
         if library.key != *key || !library.has_its_archive()? {
             return Ok(None);
         }
         library.final_path = facts
-            .with_file_name(FINAL_TIR)
+            .with_file_name(final_name(&library.final_digest))
             .into_os_string()
             .into_string()
             .map_err(|_| io::Error::other("the library directory is not text"))?;
@@ -190,15 +305,31 @@ impl Library {
         })
     }
 
-    pub(super) fn used(&self, linked: usize) -> LibraryUse {
+    pub(super) fn c_module(&self, name: &str) -> Option<Result<&Body, &Uncompiled>> {
+        self.c_modules.get(name).map(Result::as_ref)
+    }
+
+    pub(super) fn used(&self, linked: usize, c_modules: Vec<String>) -> LibraryUse {
         let absent = self.modules.iter().filter_map(|module| {
             let cause = module.body.as_ref().err()?;
             Some((Some(&module.filename), cause))
         });
-        let absent = absent.chain(self.unread.iter().map(|cause| (None, cause)));
+        let c_absent = self
+            .c_modules
+            .values()
+            .filter_map(|body| body.as_ref().err());
+        let absent = absent.chain(
+            self.unread
+                .iter()
+                .chain(c_absent)
+                .map(|cause| (None, cause)),
+        );
+        let c_bodies = self.c_modules.values().filter(|body| body.is_ok()).count();
         LibraryUse {
-            modules: self.modules.iter().filter(|row| row.body.is_ok()).count(),
+            outcome: self.outcome,
+            modules: self.modules.iter().filter(|row| row.body.is_ok()).count() + c_bodies,
             linked,
+            c_modules,
             absent: absent
                 .map(|(path, cause)| Absent {
                     path: path.cloned(),
@@ -238,6 +369,7 @@ pub(in crate::backend_process) struct LibraryRequest<'a> {
     pub(in crate::backend_process) version_micro: u8,
     pub(in crate::backend_process) version_release: &'a str,
     pub(in crate::backend_process) version_serial: u8,
+    pub(in crate::backend_process) c_modules: Option<&'a CModules>,
     /// The caller gives its program to the judge, which reads the final TIR.
     pub(in crate::backend_process) final_tir: bool,
 }
@@ -307,45 +439,134 @@ impl LibraryRequest<'_> {
     }
 }
 
+/// What the compiler gives of a library.
+struct Members {
+    modules: Vec<Module>,
+    c_modules: BTreeMap<String, Result<Body, Uncompiled>>,
+    unread: Vec<Uncompiled>,
+    objects: Vec<MappedObject>,
+    finals: Vec<FinalMember>,
+}
+
 /// The library of this request, which this process makes unless it is there.
 pub(in crate::backend_process) fn write_library(
     request: LibraryRequest<'_>,
     resources: &mut BackendResources,
 ) -> io::Result<Library> {
-    let Address {
-        key,
-        entry,
-        modules: mut names,
-    } = request.address(&resources.environment)?;
-    let facts = entry.join(FACTS);
-    // A maker can replace the library during this read, so an error here decides
-    // nothing. The read below has the lock.
-    if let Ok(Some(library)) = Library::read(&facts, &key)
-        && library.serves(request.final_tir)?
-    {
-        return Ok(library);
-    }
+    let address = request.address(&resources.environment)?;
+    address.library(request.store, request.final_tir, |names, work| {
+        compile_library(&request, names, work, resources)
+    })
+}
 
-    std::fs::create_dir_all(request.store)?;
-    let maker = File::create(request.store.join(MAKER))?;
-    maker.lock()?;
-    // Another process can have made it while this one waited.
-    let mut made = Library::read(&facts, &key)?;
-    if let Some(library) = &made
-        && library.serves(request.final_tir)?
-        && let Some(library) = made.take()
-    {
-        return Ok(library);
+impl Address {
+    /// The library that is there, or that of `make`, which gets the names of the
+    /// modules and a directory for its files.
+    fn library(
+        self,
+        store: &Path,
+        keep_final_tir: bool,
+        make: impl FnOnce(BTreeSet<String>, &Path) -> io::Result<Members>,
+    ) -> io::Result<Library> {
+        let Self {
+            key,
+            entry,
+            modules: names,
+        } = self;
+        let facts = entry.join(FACTS);
+        if let Some(library) = Library::read(&facts, &key)?
+            && library.serves(keep_final_tir)?
+        {
+            return Ok(library);
+        }
+
+        std::fs::create_dir_all(store)?;
+        let maker = File::create(store.join(MAKER))?;
+        maker.lock()?;
+        // Another process can have made it while this one waited.
+        let mut made = Library::read(&facts, &key)?;
+        if let Some(library) = &made
+            && library.serves(keep_final_tir)?
+            && let Some(library) = made.take()
+        {
+            return Ok(library);
+        }
+        let staged = tempfile::Builder::new()
+            .prefix(".library-")
+            .tempdir_in(store)?;
+        let work = tempfile::tempdir_in(staged.path())?;
+        let Members {
+            modules,
+            c_modules,
+            unread,
+            objects,
+            finals,
+        } = make(names, work.path())?;
+        let final_tir = staged.path().join("final");
+        let final_digest = join_final_tir(&finals, keep_final_tir.then_some(&final_tir))?;
+        if let Some(mut library) = made {
+            // Only the file is new. It is of the same bodies, or the judge would read
+            // another library.
+            if library.final_digest != final_digest {
+                let error = format!("the final TIR of {} is not reproducible", entry.display());
+                return Err(io::Error::other(error));
+            }
+            std::fs::rename(&final_tir, &library.final_path)?;
+            library.outcome = LibraryOutcome::Made;
+            return Ok(library);
+        }
+        let joined = staged.path().join("archive");
+        let content = write_native_archive_objects(&joined, &objects)?;
+        drop((objects, finals));
+        work.close()?;
+        std::fs::create_dir_all(&entry)?;
+        let archive = entry.join(archive_name(&content));
+        std::fs::rename(&joined, &archive)?;
+        if keep_final_tir {
+            std::fs::rename(&final_tir, entry.join(final_name(&final_digest)))?;
+        }
+        // A rename can change the generation, so this is that of the file at its place.
+        let written = generation(&archive);
+        let library = Library {
+            key,
+            archive: PathBuf::new(),
+            content,
+            written,
+            final_path: String::new(),
+            final_digest,
+            modules,
+            c_modules,
+            unread,
+            outcome: LibraryOutcome::Made,
+        };
+        let bytes = rmp_serde::to_vec_named(&library).map_err(io::Error::other)?;
+        // No reader takes the other files before the facts name them.
+        let named = staged.path().join(FACTS);
+        std::fs::write(&named, &bytes)?;
+        std::fs::rename(&named, &facts)?;
+        let read = Library::read(&facts, &key)?.ok_or_else(|| {
+            let facts = facts.display();
+            io::Error::other(format!("{facts} is not the library that was just written"))
+        })?;
+        Ok(Library {
+            outcome: library.outcome,
+            ..read
+        })
     }
-    let staged = tempfile::Builder::new()
-        .prefix(".library-")
-        .tempdir_in(request.store)?;
-    let work = tempfile::tempdir_in(staged.path())?;
+}
+
+/// Each module of `names` and of the pinned Lib, and each C module.
+fn compile_library(
+    request: &LibraryRequest<'_>,
+    mut names: BTreeSet<String>,
+    work: &Path,
+    resources: &mut BackendResources,
+) -> io::Result<Members> {
     // A body names each entry of the whole contract. The program that links
     // the body checks its needs against the runtime that it has.
     let entries: Vec<_> = RuntimeFn::ALL.iter().map(|entry| entry.symbol()).collect();
     let entries = entries.join("\n");
-    let path = work.path().join("entries");
+    let path = work.join("entries");
     std::fs::write(&path, &entries)?;
     let path = path
         .to_str()
@@ -427,14 +648,25 @@ pub(in crate::backend_process) fn write_library(
                 _ => None,
             })
             .collect();
-        let members = members(&units, &target, work.path(), request.final_tir, resources);
+        let members = members(&units, &target, work, request.final_tir, resources);
         let members = members.map_err(|error| error.to_string())?;
         search.unchanged(None)?;
         Ok((members, unread))
     });
     let (members, unread) = match admitted.map_err(io::Error::other)? {
-        super::Admission::Held(held) => held,
-        _ => return Err(io::Error::other("the library search has no entry")),
+        Admission::Held(held) => held,
+        Admission::NoEntry(gap) => return Err(io::Error::other(gap.to_string())),
+        Admission::Unprovided { module, gap } => {
+            return Err(io::Error::other(gap.text(&module)));
+        }
+        Admission::Rejected(source, _) => {
+            return Err(io::Error::other(
+                Uncompiled::PinnedSource(source).to_string(),
+            ));
+        }
+        Admission::NeedsAssessment(_) | Admission::Providers(_) => {
+            return Err(io::Error::other("a library requires a source entry"));
+        }
     };
     let mut modules = Vec::with_capacity(members.len());
     let mut objects = Vec::with_capacity(members.len());
@@ -446,44 +678,25 @@ pub(in crate::backend_process) fn write_library(
             finals.push(final_tir);
         }
     }
-
-    let final_tir = staged.path().join(FINAL_TIR);
-    let final_digest = join_final_tir(&finals, request.final_tir.then_some(&final_tir))?;
-    if let Some(library) = made {
-        // Another process can link that archive now, so only the file is new. It
-        // is of the same bodies, or the judge would read another library.
-        if library.final_digest != final_digest {
-            let error = format!("the final TIR of {} is not reproducible", entry.display());
-            return Err(io::Error::other(error));
+    let mut c_modules = BTreeMap::new();
+    if let Some(provided) = request.c_modules {
+        let keep = request.final_tir;
+        for (name, body, compiled) in c_members(provided, work, keep, resources)? {
+            c_modules.insert(name, body);
+            if let Some((function, c_object, final_tir)) = compiled {
+                objects.extend([function, c_object]);
+                finals.push(final_tir);
+            }
         }
-        std::fs::rename(&final_tir, &library.final_path)?;
-        return Ok(library);
     }
-    let archive = staged.path().join(ARCHIVE);
-    let content = write_native_archive_objects(&archive, &objects)?;
-    let written = generation(&archive);
-    drop((objects, finals));
-    work.close()?;
-    let library = Library {
-        key,
-        archive: PathBuf::new(),
-        content,
-        written,
-        final_path: String::new(),
-        final_digest,
+
+    Ok(Members {
         modules,
+        c_modules,
         unread,
-    };
-    let bytes = rmp_serde::to_vec_named(&library).map_err(io::Error::other)?;
-    std::fs::write(staged.path().join(FACTS), &bytes)?;
-    // Only a maker writes here, and this process is the one maker. So what is
-    // there is what this process read above, and it is not this library.
-    if host::link_metadata(&entry).found()?.is_some() {
-        std::fs::remove_dir_all(&entry)?;
-    }
-    molt_artifact_publish::publish_directory_exclusive(staged.path(), &entry)?;
-    Library::read(&facts, &key)?
-        .ok_or_else(|| io::Error::other(format!("{} is not what was written", facts.display())))
+        objects,
+        finals,
+    })
 }
 
 /// The digest of the final TIR of every member, and with `output` one file of it.
@@ -539,8 +752,8 @@ enum FinalMember {
     },
 }
 
-/// A module, and its object and final TIR if it has a body.
-type Member = (Module, Option<(MappedObject, FinalMember)>);
+/// The object and the final TIR of a member that has a body.
+type Files = Option<(MappedObject, FinalMember)>;
 
 /// The modules that compile together. The largest one starts first and alone, and
 /// the memory that it took is the measure of each later one. So the sum of those
@@ -606,7 +819,7 @@ fn members(
     directory: &Path,
     keep_final_tir: bool,
     resources: &BackendResources,
-) -> io::Result<Vec<Member>> {
+) -> io::Result<Vec<(Module, Files)>> {
     let threads =
         molt_backend::tir::pipeline_cache::tir_optimization_resource_plan(&resources.environment)
             .threads;
@@ -626,13 +839,24 @@ fn members(
     let members = Mutex::new(Vec::with_capacity(units.len()));
     let drive = || {
         while let Some(index) = drivers.start() {
-            let member = member(
-                &units[index],
-                target,
-                &directory.join(format!("{index}.o")),
-                keep_final_tir,
-                resources,
-            );
+            let unit = &units[index];
+            let object = directory.join(format!("{index}.o"));
+            let member = member(unit.name, &object, keep_final_tir, |sink| {
+                let bound = lower(unit, target)?;
+                let row = source_row(unit, bound.globals.clone(), Some(bound.symbol.clone()));
+                compile(unit.name, bound, row, resources, sink)
+            });
+            let member = member.map(|(body, compiled)| {
+                let module = Module {
+                    name: unit.name.to_owned(),
+                    sha256: *unit.sha256,
+                    filename: unit.filename.to_owned(),
+                    is_package: unit.is_package,
+                    builtin: unit.builtin,
+                    body,
+                };
+                (module, compiled)
+            });
             drivers.end(current_process_peak_rss_bytes().unwrap_or(0));
             let mut members = members.lock().unwrap_or_else(PoisonError::into_inner);
             members.push((index, member));
@@ -652,19 +876,68 @@ fn members(
     members.into_iter().map(|(_, member)| member).collect()
 }
 
+/// A C module: the function that calls its `PyInit`, and the object that has it.
+type CMember = (
+    String,
+    Result<Body, Uncompiled>,
+    Option<(MappedObject, MappedObject, FinalMember)>,
+);
+
+fn c_members(
+    provided: &CModules,
+    directory: &Path,
+    keep_final_tir: bool,
+    resources: &BackendResources,
+) -> io::Result<Vec<CMember>> {
+    let names = provided.modules.keys();
+    let inits: Vec<_> = names.clone().map(|name| format!("PyInit_{name}")).collect();
+    let objects = provided.objects(&inits)?;
+    let mut members = Vec::with_capacity(objects.len());
+    for ((name, init), c_object) in names.zip(&inits).zip(objects) {
+        let function = directory.join(format!("{init}.function.o"));
+        let (body, compiled) = member(name, &function, keep_final_tir, |sink| {
+            let (symbol, _) = symbols(name);
+            let function = application_entries::c_module(&symbol, name, init);
+            let bodies = CompilerBodies::admit(vec![function])
+                .map_err(|error| BodyStep::Document.failed(name, error))?;
+            let row = c_row(name, symbol.clone());
+            let bound = BoundModule {
+                symbol,
+                bodies,
+                globals: Vec::new(),
+                lost: LostSites::new(),
+            };
+            compile(name, bound, row, resources, sink)
+        })?;
+        let compiled = match compiled {
+            None => None,
+            Some((function, final_tir)) => {
+                let path = directory.join(format!("{init}.o"));
+                std::fs::write(&path, c_object)?;
+                Some((function, MappedObject::file(&path)?, final_tir))
+            }
+        };
+        members.push((name.clone(), body, compiled));
+    }
+    Ok(members)
+}
+
+/// What the compiler gives of one body: its facts, its object and the digest of
+/// its final TIR.
+type Compiled = (Body, Vec<u8>, [u8; 32]);
+
 /// A failure of the host ends the step. A failure of the compiler is a fact of
 /// this module.
 fn member(
-    unit: &Unit<'_>,
-    target: &Target<'_>,
+    name: &str,
     object: &Path,
     keep_final_tir: bool,
-    resources: &BackendResources,
-) -> io::Result<Member> {
+    compile: impl FnOnce(File) -> Result<Compiled, Uncompiled>,
+) -> io::Result<(Result<Body, Uncompiled>, Files)> {
     let path = object.with_extension("final");
-    let sink = std::fs::File::create(&path)?;
-    let work = std::panic::AssertUnwindSafe(|| compile(unit, target, resources, sink));
-    let (body, compiled) = match isolated(unit.name, work) {
+    let sink = File::create(&path)?;
+    let work = std::panic::AssertUnwindSafe(|| compile(sink));
+    Ok(match isolated(name, work) {
         Ok((body, bytes, digest)) => {
             let final_tir = FinalProgram::read(MappedObject::file(&path)?, &digest)
                 .map_err(io::Error::other)?;
@@ -677,7 +950,7 @@ fn member(
                 })
                 .collect();
             match rows {
-                Err(cause) => (Err(BodyStep::Document.failed(unit.name, cause)), None),
+                Err(cause) => (Err(BodyStep::Document.failed(name, cause)), None),
                 Ok(rows) => {
                     std::fs::write(object, bytes)?;
                     // A host can refuse to remove a mapped file, so the map ends first.
@@ -701,43 +974,34 @@ fn member(
             }
         }
         Err(cause) => (Err(cause), None),
-    };
-    let module = Module {
-        name: unit.name.to_owned(),
-        sha256: *unit.sha256,
-        filename: unit.filename.to_owned(),
-        is_package: unit.is_package,
-        builtin: unit.builtin,
-        body,
-    };
-    Ok((module, compiled))
+    })
 }
 
+/// `row` proves the slots of the module. The program owns the registry.
 fn compile(
-    unit: &Unit<'_>,
-    target: &Target<'_>,
+    name: &str,
+    bound: BoundModule,
+    row: Row,
     resources: &BackendResources,
-    sink: std::fs::File,
-) -> Result<(Body, Vec<u8>, [u8; 32]), Uncompiled> {
+    sink: File,
+) -> Result<Compiled, Uncompiled> {
     let BoundModule {
         symbol,
         mut bodies,
         globals,
         lost,
-    } = lower(unit, target)?;
+    } = bound;
     let slots = bodies
         .code_slots(std::iter::empty())
-        .map_err(|error| BodyStep::CodeSlots.failed(unit.name, error))?;
+        .map_err(|error| BodyStep::CodeSlots.failed(name, error))?;
     let callables = bodies.take_callables();
-    let module_slots = bodies.take_module_imports(unit.name);
+    let module_slots = bodies.take_module_imports(name);
     let code_slots = slots.iter().map(|(owner, _)| owner.to_owned()).collect();
-    let row = source_row(unit, globals.clone(), Some(symbol.clone()));
     let registry = ApplicationRegistryPacker::pack(catalogue(vec![row]))
-        .map_err(|error| BodyStep::Registry.failed(unit.name, error))?;
-    // The row proves the slots of this module. The program owns the registry.
+        .map_err(|error| BodyStep::Registry.failed(name, error))?;
     let mut document = bodies
         .bind(Some(registry), slots)
-        .map_err(|error| BodyStep::CodeSlots.failed(unit.name, error))?;
+        .map_err(|error| BodyStep::CodeSlots.failed(name, error))?;
     let (roots, callables) = live_requirements(&document, &callables, &resources.environment);
     molt_backend::passes::eliminate_dead_functions_with_roots(
         &resources.environment,
@@ -749,11 +1013,11 @@ fn compile(
         .functions
         .iter()
         .find(|function| function.name == symbol)
-        .ok_or_else(|| BodyStep::Declaration.failed(unit.name, "no initializer"))?
+        .ok_or_else(|| BodyStep::Declaration.failed(name, "no initializer"))?
         .extern_declaration()
-        .map_err(|error| BodyStep::Declaration.failed(unit.name, error))?;
+        .map_err(|error| BodyStep::Declaration.failed(name, error))?;
     let ungenerated = |causes| Uncompiled::Codegen {
-        module: unit.name.to_owned(),
+        module: name.to_owned(),
         causes,
     };
     let mut backend = resources.object_compiler(&resources.environment, None);
@@ -795,7 +1059,9 @@ impl Library {
             final_path: String::new(),
             final_digest: [0; 32],
             modules: Vec::new(),
+            c_modules: BTreeMap::new(),
             unread: Vec::new(),
+            outcome: LibraryOutcome::Found,
         }
     }
 }
@@ -808,7 +1074,8 @@ mod tests {
     fn a_library_of_another_request_or_with_a_changed_archive_is_refused() {
         let directory = tempfile::tempdir().unwrap();
         let facts = directory.path().join(FACTS);
-        let archive = directory.path().join(ARCHIVE);
+        let content = ContentIdentity::of_bytes(b"members");
+        let archive = directory.path().join(archive_name(&content));
         std::fs::write(&archive, b"members").unwrap();
         let library = Library::of_archive(&archive, [1; 32]);
         std::fs::write(&facts, rmp_serde::to_vec_named(&library).unwrap()).unwrap();
@@ -824,6 +1091,9 @@ mod tests {
         std::fs::write(&archive, b"mambers").unwrap();
         assert!(!is_there(1));
         // What the host does not read is not a library that is not there.
+        std::fs::remove_file(&archive).unwrap();
+        std::fs::create_dir(&archive).unwrap();
+        assert!(Library::read(&facts, &[1; 32]).is_err());
         std::fs::remove_file(&facts).unwrap();
         std::fs::create_dir(&facts).unwrap();
         assert!(Library::read(&facts, &[1; 32]).is_err());
@@ -855,6 +1125,7 @@ mod tests {
             version_micro: 0,
             version_release: "final",
             version_serial: 0,
+            c_modules: None,
             final_tir: false,
         };
         let mut resources = BackendResources::default();
@@ -865,5 +1136,46 @@ mod tests {
         let error = write_library(request, &mut resources).err().unwrap();
         assert_eq!(error.to_string(), cause);
         assert!(facts.is_dir());
+    }
+
+    /// HF-1636. The reply of a build says if it did the work of its library. The
+    /// runner reads these words.
+    #[test]
+    fn the_second_build_finds_the_library_of_the_first() {
+        let store = tempfile::tempdir().unwrap();
+        let object = object::write::Object::new(
+            object::BinaryFormat::Elf,
+            object::Architecture::X86_64,
+            object::Endianness::Little,
+        )
+        .write()
+        .unwrap();
+        let mut runs = 0;
+        let mut build = |keep_final_tir| {
+            let address = Address {
+                key: [1; 32],
+                entry: store.path().join("entry"),
+                modules: BTreeSet::new(),
+            };
+            let library = address.library(store.path(), keep_final_tir, |_, work| {
+                runs += 1;
+                let path = work.join("member.o");
+                std::fs::write(&path, &object)?;
+                Ok(Members {
+                    modules: Vec::new(),
+                    c_modules: BTreeMap::new(),
+                    unread: Vec::new(),
+                    objects: vec![MappedObject::file(&path)?],
+                    finals: Vec::new(),
+                })
+            });
+            let used = library.unwrap().used(0, Vec::new());
+            (serde_json::to_value(used).unwrap()["outcome"].clone(), runs)
+        };
+        assert_eq!(build(false), ("made".into(), 1));
+        assert_eq!(build(false), ("found".into(), 1));
+        // The judge needs the final TIR, which the first two builds did not ask for.
+        assert_eq!(build(true), ("made".into(), 2));
+        assert_eq!(build(true), ("found".into(), 2));
     }
 }

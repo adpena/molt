@@ -87,8 +87,13 @@ from molt.cli.runtime_cargo_plan import RuntimeCargoPlan
 from molt.cli.runtime_features import profile_link_features
 from molt.cli.runtime_native_codegen import NativeRuntimeCodegenBinding
 from molt.cli.rust_cpu_policy import resolve_rust_cpu_policy
+from molt.cli.stdlib_c_archive import (
+    ensure_stdlib_c_archive,
+    pinned_c_modules,
+    pinned_c_plan,
+)
 from molt.cli.wrapper_build import _build_driver
-from molt.compilation_target import native_target_spec, target_name
+from molt.compilation_target import Target, native_target_spec, target_name
 from molt.compiler_distribution import installed_compiler
 from molt.default_paths import compiled_library_root
 from molt.durable_file_identity import StatToken
@@ -227,6 +232,58 @@ def _pythons(
             }
         )
     return rows
+
+
+def _c_modules(
+    python: TargetPythonVersion,
+    target: Target,
+    *,
+    codegen_backend: str,
+    cargo_profile: str,
+    cargo_timeout: float | None,
+    published: dict[Path, StatToken | None],
+) -> dict[str, object] | None:
+    """The modules of ``python`` that CPython implements in C and that this cell
+    compiles from the pinned text, with the archive of their objects.
+
+    None: there are none, which is known before any build starts. The release
+    has none, no run has proved the cell, or this Molt is an installation, which
+    has no C archive and no source to make one. A build that fails is no such
+    fact. It raises, and the step then records nothing.
+    """
+    if installed_compiler(compiler_source_root()) is not None:
+        return None
+    index = pinned_c_modules(
+        target, python, emit="bin", linked=False, backend=codegen_backend
+    )
+    plan = pinned_c_plan(index, index.c_modules) if index is not None else None
+    if index is None or plan is None:
+        return None
+    (archive,) = ensure_stdlib_c_archive(
+        plan,
+        project_root=compiler_source_root(),
+        target=target,
+        cargo_profile=cargo_profile,
+        cargo_timeout=cargo_timeout,
+        json_output=False,
+    ).requirements.inputs
+    path = Path(archive.path)
+    # The token and the digest are of one open file. A later change of the file
+    # has another token, so the record of this step is then out of date.
+    with path.open("rb") as file:
+        published[path] = input_report.stat_token(path, os.fstat(file.fileno()))
+        sha256 = hashlib.file_digest(file, "sha256").hexdigest()
+    if sha256 != archive.sha256:
+        raise RuntimeError(
+            f"the archive of the C modules changed during the step: {path}"
+        )
+    return {
+        "pins": list(bytes.fromhex(plan.digest)),
+        "modules": {
+            name: list(index.c_modules[name].runtime_imports) for name in plan.modules
+        },
+        "archive": {"path": archive.path, "sha256": sha256},
+    }
 
 
 def _profile_ladder(
@@ -390,6 +447,20 @@ def write_build_toolchain(
             "identity": compiler_content,
         },
     }
+    try:
+        for python in _SUPPORTED_TARGET_PYTHON_VERSIONS:
+            row = next(row for row in pythons if row["minor"] == python.minor)
+            # The compiler refuses a Python whose sources are not installed.
+            row["c_modules"] = row["upstream"] and _c_modules(
+                python,
+                target,
+                codegen_backend=codegen_backend,
+                cargo_profile=runtime_cargo_profile,
+                cargo_timeout=cargo_timeout,
+                published=published,
+            )
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        return fail(str(exc), False, command=_COMMAND)
     library_store = str(compiled_library_root(molt_root))
     # The compiler that asks for a runtime has its library already.
     if main_stub is None and pythons[0]["upstream"]:

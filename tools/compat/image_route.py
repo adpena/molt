@@ -278,10 +278,19 @@ class ToolchainKey:
         )
 
 
+class CArchive(msgspec.Struct, frozen=True):
+    """The pinned C modules of one Python, and the archive of their objects."""
+
+    path: str
+    sha256: str
+    modules: tuple[str, ...]
+
+
 @dataclass(frozen=True, slots=True)
 class Toolchain:
     receipt: Path
     compiler: str
+    c_archives: frozenset[CArchive]
     environment: Mapping[str, str]
 
 
@@ -323,9 +332,15 @@ def toolchains(
                     f"no image toolchain for {group} ({done.returncode})\n{done.stderr}"
                 )
             for key, receipt in zip(group, receipts, strict=True):
-                identity = json.loads(receipt.read_bytes())["identity"]
-                compiler = identity["compiler"]["path"]
-                found[key] = Toolchain(receipt, compiler, step)
+                content = json.loads(receipt.read_bytes())
+                archives = frozenset(
+                    CArchive(**row["archive"], modules=tuple(sorted(row["modules"])))
+                    for python in content["pythons"]
+                    if (row := python["c_modules"])
+                )
+                found[key] = Toolchain(
+                    receipt, content["identity"]["compiler"]["path"], archives, step
+                )
         yield found
 
 
@@ -414,9 +429,13 @@ def _build(
         if done.returncode != _EXIT[type(reply)]:
             raise ValueError(f"exit status {done.returncode} contradicts the reply")
         output = request["output"]
-        for path in (output["executable"], *(output["rows"] or {}).values()):
-            if isinstance(reply, Built) != os.path.isfile(path):
-                raise ValueError("the output contradicts the reply")
+        files = (output["executable"], *(output["rows"] or {}).values())
+        # A build publishes its files complete, and then only the reply can fail.
+        made = isinstance(reply, Built) or (
+            isinstance(reply, Failed) and reply.stage == "reply"
+        )
+        if set(map(os.path.isfile, files)) != {made}:
+            raise ValueError("the output contradicts the reply")
         return reply
     except (msgspec.DecodeError, ValueError) as error:
         return done.as_build_failure(

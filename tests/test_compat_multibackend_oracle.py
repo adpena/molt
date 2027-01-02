@@ -2940,7 +2940,7 @@ def _image_record(
         return case.compiler
 
     monkeypatch.setattr(compat_backends, "_guarded_run", run)
-    toolchain = image_route.Toolchain(path, "molt-backend", {})
+    toolchain = image_route.Toolchain(path, "molt-backend", frozenset(), {})
     toolchains = defaultdict(lambda: toolchain)
     corpus = compat_backends.ImageCorpus(toolchains)
     if case.judged:

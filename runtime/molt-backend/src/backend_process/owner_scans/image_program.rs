@@ -43,6 +43,7 @@ use molt_codegen_abi::{
 use molt_discovery::catalog_generated::BUILTINS_MODULE_NAME;
 use molt_discovery::closed_world::program::{ExitStatement, ProgramSource, SourceWarningKind};
 use molt_discovery::closed_world::program_texts::TextCaller;
+use molt_discovery::filesystem::ModuleName;
 use molt_discovery::filesystem::RootOwner;
 use molt_discovery::flow::room::Exhausted;
 use molt_discovery::flow::solve::image::{
@@ -84,7 +85,7 @@ use super::{
     wire,
 };
 use crate::backend_process::cause_text::with_text;
-use crate::backend_process::schedule::{LeastProfiles, StdlibProfile};
+use crate::backend_process::schedule::{LeastProfiles, Provided, StdlibProfile, StepError};
 use crate::backend_process::syntax_facts::source_key;
 use crate::backend_process::{
     BackendResources, BackendTarget, BackendTargetEmitRequest, NativeTargetOptions,
@@ -99,7 +100,9 @@ use molt_ir::backend_product::LoadedBackendProduct;
 use tempfile::NamedTempFile;
 
 use library::Body;
-pub(in crate::backend_process) use library::{Library, LibraryRequest, LibraryUse, write_library};
+pub(in crate::backend_process) use library::{
+    CModules, Library, LibraryRequest, LibraryUse, write_library,
+};
 use molt_ir::tir::final_program::FinalOutput;
 
 /// The name of the row that the application enters.
@@ -361,11 +364,20 @@ pub(in crate::backend_process) struct Runtime<'a> {
 }
 
 pub(in crate::backend_process) type ChooseRuntime<'a> =
-    &'a mut dyn FnMut(&BTreeSet<RuntimeFn>) -> io::Result<ChosenRuntime>;
+    &'a dyn Fn(&BTreeSet<RuntimeFn>) -> Result<Provided<'a>, StepError>;
 
-pub(in crate::backend_process) struct ChosenRuntime {
-    pub(in crate::backend_process) callable_symbols: String,
-    pub(in crate::backend_process) sha256: String,
+/// Why a request gives no image.
+pub(in crate::backend_process) enum Stop {
+    /// The report has the causes.
+    Image(io::Error),
+    /// The step gave no runtime for the entries that the program reaches.
+    Runtime(StepError),
+}
+
+impl From<io::Error> for Stop {
+    fn from(error: io::Error) -> Self {
+        Self::Image(error)
+    }
 }
 
 /// A limit of the registry that the names of a program can pass.
@@ -753,6 +765,57 @@ fn source_row(unit: &Unit<'_>, globals: Vec<String>, symbol: Option<String>) -> 
     }
 }
 
+/// The row of a C module, which has no file.
+fn c_row(name: &str, symbol: String) -> Row {
+    Row {
+        name: name.to_owned(),
+        globals: Vec::new(),
+        init_symbol: Some(symbol),
+        runs: None,
+        flags: RegistryFlag::HasBody.mask(),
+        kind: RegistryKind::Extension,
+        origin: format!("<static:{name}>"),
+        portions: Vec::new(),
+        file: None,
+    }
+}
+
+/// The C modules that the image asks for, or that the C of another one imports,
+/// each with what its own C imports.
+fn c_modules<'a>(
+    image: &'a Image<ProvidersOnly>,
+    search: &'a dyn ImageSearch,
+) -> BTreeMap<&'a str, &'a [ModuleName]> {
+    let mut found = BTreeMap::new();
+    let mut asked: Vec<_> = image.absent_names().collect();
+    while let Some(name) = asked.pop() {
+        if !found.contains_key(name)
+            && let Some(ImageProvider::PinnedC(imports)) = search.provider(name)
+        {
+            found.insert(name, imports);
+            asked.extend(imports.iter().map(ModuleName::as_str));
+        }
+    }
+    found
+}
+
+/// The modules that only C imports, and that the image can have. The import of
+/// any other one raises when the C runs it.
+fn imports_of_c(image: &Image<ProvidersOnly>, search: &mut dyn ImageSearch) -> Vec<String> {
+    let names: BTreeSet<_> = image.modules().map(|module| image.name(module)).collect();
+    let in_c = c_modules(image, search);
+    let imports = in_c.values().copied().flatten().map(ModuleName::as_str);
+    let missing: BTreeSet<_> = imports
+        .filter(|name| !names.contains(name) && !in_c.contains_key(name))
+        .map(str::to_owned)
+        .collect();
+    let given = |name: &String| {
+        let found = search.select(name, Use::Root);
+        !matches!(found, Ok(Load::Absent | Load::Excluded))
+    };
+    missing.into_iter().filter(given).collect()
+}
+
 /// Seal: the rows in the order of their names, as the registry image.
 fn catalogue(mut rows: Vec<Row>) -> ModuleRegistryCatalog {
     rows.sort_by(|left, right| left.name.cmp(&right.name));
@@ -865,6 +928,8 @@ struct Namespace<'a> {
 struct Plan<'a> {
     sources: Vec<Unit<'a>>,
     namespaces: Vec<Namespace<'a>>,
+    /// The library has their bodies.
+    c_modules: Vec<&'a str>,
     /// What each `eval` and `exec` call can run.
     texts: Vec<texts::Site>,
     refusals: Vec<Refusal>,
@@ -972,6 +1037,7 @@ fn plan<'a>(
         texts: texts::predict(&sources, text_callers),
         sources,
         namespaces,
+        c_modules: self::c_modules(image, search).into_keys().collect(),
         refusals,
     }
 }
@@ -1042,6 +1108,17 @@ fn lower_modules<'l>(
             .push(source_row(unit, globals, Some(symbol.clone())));
         provided.linked.push(module);
         provided.lose(unit.name, module.lost.clone());
+    }
+    for name in plan.c_modules {
+        match library.and_then(|library| library.c_module(name)) {
+            Some(Ok(module)) => {
+                let row = c_row(name, module.initializer.name.clone());
+                provided.rows.push(row);
+                provided.linked.push(module);
+            }
+            Some(Err(cause)) => refusals.push(cause.clone().into()),
+            None => refusals.push(Refusal::Disagreement(name.to_owned())),
+        }
     }
     let mut assembly = if refusals.is_empty() {
         Ok(provided)
@@ -1718,14 +1795,20 @@ fn stage(path: &Path) -> io::Result<(Staged, NamedTempFile)> {
     stage_in(directory)
 }
 
-fn prepare(
+/// The program, and the runtime if the program chose it.
+type Prepared<'a> = (
+    (BackendIrDocument, AppCallableManifest),
+    Option<Provided<'a>>,
+);
+
+fn prepare<'a>(
     plan: Plan<'_>,
     target: &Target<'_>,
     report: &mut Report,
     resources: &mut BackendResources,
-    runtime: Runtime<'_>,
+    runtime: Runtime<'a>,
     library: Option<&Library>,
-) -> io::Result<(BackendIrDocument, AppCallableManifest)> {
+) -> Result<Prepared<'a>, Stop> {
     // Diagnose a lowering refusal before any associated runtime error.
     let bound = runtime.choose.is_none() && plan.refusals.is_empty();
     let entries = bound.then(|| runtime_entries(resources, report));
@@ -1740,7 +1823,9 @@ fn prepare(
     let started = Instant::now();
     report.registry_rows = lowered.rows.len();
     let linked = lowered.linked.clone();
-    report.library = library.map(|library| library.used(linked.len()));
+    let c_rows = (lowered.rows.iter()).filter(|row| row.kind == RegistryKind::Extension);
+    let c_modules = c_rows.map(|row| row.name.clone()).collect();
+    report.library = library.map(|library| library.used(linked.len(), c_modules));
     let program = program(lowered, target);
     report.program_us = micros(started.elapsed());
     report.ended(Stage::Program, None);
@@ -1763,16 +1848,12 @@ fn prepare(
         requirements.append(&module.callables);
     }
     let reached = &requirements.intrinsic_entries | &requirements.builtin_trampolines;
-    let entries = match runtime.choose {
+    let chosen =
+        (runtime.choose.map(|choose| choose(&reached)).transpose()).map_err(Stop::Runtime)?;
+    let entries = match &chosen {
         None => entries.expect("only a clean plan produces a program"),
-        Some(choose) => {
-            let chosen = choose(&reached)
-                .map_err(|error| report.reject(vec![Refusal::RuntimeEntries(error.to_string())]))?;
-            resources.environment = Arc::new(
-                resources
-                    .environment
-                    .with_runtime(chosen.callable_symbols, chosen.sha256),
-            );
+        Some(provided) => {
+            provided.bind(resources);
             runtime_entries(resources, report)
         }
     };
@@ -1781,10 +1862,10 @@ fn prepare(
     report.runtime_entries = admitted.len();
     let missing = missing_entries(&reached, &admitted, runtime.least_profiles);
     if !missing.is_empty() {
-        return Err(report.reject(vec![Refusal::RuntimeMissing(missing)]));
+        return Err(report.reject(vec![Refusal::RuntimeMissing(missing)]).into());
     }
     let callables = admit_app_callable_requirements(requirements, &resources.environment);
-    Ok((document, callables))
+    Ok(((document, callables), chosen))
 }
 
 /// An object that names an absent entry does not link, and a name that the
@@ -1930,23 +2011,24 @@ fn publish(
     Ok(())
 }
 
-pub(in crate::backend_process) struct Attempt {
+pub(in crate::backend_process) struct Attempt<'a> {
     pub(in crate::backend_process) report: Report,
-    pub(in crate::backend_process) outcome: io::Result<()>,
+    /// The runtime, if the program chose it.
+    pub(in crate::backend_process) outcome: Result<Option<Provided<'a>>, Stop>,
 }
 
 /// Each image owns its source revision and all intermediate state. Nothing
 /// from this request can answer a provider lookup in the next one. `reads`
 /// takes what the search found, if this request gives an output. The caller
 /// links the archive of `library` with the object.
-pub(in crate::backend_process) fn compile_request(
+pub(in crate::backend_process) fn compile_request<'a>(
     request: Request,
     resources: &mut BackendResources,
     retained: Option<&LoadedBackendProduct>,
-    runtime: Runtime<'_>,
+    runtime: Runtime<'a>,
     library: Option<&Library>,
     reads: Option<&mut Reads>,
-) -> io::Result<Attempt> {
+) -> io::Result<Attempt<'a>> {
     let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidInput, message.to_owned());
     let minor = TargetMinor::from_minor(request.target_minor)
         .ok_or_else(|| invalid("unsupported image target"))?;
@@ -2019,7 +2101,7 @@ pub(in crate::backend_process) fn compile_request(
                     module: entry.clone(),
                     cause: EntryGapCause::Package,
                 };
-                return Ok(Err(report.reject(vec![Refusal::EntryModule(gap)])));
+                return Ok(Err(report.reject(vec![Refusal::EntryModule(gap)]).into()));
             }
             let startup = Startup::new(minor);
             let filesystem = revision.filesystem.as_ref().expect("filesystem request");
@@ -2042,8 +2124,11 @@ pub(in crate::backend_process) fn compile_request(
             } else {
                 ImportSites::Required
             };
-            // Each new solve follows a new admission, so the last one comes.
+            // Each new solve follows a new admission or a new root, so the last
+            // one comes.
             let mut round = 1;
+            // What the C of the image imports. The solver sees no C.
+            let mut c_imports = BTreeSet::new();
             let (image, unadmitted, text_callers) = loop {
                 let started = Instant::now();
                 let mut sources = ExecutionSources {
@@ -2065,6 +2150,7 @@ pub(in crate::backend_process) fn compile_request(
                     namespace: RuntimeCallable::molt_importlib_path_finder_get_spec,
                 });
                 solver.support(&roots);
+                solver.support(&Vec::from_iter(c_imports.iter().map(String::as_str)));
                 solver.solve(&starts);
                 let text_callers = solver.text_callers();
                 report.bind_us += micros(started.elapsed());
@@ -2091,8 +2177,14 @@ pub(in crate::backend_process) fn compile_request(
                     })
                 });
                 report.ended(Stage::Seal, sealed);
-                if !sources.superseded() {
-                    break (image, sources.refusals(), text_callers);
+                let superseded = sources.superseded();
+                let unadmitted = sources.refusals();
+                let known = c_imports.len();
+                if let Ok(image) = &image {
+                    c_imports.extend(imports_of_c(image, &mut *search));
+                }
+                if !superseded && c_imports.len() == known {
+                    break (image, unadmitted, text_callers);
                 }
                 round += 1;
                 if report.progress.is_some() {
@@ -2108,7 +2200,7 @@ pub(in crate::backend_process) fn compile_request(
                 Ok(image) => image,
                 Err(refusal) => {
                     let refusals = unadmitted.into_iter().chain([refusal]).collect();
-                    return Ok(Err(report.reject(refusals)));
+                    return Ok(Err(report.reject(refusals).into()));
                 }
             };
             report.reached = Reached::Seal;
@@ -2147,7 +2239,7 @@ pub(in crate::backend_process) fn compile_request(
             report.ended(Stage::Plan, None);
             let program = prepare(inputs, &target, &mut report, resources, runtime, library);
             drop(image);
-            Ok(program.and_then(|program| {
+            Ok(program.and_then(|(program, chosen)| {
                 let output = &request.output;
                 publish(
                     program,
@@ -2157,26 +2249,29 @@ pub(in crate::backend_process) fn compile_request(
                     resources,
                     retained,
                     library,
-                )
+                )?;
+                Ok(chosen)
             }))
         })
     });
     let outcome = match std::panic::catch_unwind(work) {
         Ok(outcome) => outcome.map_err(io::Error::other)?,
         Err(panic) => {
-            let outcome = Err(report.reject(vec![Uncompiled::unwound(None, &*panic).into()]));
+            let fault = vec![Uncompiled::unwound(None, &*panic).into()];
+            let outcome = Err(report.reject(fault).into());
             return Ok(Attempt { report, outcome });
         }
     };
     let outcome = match outcome {
         Admission::Held(outcome) => outcome,
-        Admission::NoEntry(gap) => Err(report.reject(vec![Refusal::EntryModule(gap)])),
+        Admission::NoEntry(gap) => Err(report.reject(vec![Refusal::EntryModule(gap)]).into()),
         Admission::Unprovided { module, gap } => {
             let cause = Unsealed::Source { module, gap };
-            Err(report.reject(vec![Refusal::Unsealed(cause)]))
+            Err(report.reject(vec![Refusal::Unsealed(cause)]).into())
         }
         Admission::Rejected(source, RootOwner::Toolchain) => {
-            Err(report.reject(vec![Uncompiled::PinnedSource(source).into()]))
+            let cause = Uncompiled::PinnedSource(source).into();
+            Err(report.reject(vec![cause]).into())
         }
         Admission::Rejected(source, RootOwner::Program) => {
             use wire::SyntaxRefusalKind::{ModuleScopeNonlocal, Parse, SymbolTable};
@@ -2188,7 +2283,7 @@ pub(in crate::backend_process) fn compile_request(
             } else {
                 Refusal::EntrySource(source)
             };
-            Err(report.reject(vec![cause]))
+            Err(report.reject(vec![cause]).into())
         }
         Admission::NeedsAssessment(_) | Admission::Providers(_) => {
             return Err(invalid("an image requires a source entry"));
@@ -2201,21 +2296,20 @@ fn compile_image(
     raw: Vec<u8>,
     resources: &mut BackendResources,
     retained: Option<&LoadedBackendProduct>,
-) -> io::Result<Attempt> {
+) -> io::Result<(Report, io::Result<()>)> {
     let request = serde_json::from_slice(&raw)?;
     drop(raw);
     let no_other_profile = LeastProfiles::default();
-    compile_request(
-        request,
-        resources,
-        retained,
-        Runtime {
-            least_profiles: &no_other_profile,
-            choose: None,
-        },
-        None,
-        None,
-    )
+    let runtime = Runtime {
+        least_profiles: &no_other_profile,
+        choose: None,
+    };
+    let attempt = compile_request(request, resources, retained, runtime, None, None)?;
+    let outcome = attempt.outcome.map(drop).map_err(|stop| match stop {
+        Stop::Image(error) => error,
+        Stop::Runtime(_) => unreachable!("no step gives the runtime of this request"),
+    });
+    Ok((attempt.report, outcome))
 }
 
 #[derive(Serialize)]
@@ -2230,9 +2324,9 @@ enum ImageReply {
     },
 }
 
-impl From<io::Result<Attempt>> for ImageReply {
-    fn from(attempt: io::Result<Attempt>) -> Self {
-        let Attempt { report, outcome } = match attempt {
+impl From<io::Result<(Report, io::Result<()>)>> for ImageReply {
+    fn from(attempt: io::Result<(Report, io::Result<()>)>) -> Self {
+        let (report, outcome) = match attempt {
             Ok(attempt) => attempt,
             Err(error) => {
                 return Self::Failed {
@@ -2257,11 +2351,11 @@ pub(crate) fn run_image(mut resources: BackendResources, input: ImageInput) -> i
     let limit = stdin_request_limit_bytes();
     if input == ImageInput::Once {
         let raw = read_bounded_request_bytes(io::stdin().lock(), limit, "image")?;
-        let attempt = compile_image(raw, &mut resources, None)?;
+        let (report, outcome) = compile_image(raw, &mut resources, None)?;
         let mut out = io::stdout().lock();
-        serde_json::to_writer(&mut out, &attempt.report)?;
+        serde_json::to_writer(&mut out, &report)?;
         writeln!(out)?;
-        return attempt.outcome;
+        return outcome;
     }
 
     let requests = ClientRequests::of_stdin(limit)?;
@@ -2326,16 +2420,20 @@ mod tests {
     use std::sync::Arc;
 
     /// A search with one file, `app`, and the two files that no parser reads:
-    /// one of the program and one of the library.
+    /// one of the program and one of the library. The C of `c_one` imports `c_two`,
+    /// `app`, and `left_out`, which the target leaves out.
     struct App {
         source: Arc<ProgramSource>,
+        c_imports: Vec<ModuleName>,
         pinned_classes: Vec<(NodeId, PinnedClass)>,
     }
 
     impl Sources for App {
         fn load(&mut self, name: &str, _: Use) -> Load {
-            if name != "app" {
-                return Load::Absent;
+            match name {
+                "app" => {}
+                "left_out" => return Load::Excluded,
+                _ => return Load::Absent,
             }
             Load::Source(Loaded {
                 runtime_imports: &[],
@@ -2357,6 +2455,8 @@ mod tests {
 
         fn provider(&self, name: &str) -> Option<ImageProvider<'_>> {
             let owner = match name {
+                "c_one" => return Some(ImageProvider::PinnedC(&self.c_imports)),
+                "c_two" => return Some(ImageProvider::PinnedC(&[])),
                 "pinned" => Some(RootOwner::Toolchain),
                 "own" => Some(RootOwner::Program),
                 _ => None,
@@ -2411,6 +2511,10 @@ mod tests {
 
     /// Solve, plan and lower, as a build does.
     fn lowered(app: &mut App, start: Start) -> Lowered<'static> {
+        attempted(app, start).unwrap_or_else(|_| panic!("the program has a lowering"))
+    }
+
+    fn sealed(app: &mut App) -> Image<ProvidersOnly> {
         let mut sources = ExecutionSources {
             search: app,
             entry: "app",
@@ -2420,9 +2524,13 @@ mod tests {
         };
         let mut solver = Solver::new(&mut sources, &[], SolveOptions::default());
         solver.solve(&[MAIN.to_owned()]);
-        let image = solver
+        solver
             .seal_providers(ImportSites::Required)
-            .expect("the program has an image");
+            .expect("the program has an image")
+    }
+
+    fn attempted(app: &mut App, start: Start) -> Result<Lowered<'static>, Vec<Refusal>> {
+        let image = sealed(app);
         let plan = plan(&image, &*app, "app", start, &[], Vec::new(), &[]);
         let target = Target {
             store: "",
@@ -2433,12 +2541,14 @@ mod tests {
             version_serial: 0,
         };
         lower_modules(plan, &target, &mut 0, &BackendResources::default(), None)
-            .unwrap_or_else(|_| panic!("the program has a lowering"))
     }
 
     fn app(text: &str) -> App {
         App {
             source: Arc::new(ProgramSource::parse(text, TargetMinor::Py315).unwrap()),
+            c_imports: ["app", "c_two", "left_out"]
+                .map(|name| ModuleName::new(name).unwrap())
+                .into(),
             pinned_classes: Vec::new(),
         }
     }
@@ -2470,6 +2580,27 @@ mod tests {
         let refusal = unread(&app(""), "app");
         assert!(matches!(&refusal, Refusal::Disagreement(name) if name == "app"));
         assert!(refusal.is_fault());
+    }
+
+    /// Only C asks for `c_two`, so the solve has no import of it.
+    #[test]
+    fn a_c_module_of_another_c_module_has_a_row_or_a_cause() {
+        let Err(refusals) = attempted(&mut app("import c_one\n"), Start::Script) else {
+            panic!("the objects are only in a library");
+        };
+        assert!(matches!(
+            refusals.as_slice(),
+            [Refusal::Disagreement(one), Refusal::Disagreement(two)] if one == "c_one" && two == "c_two"
+        ));
+    }
+
+    /// The C that imports an excluded module raises at run time, so that import
+    /// is no root of the image.
+    #[test]
+    fn an_excluded_import_of_a_c_module_roots_nothing() {
+        let mut app = app("import c_one\n");
+        let image = sealed(&mut app);
+        assert_eq!(imports_of_c(&image, &mut app), ["app"]);
     }
 
     /// The run time resolves a computed name, so the image exists and its report

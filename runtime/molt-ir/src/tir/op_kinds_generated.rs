@@ -36375,7 +36375,7 @@ pub fn opcode_repr_raw_i64_full_deopt_seed_rule_table(
         OpCode::RecursionCount => ReprRawI64FullDeoptSeedRule::None,
         OpCode::RecursionRelease => ReprRawI64FullDeoptSeedRule::None,
         OpCode::CallRuntime => ReprRawI64FullDeoptSeedRule::None,
-        OpCode::NativeSymbolAddr => ReprRawI64FullDeoptSeedRule::None,
+        OpCode::NativeSymbolAddr => ReprRawI64FullDeoptSeedRule::RawWidthResults,
         OpCode::CallNative => ReprRawI64FullDeoptSeedRule::None,
         OpCode::IncRef => ReprRawI64FullDeoptSeedRule::None,
         OpCode::DecRef => ReprRawI64FullDeoptSeedRule::None,

@@ -1,9 +1,18 @@
 """Purpose: the _sre module that Molt compiles from the pinned C text."""
 
+import sys
+
 import _sre
 
 print(sorted(vars(_sre)))
-print(_sre.MAGIC, _sre.CODESIZE, _sre.MAXREPEAT, _sre.MAXGROUPS, _sre.getcodesize())
+print(_sre.MAGIC, _sre.CODESIZE, _sre.getcodesize())
+# The C gives both limits from the width of a size on the target, which is 32 bits
+# on wasm32.
+if sys.maxsize > 2**32:
+    limits = (4294967295, 1073741823)
+else:
+    limits = (2147483647, 268435455)
+print((_sre.MAXREPEAT, _sre.MAXGROUPS) == limits)
 print(_sre.unicode_tolower(0xC9), _sre.ascii_tolower(65), _sre.unicode_iscased(65))
 
 M = _sre.MAXREPEAT
