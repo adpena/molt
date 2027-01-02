@@ -80,14 +80,13 @@ fn hash_seed(text: &str) -> Option<u32> {
     if !digits.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
     }
-    const LARGEST: u64 = u64::MAX >> (u64::BITS - std::ffi::c_ulong::BITS);
-    let number: u64 = digits.parse().ok().filter(|number| *number <= LARGEST)?;
+    let number: std::ffi::c_ulong = digits.parse().ok()?;
     let wrapped = if text.starts_with('-') {
-        number.wrapping_neg() & LARGEST
+        number.wrapping_neg()
     } else {
         number
     };
-    u32::try_from(wrapped).ok()
+    wrapped.to_u32()
 }
 
 fn seeded_hash_secret(seed: u32) -> HashSecret {

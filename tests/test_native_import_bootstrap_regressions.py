@@ -2623,15 +2623,15 @@ def test_native_hash_seed_matches_cpython(tmp_path: Path) -> None:
 
     binary, env = program("base")
     cpython = [sys.executable, "-S", "-B", str(oracle)]
-    for seed in ("0", "-0", "1", " 5", "+5", "4294967295"):
-        expected = said(cpython, env, seed)
-        assert expected[0] == 0, expected
-        assert said([str(binary)], env, seed)[:2] == expected[:2], seed
     refusal = 'PYTHONHASHSEED must be "random" or an integer in range [0; 4294967295]'
-    for seed in ("5x", "+-5", "4294967296"):
-        for command in (cpython, [str(binary)]):
-            code, _, error = said(command, env, seed)
-            assert (code, refusal in error) == (1, True), (seed, error)
+    plain = ("0", "1", " 5", "+5", "4294967295", "4294967296", "5x", "+-5")
+    # A minus sign wraps at the width of C's unsigned long, which the target owns.
+    for seed in (*plain, "-0", "-1", "-18446744073709551615"):
+        expected = said(cpython, env, seed)
+        actual = said([str(binary)], env, seed)
+        assert actual[:2] == expected[:2], (seed, actual, expected)
+        assert (refusal in actual[2]) == (refusal in expected[2]), (seed, actual)
+        assert (refusal in expected[2]) == (expected[0] != 0), (seed, expected)
     for command in (cpython, [str(binary)]):
         runs = [said(command, env, seed) for seed in (None, "", "random")]
         assert all(run[:1] == (0,) and run[1].startswith("1 ") for run in runs), runs
