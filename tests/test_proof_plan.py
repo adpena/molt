@@ -3242,7 +3242,7 @@ def test_runtime_import_conformance_receivers_execute_both_targets() -> None:
         metadata = test_policy.parse_metadata(root / receiver)
         # The runner's ordinary expectation policy cannot turn one of these
         # required semantic failures into xfail, skip, or approximate stdout.
-        assert not metadata.expect_molt_fail
+        assert metadata.expected_failure is None
         assert metadata.stdout_mode == "exact"
         for backend in ("native", "wasm"):
             assert (

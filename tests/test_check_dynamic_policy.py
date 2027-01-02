@@ -63,12 +63,18 @@ def test_scope_requires_expected_failure_metadata(
     _write_file(
         tmp_path / exec_path,
         "# MOLT_META: verified_subset_scope=dynamic_execution_policy "
-        "expect_fail=molt expect_fail_reason=wrong_reason\n",
+        "expect_fail=molt expect_fail_reason=wrong_reason "
+        "expect_molt_returncode=1 expect_molt_stdout_sha256="
+        + "0" * 64
+        + " expect_molt_error=none\n",
     )
     _write_file(
         tmp_path / eval_path,
         "# MOLT_META: verified_subset_scope=dynamic_execution_policy "
-        "expect_fail=molt expect_fail_reason=wrong_reason\n",
+        "expect_fail=molt expect_fail_reason=wrong_reason "
+        "expect_molt_returncode=1 expect_molt_stdout_sha256="
+        + "0" * 64
+        + " expect_molt_error=none\n",
     )
 
     assert module._check_scope((exec_path, eval_path)) == [

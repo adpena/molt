@@ -117,11 +117,11 @@ def _check_scope(paths: tuple[str, ...]) -> list[str]:
         )
     for path in paths:
         metadata = test_policy.parse_metadata(ROOT / path)
-        if not metadata.expect_molt_fail:
+        if metadata.expected_failure is None:
             errors.append(
                 f"dynamic_execution_policy test must declare expect_fail=molt: {path}"
             )
-        if metadata.expected_failure_reason != "too_dynamic_policy":
+        elif metadata.expected_failure.reason != "too_dynamic_policy":
             errors.append(
                 "dynamic_execution_policy test must declare "
                 f"expect_fail_reason=too_dynamic_policy: {path}"

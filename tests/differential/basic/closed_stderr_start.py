@@ -11,12 +11,13 @@ opens /dev/null at start, and with fd 2 closed that descriptor becomes fd 2,
 so the child sees stderr open. The twins must agree on that until the runtime
 keeps a closed fd 2 closed (HF-455).
 
-The pinned Molt outcome, for both tiers: Molt exits 0 and prints "rc 0" and
-"child ran, stderr open". Any other ending, or two tiers that end differently,
-fails the case.
+Today no child starts: `subprocess` stops first (HF-1379), and the mark pins that
+ending. With that repaired, the ending of HF-455 is exit 0 with "rc 0" and "child
+ran, stderr open". Any other ending, or two tiers that end differently, fails the
+case.
 """
 # MOLT_ENV: MOLT_CAPABILITIES=process.exec,env.read,fs.read
-# MOLT_META: backends=jit,native platforms=linux,macos expect_fail=molt expect_fail_reason=closed_stderr_reused_by_runtime expect_molt_returncode=0 expect_molt_stdout_sha256=e15a6f107fc2dec693de3efbf1918a921665d2c81336012ebc9974df56c7555d
+# MOLT_META: backends=jit,native platforms=linux,macos expect_fail=molt expect_fail_reason=open_finding finding=HF-1379 expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 expect_molt_error=at%20_execute_child%20in%20subprocess.py%0ATypeError:%20too%20many%20positional%20arguments
 
 import os
 import subprocess

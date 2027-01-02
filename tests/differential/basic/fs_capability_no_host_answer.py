@@ -1,5 +1,5 @@
 # MOLT_ENV: MOLT_CAPABILITIES=
-# MOLT_META: verified_subset_scope=capability_policy expect_fail=molt expect_fail_reason=requires_fs_capability expect_molt_returncode=0 expect_molt_stdout_sha256=e59916301f08866de99b02d8c24d27b194567edea823a7102384f95877f82ffa
+# MOLT_META: verified_subset_scope=capability_policy expect_fail=molt expect_fail_reason=requires_fs_capability expect_molt_returncode=0 expect_molt_stdout_sha256=e59916301f08866de99b02d8c24d27b194567edea823a7102384f95877f82ffa expect_molt_error=none
 """Purpose: without a capability no host answer reaches the program.
 
 CPython has no capabilities. Molt must refuse each call before it asks the
