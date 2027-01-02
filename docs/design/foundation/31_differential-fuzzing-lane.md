@@ -225,7 +225,7 @@ The existing `_shrink_program` at fuzz_compiler.py:2190 implements only top-leve
 # MOLT_FUZZ_DATE: <ISO date>
 # MOLT_FUZZ_ORACLE: <oracle-name>
 # MOLT_FUZZ_BUG_CLASS: <inferred-class>
-# MOLT_META: expect_fail=molt expect_fail_reason=<lowercase_identifier>
+# MOLT_META: expect_fail=molt expect_fail_reason=<lowercase_identifier> expect_molt_returncode=<n> expect_molt_stdout_sha256=<digest> expect_molt_error=<percent-encoded stderr, or none>
 ```
 
 The paired `expect_fail` metadata means the file is a known-failing regression

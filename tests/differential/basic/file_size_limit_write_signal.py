@@ -8,12 +8,13 @@ ignores SIGXFSZ only while it compiles; it must give the program the
 disposition it inherited (HF-371).
 
 The program starts itself again under `ulimit -f 0` with SIGXFSZ at its default,
-and the child prints a marker line before its write. The pinned Molt outcome,
-for both tiers: the child prints the marker, then ends with SIGXFSZ (exit -25).
-Any other ending, or two tiers that end differently, fails the case.
+and the child prints a marker line before its write. Today the import of
+`tempfile` stops first (HF-1633), and the mark pins that ending. With that repaired,
+the ending of HF-441 is the marker, then SIGXFSZ (exit -25). Any other ending, or
+two tiers that end differently, fails the case.
 """
 # MOLT_ENV: MOLT_CAPABILITIES=process.exec,env.read,fs.read,fs.write
-# MOLT_META: backends=jit,native platforms=linux,macos expect_fail=molt expect_fail_reason=sigxfsz_default_disposition expect_molt_returncode=0 expect_molt_stdout_sha256=266e4e89aa18ba0df9b0a5bde624661de3c5b124768e3cb4527223344b95da93
+# MOLT_META: backends=jit,native platforms=linux,macos expect_fail=molt expect_fail_reason=open_finding finding=HF-1633 expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 expect_molt_error=at%20<module>%20in%20_random.py%0AImportError:%20cannot%20import%20name%20'Random'%20from%20partially%20initialized%20module%20'random'%20(most%20likely%20due%20to%20a%20circular%20import)%20(/__molt__/stdlib/random.py)
 
 import os
 import subprocess

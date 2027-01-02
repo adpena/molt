@@ -1,4 +1,4 @@
-# MOLT_META: expect_fail=molt expect_fail_reason=open_finding finding=HF-1408 expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+# MOLT_META: expect_fail=molt expect_fail_reason=open_finding finding=HF-1408 expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 expect_molt_error=at%20namedtuple%20in%20__init__.py%0ANotImplementedError:%20MOLT_COMPAT_ERROR:%20eval()%20is%20unsupported%20in%20compiled%20Molt%20binaries%3B%20dynamic%20code%20execution%20is%20outside%20the%20verified%20subset.%20The%20build%20compiled%20no%20such%20text%20for%20the%20call%20at%20line%20447%2C%20columns%2014%20to%2035.%20Use%20static%20modules%20or%20pre-generated%20code%20paths%20instead.
 """Purpose: validate runtime-lowered metadata payload parsing (headers + entry points)."""
 
 import importlib.metadata
