@@ -2724,15 +2724,15 @@ def test_function_task_definition_requires_complete_typed_layout(
 
 
 @pytest.mark.parametrize(
-    ("declaration", "symbol"),
+    ("declaration", "symbol", "arity"),
     [
-        ("molt_operator_inv", "molt_operator_invert"),
-        ("molt_binascii_hexlify", "molt_binascii_b2a_hex"),
-        ("molt_binascii_unhexlify", "molt_binascii_a2b_hex"),
+        ("molt_operator_inv", "molt_operator_invert", 1),
+        ("molt_binascii_hexlify", "molt_binascii_b2a_hex", 3),
+        ("molt_binascii_unhexlify", "molt_binascii_a2b_hex", 1),
     ],
 )
 def test_intrinsic_alias_preserves_declaration_and_canonical_executable(
-    declaration: str, symbol: str
+    declaration: str, symbol: str, arity: int
 ) -> None:
     gen = SimpleTIRGenerator(module_name="intrinsic_alias_probe")
     gen.visit(
@@ -2749,7 +2749,7 @@ def test_intrinsic_alias_preserves_declaration_and_canonical_executable(
         if op["kind"] == "builtin_func" and op.get("builtin_name") == declaration
     ]
     assert callable_op["s_value"] == symbol
-    assert callable_op["value"] == 1
+    assert callable_op["value"] == arity
     (name_op,) = [op for op in ops if op.get("out") == callable_op["args"][0]]
     assert name_op["kind"] == "const_str"
     assert name_op["s_value"] == declaration
@@ -2803,22 +2803,22 @@ assert wasm_import_signature("molt_alloc") is not None
 assert _intrinsic_signature("molt_alloc") is None
 
 aliases = {
-    "molt_operator_inv": "molt_operator_invert",
-    "molt_binascii_hexlify": "molt_binascii_b2a_hex",
-    "molt_binascii_unhexlify": "molt_binascii_a2b_hex",
+    "molt_operator_inv": ("molt_operator_invert", 1),
+    "molt_binascii_hexlify": ("molt_binascii_b2a_hex", 3),
+    "molt_binascii_unhexlify": ("molt_binascii_a2b_hex", 1),
 }
-for declaration, symbol in aliases.items():
+for declaration, (symbol, arity) in aliases.items():
     generator = frontend.SimpleTIRGenerator(module_name="isolated_intrinsics")
     generator.visit(ast.parse(
         "from _intrinsics import require_intrinsic\n"
         f"alias = require_intrinsic({declaration!r})\n"
     ))
     ops = [op for function in generator.to_json()["functions"] for op in function["ops"]]
-    assert _intrinsic_signature(declaration) == (symbol, 1)
+    assert _intrinsic_signature(declaration) == (symbol, arity)
     (callable_op,) = [op for op in ops if op["kind"] == "builtin_func"
                      and op.get("builtin_name") == declaration]
     assert callable_op["s_value"] == symbol
-    assert callable_op["value"] == 1
+    assert callable_op["value"] == arity
     (name_op,) = [op for op in ops if op.get("out") == callable_op["args"][0]]
     assert name_op["kind"] == "const_str"
     assert name_op["s_value"] == declaration

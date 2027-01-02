@@ -126,7 +126,7 @@ def _builtin_rows(minor: int) -> dict[str, tuple[str, str, PublicSignature]]:
     rows = {}
     for name, spec in BUILTIN_FUNC_SPECS.items():
         identity = identities[spec.runtime]
-        if name in types or identity.min_python_minor > minor:
+        if name in types or not identity.available(minor):
             continue
         named = spec.pos_or_kw_params
         fixed = spec.params
@@ -159,7 +159,7 @@ def public_rows(minor: int) -> dict[str, tuple[str, str, PublicSignature]]:
     rows = _builtin_rows(minor)
     for runtime, identity in load_public_objects().items():
         signature = signature_at(identity, minor)
-        if signature is None or identity.min_python_minor > minor:
+        if signature is None or not identity.available(minor):
             continue
         module, _, name = identity.bindings[0].rpartition(".")
         if minor >= 15 and identity.module_315 is not None:
