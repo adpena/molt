@@ -30,7 +30,7 @@ pub(super) fn run_native_batch_worker(
     // A backend whose admitted generation exceeds MAX_PATH can launch itself
     // on Windows when the application path uses the verbatim namespace.
     #[cfg(windows)]
-    let exe = exe.canonicalize()?;
+    let exe = molt_source_capture::host::physical(&exe).required(&exe)?;
     let mut command = std::process::Command::new(&exe);
     command
         .arg("--native-batch-job-file")

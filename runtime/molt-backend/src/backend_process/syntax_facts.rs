@@ -9,7 +9,6 @@
 //! stdio child serve the same message (`protocol::schema_generated`).
 
 use std::borrow::Cow;
-use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -27,6 +26,8 @@ use molt_discovery::namespace_summary::{
 use molt_discovery::symtable::SymtableErrorKind;
 use molt_discovery::{ModuleNames, TargetMinor};
 use molt_ir::content_digest::bytes_to_lower_hex;
+use molt_python_codec::source_encoding::{SourceDecodeError, decode_source};
+use molt_source_capture::host::{self, Host};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -298,10 +299,10 @@ pub(super) fn inline_test_request(source: &str) -> SyntaxFactsRequest {
 fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path>) -> Described {
     let read = match store {
         None => SyntaxFactsStoreRead::Disabled,
-        Some(store) => match fs::read(record_path(store, source)) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => SyntaxFactsStoreRead::Absent,
-            Err(_) => SyntaxFactsStoreRead::InvalidRecord,
-            Ok(bytes) => match serde_json::from_slice::<PersistedSyntaxFacts>(&bytes) {
+        Some(store) => match host::read(&record_path(store, source)) {
+            Host::Absent => SyntaxFactsStoreRead::Absent,
+            Host::Fault(_) => SyntaxFactsStoreRead::InvalidRecord,
+            Host::Present(bytes) => match serde_json::from_slice::<PersistedSyntaxFacts>(&bytes) {
                 Ok(record)
                     if record.facts.key == source.key
                         && record.facts.package == source.package
@@ -375,11 +376,14 @@ impl CapturedSource {
         let mut bytes = Vec::new();
         molt_artifact_publish::open_regular_artifact(path)?.read_to_end(&mut bytes)?;
         let file_digest = Sha256::digest(&bytes).into();
-        Self::decode(&mut bytes, &file_digest)
+        Self::decode(&mut bytes, &file_digest).map_err(io::Error::other)
     }
 
-    pub(super) fn decode(bytes: &mut Vec<u8>, file_digest: &[u8; 32]) -> io::Result<Self> {
-        let (text, same_file_bytes) = molt_python_codec::source_encoding::decode_source(bytes)?;
+    pub(super) fn decode(
+        bytes: &mut Vec<u8>,
+        file_digest: &[u8; 32],
+    ) -> Result<Self, SourceDecodeError> {
+        let (text, same_file_bytes) = decode_source(bytes)?;
         Ok(Self::normalized(text, same_file_bytes, file_digest))
     }
 

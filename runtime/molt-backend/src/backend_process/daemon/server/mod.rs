@@ -1,3 +1,4 @@
+use molt_source_capture::host;
 use std::io;
 
 mod connection;
@@ -43,7 +44,7 @@ pub(crate) fn run_daemon(
     resources: crate::backend_process::BackendResources,
 ) -> io::Result<()> {
     let socket = Path::new(socket_path);
-    if socket.exists() {
+    if host::kind(socket).found()?.is_some() {
         let _ = std::fs::remove_file(socket);
     }
     if let Some(parent) = socket.parent()

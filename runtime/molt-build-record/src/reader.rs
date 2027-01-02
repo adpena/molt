@@ -7,14 +7,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::fs::{self, File, Metadata};
-use std::io::{self, Read};
+use std::fs::{File, Metadata};
+use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use molt_source_capture::host::{self, Host, Kind};
 use molt_source_capture::{SourceCapture, open_regular_source};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -71,7 +72,7 @@ impl Miss {
 
 /// The token of `path`, following links (`molt.input_report.stat_token`).
 pub fn stat_token(path: &Path) -> Option<StatToken> {
-    metadata_token(&fs::metadata(path).ok()?)
+    metadata_token(&host::metadata(path).found().ok()??)
 }
 
 // The wire stores signed nanoseconds. Negative seconds may need a
@@ -132,8 +133,10 @@ fn stable_sha256(path: &Path, current: &StatToken, buffer: &mut Vec<u8>) -> Opti
     let same_file = |metadata: Metadata| {
         metadata.dev() == initial.dev() && metadata_token(&metadata).as_ref() == Some(current)
     };
-    (read == size && same_file(file.metadata().ok()?) && same_file(fs::metadata(path).ok()?))
-        .then(|| digest.finalize().into())
+    (read == size
+        && same_file(file.metadata().ok()?)
+        && same_file(host::metadata(path).found().ok()??))
+    .then(|| digest.finalize().into())
 }
 
 /// Validate the entire parent-before-child table and its expansion limits
@@ -159,28 +162,27 @@ fn path_lengths(nodes: &[PathNode]) -> Option<Vec<u16>> {
 }
 
 fn listing(directory: &Path) -> Option<Vec<ListingEntry>> {
-    let mut entries: Vec<ListingEntry> = fs::read_dir(directory)
-        .ok()?
+    let mut entries: Vec<ListingEntry> = host::entries(directory)
+        .found()
+        .ok()??
+        .into_iter()
         .map(|entry| {
-            let entry = entry.ok()?;
-            let mut file_type = entry.file_type().ok()?;
-            if file_type.is_symlink() {
-                match fs::metadata(entry.path()) {
-                    Ok(target) => file_type = target.file_type(),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(_) => return None,
-                }
-            }
-            let kind = if file_type.is_dir() {
-                EntryKind::Directory
-            } else if file_type.is_file() {
-                EntryKind::File
-            } else {
-                EntryKind::Other
+            let kind = match entry.kind {
+                Some(kind) => kind,
+                // A link that names nothing is no file and no directory.
+                None => match host::kind(&directory.join(&entry.name)) {
+                    Host::Present(kind) => kind,
+                    Host::Absent => Kind::Other,
+                    Host::Fault(_) => return None,
+                },
             };
             Some(ListingEntry {
-                name: serde_bytes::ByteBuf::from(entry.file_name().into_vec()),
-                kind,
+                name: serde_bytes::ByteBuf::from(entry.name.into_vec()),
+                kind: match kind {
+                    Kind::Directory => EntryKind::Directory,
+                    Kind::File => EntryKind::File,
+                    Kind::Other => EntryKind::Other,
+                },
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -215,12 +217,8 @@ impl EntryNames {
         let names = match self.0.entry(parent) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let names = fs::read_dir(path.parent()?)
-                    .ok()?
-                    .map(|item| item.map(|child| child.file_name()))
-                    .collect::<io::Result<_>>()
-                    .ok()?;
-                entry.insert(names)
+                let names = host::entries(path.parent()?).found().ok()??;
+                entry.insert(names.into_iter().map(|entry| entry.name).collect())
             }
         };
         Some(names.contains(path.file_name()?))
@@ -631,7 +629,7 @@ pub(super) fn open_record(
         current.dev() == metadata.dev() && metadata_token(&current).as_ref() == Some(&initial)
     };
     if !record_file.metadata().is_ok_and(&unchanged)
-        || !fs::metadata(record_path).is_ok_and(unchanged)
+        || !(host::metadata(record_path).found()).is_ok_and(|now| now.is_some_and(unchanged))
     {
         return Err(unreadable());
     }
@@ -887,6 +885,8 @@ fn render_build_result(
 #[cfg(test)]
 mod tests {
     use super::super::schema_generated::{DirectoryRow, FileRow, ProductRow};
+    use std::fs;
+
     use super::*;
     use serde_bytes::{ByteArray, ByteBuf};
 

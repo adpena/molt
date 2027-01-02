@@ -1,9 +1,10 @@
 //! Publication custody names (`molt.artifact_publication`), from the schema.
 
-use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+
+use molt_source_capture::host;
 
 use super::schema_generated::{
     PUBLICATION_JOURNAL_PREFIX, PUBLICATION_JOURNAL_STAGE, PUBLICATION_JOURNAL_SUFFIX,
@@ -47,10 +48,9 @@ pub fn is_residue_name(name: &[u8]) -> bool {
 /// A publication journal or journal stage left beside a product.
 pub fn publication_residue(directory: &Path) -> io::Result<Option<PathBuf>> {
     let mut first = None;
-    for entry in fs::read_dir(directory)? {
-        let entry = entry?;
-        if is_residue_name(entry.file_name().as_bytes()) {
-            let path = entry.path();
+    for entry in host::entries(directory).required(directory)? {
+        if is_residue_name(entry.name.as_bytes()) {
+            let path = directory.join(entry.name);
             if first.as_ref().is_none_or(|previous| &path < previous) {
                 first = Some(path);
             }

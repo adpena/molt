@@ -186,13 +186,9 @@ impl NativeSupport {
         }
     }
 
-    pub(super) fn require_image_source(&self, name: &str) -> Result<(), String> {
-        if self.pinned(name) {
-            return Err(format!(
-                "image does not support native support source {name}"
-            ));
-        }
-        Ok(())
+    /// If a native artifact needs the source of `name`.
+    pub(super) fn supports_artifact(&self, name: &str) -> bool {
+        self.pinned(name)
     }
 
     pub(super) fn roots(
@@ -308,7 +304,7 @@ fn parse<'a>(
                 ));
             }
             let decoded = CapturedSource::decode(&mut bytes, capture.sha256())
-                .map_err(|error| format!("native support source {module}: {error:?}"))?;
+                .map_err(|error| format!("native support source {module}: {error}"))?;
             let syntax = ProgramSyntax::parse(&decoded.text, target)
                 .map_err(|error| format!("native support source {module}: {error:?}"))?
                 .into_canonical();

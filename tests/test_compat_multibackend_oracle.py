@@ -2802,7 +2802,7 @@ def _rejects(message: str) -> str:
         "codegen_refusal": None,
         "diagnostic": {"kind": "other", "message": message},
     }
-    refusal = {"kind": "entry_source", "detail": source}
+    refusal = {"kind": "entry_source", "text": message, "detail": source}
     return _reply(
         "refused",
         refusals=[{"kind": "image", "detail": None}],
@@ -2811,10 +2811,10 @@ def _rejects(message: str) -> str:
 
 
 _BUILT = _reply("built")
-_GAP = _reply("refused", refusals=[{"kind": "gap", "detail": "SyntaxError: bad"}])
+_GAP = _reply("refused", refusals=[{"kind": "gap", "text": "SyntaxError: bad"}])
 _FAULT = "no request\nSyntaxError: bad"
 _NO_MEMORY = "memory allocation of 8 bytes failed"
-_FAILED = _reply("failed", stage="request", error=_FAULT)
+_FAILED = _reply("failed", stage="request", error=_FAULT, faults=[], refusals=[])
 _RAN = _outcome("42\n")
 _TIMED = replace(_RAN, returncode=124, timed_out=True)
 _KILLED = replace(_RAN, returncode=130, guard_signal=signal.SIGINT)

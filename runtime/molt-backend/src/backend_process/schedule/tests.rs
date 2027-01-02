@@ -45,21 +45,23 @@ fn whole_answer(
     let request: BuildRequest = serde_json::from_value(request).unwrap();
     let pythons = pythons();
     let mut inputs = Inputs {
-        refusals: request.path_refusals(),
+        faults: request.faults(),
         ..Inputs::default()
     };
     let settings = config::Settings::read(&request, &pythons, &mut inputs);
     sources::roots(&request, &settings, &mut inputs);
-    let Ok((_, program)) = outputs(&request, &settings, &mut inputs) else {
-        panic!("a fault of the host")
-    };
+    let (_, program) = outputs(&request, &settings, &mut inputs);
+    // Those of the request, then those of the content of the program.
+    let mut causes = serde_json::to_value(&inputs.faults).unwrap();
     let refusals = serde_json::to_value(&inputs.refusals).unwrap();
+    let causes = causes.as_array_mut().unwrap();
+    causes.extend(refusals.as_array().unwrap().iter().cloned());
     (
         settings.python.map(TargetPython::version),
         settings
             .project
             .map(|project| project.to_str().unwrap().into()),
-        refusals.as_array().unwrap().clone(),
+        causes.clone(),
         program.map(|program| program.output),
     )
 }
@@ -119,11 +121,11 @@ fn a_version_specifier_admits_what_packaging_admits() {
         ("==03.12.16", "3.12.16"),
         ("==3.12.16.0.*", "3.12.16"),
         ("== v3.12.*", "3.12.16"),
-        ("==3.12", "python"),
-        (">=1!3.0", "python"),
-        ("==1!3.*", "python"),
-        ("==3.12.16rc1", "python"),
-        ("==3.12.16+a.b-1", "python"),
+        ("==3.12", "lacks"),
+        (">=1!3.0", "lacks"),
+        ("==1!3.*", "lacks"),
+        ("==3.12.16rc1", "lacks"),
+        ("==3.12.16+a.b-1", "lacks"),
         ("", "value"),
         ("~=3", "value"),
         ("~=3.12.*", "value"),
@@ -146,7 +148,14 @@ fn a_version_specifier_admits_what_packaging_admits() {
         fs::write(root.join("pyproject.toml"), text).unwrap();
         let (python, _, refusals) =
             answer(&root, json!({"entry": {"script": root.join("app.py")}}));
-        let found = python.unwrap_or_else(|| config_causes(&refusals).remove(0).1);
+        // No file is wrong if only the toolchain lacks what it asks for.
+        let found = python.unwrap_or_else(|| match &refusals[0] {
+            cause if cause["kind"] == "python" => {
+                assert_eq!(cause["detail"]["asked"], specifier);
+                "lacks".to_owned()
+            }
+            _ => config_causes(&refusals).remove(0).1,
+        });
         assert_eq!(found, expected, "{specifier:?}: {refusals:?}");
     }
 }
@@ -202,8 +211,8 @@ fn a_config_key_that_no_build_reads_is_refused() {
         ),
         (
             "pyproject.toml",
-            format!("{build}python-version = '3.11'\n"),
-            &[("python-version", "python")],
+            format!("{build}python-version = 'newest'\n"),
+            &[("python-version", "value")],
         ),
         (
             "pyproject.toml",
@@ -283,6 +292,18 @@ fn a_build_names_each_cause_at_once() {
             "module_roots": ["relative"],
         }),
     );
+    let lacks = json!({"asked": "3.11", "have": ["3.15.2", "3.14.4", "3.13.9", "3.12.16"]});
+    fs::write(
+        root.join("pyproject.toml"),
+        "[tool.molt.build]\npython-version = '3.11'\n",
+    )
+    .unwrap();
+    let config = json!({
+        "entry": {"script": root.join("app.py")}, "project_root": root, "skip_environment": true,
+    });
+    let (_, _, causes) = answer(&root, config);
+    assert_eq!(rows(&causes), [row("python", lacks.clone())]);
+    fs::remove_file(root.join("pyproject.toml")).unwrap();
     let alone = json!({
         "entry": {"script": root.join("app.py")}, "project_root": root, "skip_environment": true,
     });
@@ -292,7 +313,7 @@ fn a_build_names_each_cause_at_once() {
     for expected in [
         row("missing_root", json!(root.join("none.py"))),
         row("missing_root", json!(root.join("nolib"))),
-        row("python", json!("3.11")),
+        row("python", lacks.clone()),
         row("relative_path", relative),
         row("unwired", json!("system_site_packages")),
     ] {

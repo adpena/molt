@@ -6,6 +6,7 @@ pub(crate) use artifacts::preserve_native_batch_worker_failure_artifacts;
 pub(crate) use cleanup::finish_native_batch_temp_dir;
 #[cfg(test)]
 pub(crate) use cleanup::remove_native_batch_temp_dir;
+use molt_source_capture::host;
 
 /// Reserve one native compilation workspace outside evictable cache entries.
 /// Application and stdlib batches use the same scratch and cleanup authority.
@@ -29,7 +30,7 @@ pub(crate) fn create_native_batch_temp_dir(
                     "native batch guard scratch must be absolute",
                 ));
             }
-            if !std::fs::metadata(&root)?.is_dir() {
+            if host::kind(&root).required(&root)? != host::Kind::Directory {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::NotADirectory,
                     "native batch guard scratch is not a directory",

@@ -8,6 +8,9 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use molt_build_record::writer::Place;
+use molt_source_capture::host::Kind;
+
 use super::config::Settings;
 use super::{
     BuildNote, BuildRefusal, BuildRequest, Entry, Inputs, Sdk, Source, TargetPython, wire,
@@ -34,7 +37,7 @@ pub(super) fn roots(
     inputs: &mut Inputs,
 ) -> Option<Roots> {
     use wire::ProgramRootKind::{External, Program};
-    let cwd = inputs.existing(&request.cwd);
+    let cwd = inputs.existing(&request.cwd).map(|cwd| cwd.physical);
     let entry = settings
         .entry
         .as_ref()
@@ -46,21 +49,20 @@ pub(super) fn roots(
     }
     for directory in &request.module_roots {
         if let Some(directory) = inputs.existing(directory) {
-            place(&mut search, External, &directory, inputs);
+            place(&mut search, External, &directory.physical, inputs);
         }
     }
     let project = &settings.project;
     if let Some(project) = project {
         for name in ["src", "vendor/packages", "vendor/local"] {
-            let directory = inputs.look(&project.join(name));
-            if let Some(directory) = directory.filter(|path| path.is_dir()) {
+            if let Some(directory) = inputs.directory(&project.join(name)) {
                 place(&mut search, Program, &directory, inputs);
             }
         }
     }
     for directory in &settings.lib_paths {
         if let Some(directory) = inputs.existing(directory) {
-            place(&mut search, External, &directory, inputs);
+            place(&mut search, External, &directory.physical, inputs);
         }
     }
     let mut environment = Vec::new();
@@ -106,8 +108,8 @@ fn start(
     let (directory, kind, value) = match entry {
         Entry::Script(script) => {
             // The directory of the file that a link names.
-            let physical = inputs.existing(script)?;
-            if physical.is_dir() {
+            let Place { physical, kind } = inputs.existing(script)?;
+            if kind == Kind::Directory {
                 (inputs.refusals).push(BuildRefusal::Unwired(Source::EntryDirectory));
                 return None;
             }
@@ -182,7 +184,7 @@ fn site_directories(
     } else {
         format!("lib/python3.{}/site-packages", python.minor)
     });
-    let Some(packages) = inputs.look(&packages).filter(|path| path.is_dir()) else {
+    let Some(packages) = inputs.directory(&packages) else {
         // CPython of the target does not read it either.
         inputs.notes.push(BuildNote::NoPackages {
             environment: environment.to_owned(),
@@ -215,11 +217,16 @@ fn site_directories(
             if line.is_empty() || line.starts_with('#') || code {
                 continue;
             }
-            match inputs.reads.look(&packages.join(line)) {
-                Ok(Some(path)) if path.is_dir() => directories.push(path),
-                Ok(Some(path)) => inputs.refusals.push(BuildRefusal::PathEntry(path)),
-                // CPython leaves a name of nothing out of `sys.path`.
-                Ok(None) | Err(_) => {}
+            // CPython leaves a name of nothing out of `sys.path`.
+            match inputs.look(&packages.join(line)) {
+                Some(Place {
+                    physical,
+                    kind: Kind::Directory,
+                }) => directories.push(physical),
+                Some(Place { physical, .. }) => {
+                    inputs.refusals.push(BuildRefusal::PathEntry(physical));
+                }
+                None => {}
             }
         }
     }

@@ -1976,6 +1976,16 @@ writer must withdraw the export, and removing it must restore the same
 answer as a clean build. Keep this invariant when the judged image replaces
 the current compiler. The contract consumes no fragment candidates.
 
+#### The exit status of a build
+
+A build ends with 0 when it made its files, with 1 when it refuses the program, and with 2 for a fault.
+
+- Only the content of a program that the build read gives 1. A capabilities file of wrong content is one, also when it nests deeper than the recursion limit of its reader.
+- The request, the toolchain, the host and the compiler give 2. A path that is not there is a part of the request.
+- One module asks the host about a path (`molt_source_capture::host`). Its answer is *present*, *absent* or *fault*, and nothing makes one of the last two from the other. Clippy refuses every other way to ask in the builder.
+- `Ended::status` is the one function that has the numbers. `--build` and `--library` both use it.
+- The toolchain owes a module only if the package above it is the toolchain's own. A file of the program that comes first on `sys.path` is the whole of that package.
+
 ### Execution and acceptance
 
 State on 2026-12-23: the route ends at verified fragments. The next work is

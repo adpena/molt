@@ -1,3 +1,4 @@
+use molt_source_capture::host;
 use std::path::Path;
 
 use super::super::files::sha256_file_hex;
@@ -30,8 +31,9 @@ pub(in super::super) fn shared_stdlib_cache_recorded_digest(
     {
         return None;
     }
-    let recorded = std::fs::read_to_string(stdlib_cache_archive_digest_sidecar_path(stdlib_path))
-        .ok()?
+    let recorded = host::read_text(&stdlib_cache_archive_digest_sidecar_path(stdlib_path))
+        .found()
+        .ok()??
         .trim()
         .to_string();
     (!recorded.is_empty()).then_some(recorded)

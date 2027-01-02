@@ -4,6 +4,7 @@ const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_SOURCE_CAPTURE");
 
 #[cfg(any(unix, windows))]
 mod capture;
+pub mod host;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]

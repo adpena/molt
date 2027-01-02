@@ -9,6 +9,7 @@ use molt_backend::source_bodies::{
 use molt_discovery::TargetMinor;
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::{Node, SourceKey};
+use molt_source_capture::host::{self, Host};
 use serde::Serialize;
 use std::io::{self, Read};
 use std::path::Path;
@@ -62,12 +63,14 @@ impl PublishedCallables {
             return true;
         };
         let mut bytes = Vec::new();
-        std::fs::File::open(companion_path(store, &record.digest))
-            .and_then(|file| {
-                file.take(record.size.saturating_add(1))
-                    .read_to_end(&mut bytes)
-            })
-            .is_ok_and(|n| n as u64 == record.size && content_digest(&bytes) == record.digest)
+        // No record of these bytes is there, so this build writes them again.
+        let Host::Present(file) = host::open(&companion_path(store, &record.digest)) else {
+            return false;
+        };
+        (file
+            .take(record.size.saturating_add(1))
+            .read_to_end(&mut bytes))
+        .is_ok_and(|n| n as u64 == record.size && content_digest(&bytes) == record.digest)
     }
 }
 

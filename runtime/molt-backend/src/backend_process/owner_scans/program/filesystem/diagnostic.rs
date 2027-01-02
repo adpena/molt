@@ -1,6 +1,9 @@
 //! The refusals that the front end and code generation report for one source,
 //! and their wire rows.
-use super::{CodegenRefusal, ProgramSourceRefusal, SourceCapture, bytes_to_lower_hex, wire};
+use super::{
+    CodegenRefusal, ProgramSourceRefusal, SourceCapture, SourceDecodeError, bytes_to_lower_hex,
+    wire,
+};
 
 #[derive(Debug, Eq, PartialEq)]
 pub(in super::super) enum SourceDiagnostic {
@@ -56,7 +59,12 @@ pub(super) fn parser_refusal(cause: &ProgramSourceRefusal, text: &str) -> wire::
     }
 }
 
-pub(super) fn unlocated_refusal(message: String) -> wire::SyntaxRefusal {
+/// The bytes of a source are no text of its declared encoding.
+pub(super) fn encoding_refusal(cause: &SourceDecodeError) -> wire::SyntaxRefusal {
+    unlocated_refusal(cause.to_string())
+}
+
+fn unlocated_refusal(message: String) -> wire::SyntaxRefusal {
     wire::SyntaxRefusal {
         kind: wire::SyntaxRefusalKind::Parse,
         message,

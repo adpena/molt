@@ -1,6 +1,7 @@
 //! The compile daemon serves connections concurrently and retires on request:
 //! it unlinks its socket, finishes the connections it accepted, and exits.
 #![cfg(unix)]
+#![allow(clippy::disallowed_methods)]
 
 #[path = "support/backend_child.rs"]
 mod backend_child;

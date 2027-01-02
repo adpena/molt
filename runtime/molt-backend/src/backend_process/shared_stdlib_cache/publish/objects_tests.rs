@@ -1,6 +1,7 @@
 use super::*;
 use molt_backend::{FunctionIR, NativeBackendModuleContext, OpIR, SimpleIR};
 use std::collections::BTreeSet;
+use std::fs::File;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NONCE: AtomicU64 = AtomicU64::new(0);
