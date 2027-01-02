@@ -269,6 +269,11 @@ def test_the_build_of_a_run_starts_from_the_grants_of_the_caller(
 
     monkeypatch.setattr(script_commands, "_run_wrapper_build", wrapper)
     monkeypatch.setattr(script_commands, "_run_command_timed", timed)
+    monkeypatch.setattr(
+        script_commands,
+        "resolve_node_runtime",
+        lambda **_kwargs: SimpleNamespace(path=Path("node")),
+    )
     flags = {
         "capabilities": ["net.connect"],
         "capability_manifest": str(manifest),
