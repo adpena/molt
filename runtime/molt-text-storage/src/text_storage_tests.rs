@@ -1,4 +1,4 @@
-use crate::{code_points, push_backslash_bytes, push_code_point};
+use crate::{ascii_prefix_len, code_points, push_backslash_bytes, push_code_point};
 
 #[test]
 fn storage_preserves_adjacent_surrogate_codepoints() {
@@ -30,7 +30,9 @@ fn storage_preserves_adjacent_surrogate_codepoints() {
 fn every_unicode_scalar_matches_rust_utf8() {
     let mut actual = Vec::with_capacity(4);
     let mut expected = [0; 4];
-    for code in 0..=0x10ffff {
+    // Miri cannot finish all scalars. The test above has each width boundary.
+    let step = if cfg!(miri) { 97 } else { 1 };
+    for code in (0..=0x10ffff).step_by(step) {
         let Some(scalar) = char::from_u32(code) else {
             continue;
         };
@@ -73,4 +75,12 @@ fn truncated_storage_never_becomes_an_unchecked_string() {
     let mut out = b"prefix".to_vec();
     push_backslash_bytes(&mut out, &[0, 0x0f, 0x80, 0xff]);
     assert_eq!(out, b"prefix\\x00\\x0f\\x80\\xff");
+}
+
+#[test]
+fn the_ascii_prefix_kernel_matches_its_scalar_twin() {
+    crate::kernel_cases::for_each_case(&[0x00, 0x7f, 0x80, 0xff_u8], |_, bytes| {
+        let scalar = bytes.iter().take_while(|byte| byte.is_ascii()).count();
+        assert_eq!(ascii_prefix_len(bytes), scalar, "{bytes:x?}");
+    });
 }

@@ -342,6 +342,17 @@ fn exercise_native_tuple_overrides(unwind_after_item: bool, retired: &Cell<[usiz
             let bits = GLOBAL_BRIDGE.molt_value_for_pyobj(native.as_ptr()).unwrap();
             let _bits_owner = ExceptionValue::adopt(py, bits);
             exercise_descriptors(py, bits);
+            #[cfg(feature = "stdlib_math")]
+            {
+                let point = [1, 2, 4].map(|value| MoltObject::from_int(value).bits());
+                let point = MoltObject::from_ptr(alloc_tuple(py, &point)).bits();
+                let point = ExceptionValue::adopt(py, point);
+                let result =
+                    crate::molt_math_dist_attached_body(py.core_token(), bits, point.bits());
+                assert!(!exception_pending(py));
+                let result = ExceptionValue::adopt(py, result);
+                assert_eq!(crate::to_f64(obj_from_bits(result.bits())), Some(3.0));
+            }
             assert_eq!(OVERRIDES.load(Ordering::SeqCst), 0);
             assert_eq!(
                 obj_from_bits(crate::molt_len_attached_body(py, bits)).as_int(),

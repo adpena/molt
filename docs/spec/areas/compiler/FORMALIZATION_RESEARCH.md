@@ -468,7 +468,7 @@ Miri is Rust's MIR interpreter with UB detection. Recent developments:
 
 **Critical for Molt's runtime correctness.** The runtime (`runtime/molt-runtime/`, `runtime/molt-obj-model/`) uses extensive `unsafe` Rust:
 
-1. **Run Miri on the runtime**: `python tools/runtime_safety.py miri`. This catches Tree Borrows violations in existing code and consumes the repository's dated-nightly authority.
+1. **Run Miri on the runtime**: `python tools/runtime_safety.py miri PACKAGE...`, for example `miri molt-codegen-abi`. It runs the lib tests of each named crate under Miri's default aliasing model and strict provenance, and it consumes the repository's dated-nightly authority. `docs/agent/MIRI_STRICT_PROVENANCE.md` lists the crates that pass.
 2. **NaN-boxed object model**: The `transmute`-heavy NaN-boxing code is exactly the kind of unsafe code that Tree Borrows models. Each NaN-box operation creates a new borrow tree node.
 3. **Reference counting**: RC increment/decrement involves raw pointer manipulation. Tree Borrows' Reserved-to-Active transition models whether concurrent RC access is safe.
 4. **CallArgs aliasing bug**: The fixed `call_bind` use-after-free was a Tree Borrows violation: accessing freed memory through an invalidated (Disabled) pointer.

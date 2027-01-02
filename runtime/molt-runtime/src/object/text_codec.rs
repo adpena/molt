@@ -618,10 +618,7 @@ impl Decoder for Ascii {
         out: &mut Vec<u8>,
     ) -> Result<Scan, Pending> {
         let tail = &input[at..];
-        let valid = tail
-            .iter()
-            .position(|byte| !byte.is_ascii())
-            .unwrap_or(tail.len());
+        let valid = molt_obj_model::text_storage::ascii_prefix_len(tail);
         out.extend_from_slice(&tail[..valid]);
         let at = at + valid;
         Ok(if at == input.len() {

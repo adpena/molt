@@ -28,6 +28,10 @@ const EDGES: [i128; 11] = [
     -98_765_432_101,
 ];
 
+/// The random words of one sweep. They judge arithmetic, and the native run takes them
+/// all. Miri judges memory, which no word here changes, and it is too slow for them all.
+const RANDOM_WORDS: usize = if cfg!(miri) { 200 } else { 20_000 };
+
 struct Xorshift(u64);
 
 impl Xorshift {
@@ -62,7 +66,7 @@ fn sweep_words() -> std::vec::Vec<u64> {
         u64::MAX,
     ]);
     let mut rng = Xorshift(0x9E37_79B9_7F4A_7C15);
-    for _ in 0..20_000 {
+    for _ in 0..RANDOM_WORDS {
         let word = rng.next();
         words.push(word);
         // Half of the random words carry a tag, so tagged payloads are swept too.
@@ -127,7 +131,7 @@ fn fits_and_box_match_the_runtime() {
         i64::MAX - 1,
     ]);
     let mut rng = Xorshift(0xD1B5_4A32_D192_ED03);
-    values.extend((0..20_000).map(|_| (rng.next() as i64) >> (rng.next() % 20)));
+    values.extend((0..RANDOM_WORDS).map(|_| (rng.next() as i64) >> (rng.next() % 20)));
     for value in values {
         let fits = generate_inline_int_fits(&mut Evaluate, value as u64);
         assert_eq!(fits, fits_inline_int(value), "{value}");
@@ -148,7 +152,7 @@ fn the_composed_add_and_sub_lanes_match_exact_arithmetic() {
         .iter()
         .flat_map(|&l| EDGES.iter().map(move |&r| (l, r)))
         .collect();
-    for _ in 0..20_000 {
+    for _ in 0..RANDOM_WORDS {
         let l = ((rng.next() as i64) >> INT_SHIFT) as i128;
         let r = ((rng.next() as i64) >> INT_SHIFT) as i128;
         pairs.push((

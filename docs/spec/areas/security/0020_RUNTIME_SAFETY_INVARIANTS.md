@@ -85,13 +85,15 @@ Use `tools/runtime_safety.py` for standardized checks:
 - `python tools/runtime_safety.py asan`
 - `python tools/runtime_safety.py tsan`
 - `python tools/runtime_safety.py ubsan`
-- `python tools/runtime_safety.py miri`
+- `python tools/runtime_safety.py miri PACKAGE...`, with strict provenance. The family
+  `miri_strict` in `tools/proof_plan.toml` lists the crates that pass
 - `python tools/runtime_safety.py fuzz --target string_ops --runs 10000`
 - `python tools/runtime_safety.py clippy`
 
 Notes:
-- The miri entrypoint sets `MIRIFLAGS=-Zmiri-disable-isolation` by default so
-  runtime tests can access time/filesystem APIs. Override as needed.
+- The miri entrypoint sets `-Zmiri-strict-provenance -Zmiri-disable-isolation` and
+  ignores the caller's `MIRIFLAGS`. Isolation is off so that tests can read the clock
+  and files.
 - `--log-dir` defaults to `logs/` and can be disabled by passing `--log-dir=`.
 
 ## 9. Tooling Prerequisites
