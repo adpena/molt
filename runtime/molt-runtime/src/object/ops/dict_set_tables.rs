@@ -1576,18 +1576,18 @@ pub(in crate::object) unsafe fn same_bytes(a: *const u8, b: *const u8, len: usiz
     // SAFETY: the caller's contract; each arm gives `ends` a word that fits.
     unsafe {
         match len {
-            9..16 => ends::<u64>(a, len) == ends::<u64>(b, len),
+            0 => true,
+            1 => *a == *b,
+            2..4 => ends::<u16>(a, len) == ends::<u16>(b, len),
+            4..8 => ends::<u32>(a, len) == ends::<u32>(b, len),
+            8..16 => ends::<u64>(a, len) == ends::<u64>(b, len),
             16..32 => ends::<u128>(a, len) == ends::<u128>(b, len),
             _ => {
                 let (a, b) = (
                     std::slice::from_raw_parts(a, len),
                     std::slice::from_raw_parts(b, len),
                 );
-                if len < 9 {
-                    a == b
-                } else {
-                    molt_obj_model::byte_compare::first_difference(a, b) == len
-                }
+                molt_obj_model::byte_compare::first_difference(a, b) == len
             }
         }
     }
