@@ -807,6 +807,8 @@ fn an_equal_build_does_no_work() {
 fn a_reply_says_if_the_build_made_its_library() {
     let scene = scene(Value::Null, "import helper\n", &|root, receipt, request| {
         with_runtime(root, receipt);
+        // The library starts at `os`.
+        fs::write(root.join("Lib/os.py"), "x = 1\n").unwrap();
         receipt["library_store"] = json!(root.join("libraries"));
         let link = &mut receipt["runtime"]["product"]["link"];
         link["command"] = json!([

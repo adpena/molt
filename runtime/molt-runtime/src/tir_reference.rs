@@ -2045,7 +2045,8 @@ impl ExecutionHost for Invocation<'_, '_> {
                 .ok_or_else(|| format!("this judge links no C module with {symbol}"))?;
             return Ok(Effect::One(Object(at as u64, Source::CInitializer)));
         }
-        if args.iter().any(|arg| arg.1 == Source::CInitializer) {
+        // An edge of a pending exception also carries the address. It reads nothing.
+        if op.runtime.is_some() && args.iter().any(|arg| arg.1 == Source::CInitializer) {
             let (
                 Some(RuntimeFn::CpythonAbiRunStaticExtensionInit),
                 [Object(at, Source::CInitializer), name, spec, module],
