@@ -116,10 +116,6 @@ pub fn replace_exception(_py: &PyToken, kind: impl Into<ExcKind>, message: &str)
     }
 }
 
-pub fn decode_ascii_input(_py: &PyToken, bits: u64) -> u64 {
-    unsafe { (vt().decode_ascii_input)(_py.attached_context(), bits) }
-}
-
 pub fn raise_binascii_error(py: &PyToken, message: &str) -> u64 {
     raise_exception(py, BuiltinExc::BinasciiError, message)
 }

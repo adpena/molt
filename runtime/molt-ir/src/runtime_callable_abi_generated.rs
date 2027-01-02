@@ -863,98 +863,18 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_base64_a85decode",
-        arity: 3,
+        symbol: "molt_bin_builtin",
+        arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_base64_a85encode",
+        symbol: "molt_binascii_a2b_ascii85",
         arity: 5,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_base64_b16decode",
-        arity: 2,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_base64_b16encode",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_base64_b32decode",
-        arity: 2,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_base64_b32encode",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_base64_b32hexdecode",
-        arity: 2,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_base64_b32hexencode",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_base64_b64decode",
-        arity: 3,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_base64_b64encode",
-        arity: 2,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_base64_b85decode",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_base64_b85encode",
-        arity: 2,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_base64_decodebytes",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_base64_encodebytes",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_base64_standard_b64decode",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_base64_standard_b64encode",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_base64_urlsafe_b64decode",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_base64_urlsafe_b64encode",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_bin_builtin",
-        arity: 1,
+        symbol: "molt_binascii_a2b_base32",
+        arity: 5,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -963,13 +883,28 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_binascii_a2b_base64_315",
+        arity: 6,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_binascii_a2b_base85",
+        arity: 4,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_binascii_a2b_hex",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_binascii_a2b_hex_315",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_binascii_a2b_qp",
-        arity: 1,
+        arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -978,23 +913,48 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_binascii_alphabets",
+        arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_binascii_b2a_ascii85",
+        arity: 5,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_binascii_b2a_base32",
+        arity: 4,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_binascii_b2a_base64",
-        arity: 1,
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_binascii_b2a_base64_315",
+        arity: 5,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_binascii_b2a_base85",
+        arity: 4,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
         symbol: "molt_binascii_b2a_hex",
-        arity: 1,
+        arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
         symbol: "molt_binascii_b2a_qp",
-        arity: 1,
+        arity: 4,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
         symbol: "molt_binascii_b2a_uu",
-        arity: 1,
+        arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -14133,78 +14093,6 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_barrier_wait__molt_context_5d2e1fc649266208",
         },
-        "molt_base64_a85decode" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_base64_a85decode__molt_context_5d2e1fc649266208",
-        },
-        "molt_base64_a85encode" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_base64_a85encode__molt_context_5d2e1fc649266208",
-        },
-        "molt_base64_b16decode" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_base64_b16decode__molt_context_5d2e1fc649266208",
-        },
-        "molt_base64_b16encode" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_base64_b16encode__molt_context_5d2e1fc649266208",
-        },
-        "molt_base64_b32decode" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_base64_b32decode__molt_context_5d2e1fc649266208",
-        },
-        "molt_base64_b32encode" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_base64_b32encode__molt_context_5d2e1fc649266208",
-        },
-        "molt_base64_b32hexdecode" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_base64_b32hexdecode__molt_context_5d2e1fc649266208",
-        },
-        "molt_base64_b32hexencode" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_base64_b32hexencode__molt_context_5d2e1fc649266208",
-        },
-        "molt_base64_b64decode" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_base64_b64decode__molt_context_5d2e1fc649266208",
-        },
-        "molt_base64_b64encode" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_base64_b64encode__molt_context_5d2e1fc649266208",
-        },
-        "molt_base64_b85decode" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_base64_b85decode__molt_context_5d2e1fc649266208",
-        },
-        "molt_base64_b85encode" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_base64_b85encode__molt_context_5d2e1fc649266208",
-        },
-        "molt_base64_decodebytes" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_base64_decodebytes__molt_context_5d2e1fc649266208",
-        },
-        "molt_base64_encodebytes" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_base64_encodebytes__molt_context_5d2e1fc649266208",
-        },
-        "molt_base64_standard_b64decode" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_base64_standard_b64decode__molt_context_5d2e1fc649266208",
-        },
-        "molt_base64_standard_b64encode" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_base64_standard_b64encode__molt_context_5d2e1fc649266208",
-        },
-        "molt_base64_urlsafe_b64decode" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_base64_urlsafe_b64decode__molt_context_5d2e1fc649266208",
-        },
-        "molt_base64_urlsafe_b64encode" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_base64_urlsafe_b64encode__molt_context_5d2e1fc649266208",
-        },
         "molt_bigint_from_bytes" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_bigint_from_bytes__molt_context_5d2e1fc649266208",
@@ -14213,13 +14101,33 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_bin_builtin__molt_context_5d2e1fc649266208",
         },
+        "molt_binascii_a2b_ascii85" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_binascii_a2b_ascii85__molt_context_5d2e1fc649266208",
+        },
+        "molt_binascii_a2b_base32" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_binascii_a2b_base32__molt_context_5d2e1fc649266208",
+        },
         "molt_binascii_a2b_base64" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_binascii_a2b_base64__molt_context_5d2e1fc649266208",
         },
+        "molt_binascii_a2b_base64_315" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_binascii_a2b_base64_315__molt_context_5d2e1fc649266208",
+        },
+        "molt_binascii_a2b_base85" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_binascii_a2b_base85__molt_context_5d2e1fc649266208",
+        },
         "molt_binascii_a2b_hex" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_binascii_a2b_hex__molt_context_5d2e1fc649266208",
+        },
+        "molt_binascii_a2b_hex_315" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_binascii_a2b_hex_315__molt_context_5d2e1fc649266208",
         },
         "molt_binascii_a2b_qp" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -14229,9 +14137,29 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_binascii_a2b_uu__molt_context_5d2e1fc649266208",
         },
+        "molt_binascii_alphabets" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_binascii_alphabets__molt_context_5d2e1fc649266208",
+        },
+        "molt_binascii_b2a_ascii85" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_binascii_b2a_ascii85__molt_context_5d2e1fc649266208",
+        },
+        "molt_binascii_b2a_base32" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_binascii_b2a_base32__molt_context_5d2e1fc649266208",
+        },
         "molt_binascii_b2a_base64" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_binascii_b2a_base64__molt_context_5d2e1fc649266208",
+        },
+        "molt_binascii_b2a_base64_315" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_binascii_b2a_base64_315__molt_context_5d2e1fc649266208",
+        },
+        "molt_binascii_b2a_base85" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_binascii_b2a_base85__molt_context_5d2e1fc649266208",
         },
         "molt_binascii_b2a_hex" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

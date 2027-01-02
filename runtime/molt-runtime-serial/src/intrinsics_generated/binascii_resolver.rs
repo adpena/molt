@@ -3,13 +3,33 @@
 #[cold]
 pub fn resolve_symbol_with(symbol: &str) -> Option<*const ()> {
     match symbol {
-        "molt_binascii_a2b_base64" => Some(crate::binascii::molt_binascii_a2b_base64 as *const ()),
         "molt_binascii_error_type" => Some(crate::binascii::molt_binascii_error_type as *const ()),
         "molt_binascii_incomplete_type" => {
             Some(crate::binascii::molt_binascii_incomplete_type as *const ())
         }
+        "molt_binascii_alphabets" => Some(crate::binascii::molt_binascii_alphabets as *const ()),
+        "molt_binascii_a2b_base64" => Some(crate::binascii::molt_binascii_a2b_base64 as *const ()),
+        "molt_binascii_a2b_base64_315" => {
+            Some(crate::binascii::molt_binascii_a2b_base64_315 as *const ())
+        }
         "molt_binascii_b2a_base64" => Some(crate::binascii::molt_binascii_b2a_base64 as *const ()),
+        "molt_binascii_b2a_base64_315" => {
+            Some(crate::binascii::molt_binascii_b2a_base64_315 as *const ())
+        }
+        "molt_binascii_a2b_base32" => Some(crate::binascii::molt_binascii_a2b_base32 as *const ()),
+        "molt_binascii_b2a_base32" => Some(crate::binascii::molt_binascii_b2a_base32 as *const ()),
+        "molt_binascii_a2b_base85" => Some(crate::binascii::molt_binascii_a2b_base85 as *const ()),
+        "molt_binascii_b2a_base85" => Some(crate::binascii::molt_binascii_b2a_base85 as *const ()),
+        "molt_binascii_a2b_ascii85" => {
+            Some(crate::binascii::molt_binascii_a2b_ascii85 as *const ())
+        }
+        "molt_binascii_b2a_ascii85" => {
+            Some(crate::binascii::molt_binascii_b2a_ascii85 as *const ())
+        }
         "molt_binascii_a2b_hex" => Some(crate::binascii::molt_binascii_a2b_hex as *const ()),
+        "molt_binascii_a2b_hex_315" => {
+            Some(crate::binascii::molt_binascii_a2b_hex_315 as *const ())
+        }
         "molt_binascii_b2a_hex" => Some(crate::binascii::molt_binascii_b2a_hex as *const ()),
         "molt_binascii_a2b_qp" => Some(crate::binascii::molt_binascii_a2b_qp as *const ()),
         "molt_binascii_b2a_qp" => Some(crate::binascii::molt_binascii_b2a_qp as *const ()),

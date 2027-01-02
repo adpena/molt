@@ -939,8 +939,6 @@ pub use molt_runtime_path::pathlib::*;
 #[cfg(feature = "stdlib_regex")]
 pub use molt_runtime_regex::regex::*;
 #[cfg(feature = "stdlib_serial")]
-pub use molt_runtime_serial::base64_mod::*;
-#[cfg(feature = "stdlib_serial")]
 pub use molt_runtime_serial::binascii::*;
 #[cfg(feature = "stdlib_serial")]
 pub use molt_runtime_serial::configparser::*;

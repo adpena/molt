@@ -49,8 +49,12 @@ py tools/check_commit_attribution.py --range "$base..$landing"
 
 start=$SECONDS
 if [ $# -gt 0 ]; then
+  # Every toolchain a test of the product can start. A test that builds WASM
+  # starts node and the WASI linker; without them it fails before its first row.
   py tools/trunk_landing.py exec --repo "$lane" \
-    --toolchain python --toolchain cargo --toolchain rustc -- "$@"
+    --toolchain python --toolchain git --toolchain uv \
+    --toolchain cargo --toolchain rustc \
+    --toolchain node --toolchain wasi-clang --toolchain wasm-ld -- "$@"
 elif ! git diff --quiet "$base" "$tip" -- . ':!docs' ':!*.md'; then
   stop "this change has code: give its test command after --"
 fi
