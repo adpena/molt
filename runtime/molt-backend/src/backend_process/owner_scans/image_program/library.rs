@@ -439,43 +439,134 @@ impl LibraryRequest<'_> {
     }
 }
 
+/// What the compiler gives of a library.
+struct Members {
+    modules: Vec<Module>,
+    c_modules: BTreeMap<String, Result<Body, Uncompiled>>,
+    unread: Vec<Uncompiled>,
+    objects: Vec<MappedObject>,
+    finals: Vec<FinalMember>,
+}
+
 /// The library of this request, which this process makes unless it is there.
 pub(in crate::backend_process) fn write_library(
     request: LibraryRequest<'_>,
     resources: &mut BackendResources,
 ) -> io::Result<Library> {
-    let Address {
-        key,
-        entry,
-        modules: mut names,
-    } = request.address(&resources.environment)?;
-    let facts = entry.join(FACTS);
-    if let Some(library) = Library::read(&facts, &key)?
-        && library.serves(request.final_tir)?
-    {
-        return Ok(library);
-    }
+    let address = request.address(&resources.environment)?;
+    address.library(request.store, request.final_tir, |names, work| {
+        compile_library(&request, names, work, resources)
+    })
+}
 
-    std::fs::create_dir_all(request.store)?;
-    let maker = File::create(request.store.join(MAKER))?;
-    maker.lock()?;
-    // Another process can have made it while this one waited.
-    let mut made = Library::read(&facts, &key)?;
-    if let Some(library) = &made
-        && library.serves(request.final_tir)?
-        && let Some(library) = made.take()
-    {
-        return Ok(library);
+impl Address {
+    /// The library that is there, or that of `make`, which gets the names of the
+    /// modules and a directory for its files.
+    fn library(
+        self,
+        store: &Path,
+        keep_final_tir: bool,
+        make: impl FnOnce(BTreeSet<String>, &Path) -> io::Result<Members>,
+    ) -> io::Result<Library> {
+        let Self {
+            key,
+            entry,
+            modules: names,
+        } = self;
+        let facts = entry.join(FACTS);
+        if let Some(library) = Library::read(&facts, &key)?
+            && library.serves(keep_final_tir)?
+        {
+            return Ok(library);
+        }
+
+        std::fs::create_dir_all(store)?;
+        let maker = File::create(store.join(MAKER))?;
+        maker.lock()?;
+        // Another process can have made it while this one waited.
+        let mut made = Library::read(&facts, &key)?;
+        if let Some(library) = &made
+            && library.serves(keep_final_tir)?
+            && let Some(library) = made.take()
+        {
+            return Ok(library);
+        }
+        let staged = tempfile::Builder::new()
+            .prefix(".library-")
+            .tempdir_in(store)?;
+        let work = tempfile::tempdir_in(staged.path())?;
+        let Members {
+            modules,
+            c_modules,
+            unread,
+            objects,
+            finals,
+        } = make(names, work.path())?;
+        let final_tir = staged.path().join("final");
+        let final_digest = join_final_tir(&finals, keep_final_tir.then_some(&final_tir))?;
+        if let Some(mut library) = made {
+            // Only the file is new. It is of the same bodies, or the judge would read
+            // another library.
+            if library.final_digest != final_digest {
+                let error = format!("the final TIR of {} is not reproducible", entry.display());
+                return Err(io::Error::other(error));
+            }
+            std::fs::rename(&final_tir, &library.final_path)?;
+            library.outcome = LibraryOutcome::Made;
+            return Ok(library);
+        }
+        let joined = staged.path().join("archive");
+        let content = write_native_archive_objects(&joined, &objects)?;
+        drop((objects, finals));
+        work.close()?;
+        std::fs::create_dir_all(&entry)?;
+        let archive = entry.join(archive_name(&content));
+        std::fs::rename(&joined, &archive)?;
+        if keep_final_tir {
+            std::fs::rename(&final_tir, entry.join(final_name(&final_digest)))?;
+        }
+        // A rename can change the generation, so this is that of the file at its place.
+        let written = generation(&archive);
+        let library = Library {
+            key,
+            archive: PathBuf::new(),
+            content,
+            written,
+            final_path: String::new(),
+            final_digest,
+            modules,
+            c_modules,
+            unread,
+            outcome: LibraryOutcome::Made,
+        };
+        let bytes = rmp_serde::to_vec_named(&library).map_err(io::Error::other)?;
+        // No reader takes the other files before the facts name them.
+        let named = staged.path().join(FACTS);
+        std::fs::write(&named, &bytes)?;
+        std::fs::rename(&named, &facts)?;
+        let read = Library::read(&facts, &key)?.ok_or_else(|| {
+            let facts = facts.display();
+            io::Error::other(format!("{facts} is not the library that was just written"))
+        })?;
+        Ok(Library {
+            outcome: library.outcome,
+            ..read
+        })
     }
-    let staged = tempfile::Builder::new()
-        .prefix(".library-")
-        .tempdir_in(request.store)?;
-    let work = tempfile::tempdir_in(staged.path())?;
+}
+
+/// Each module of `names` and of the pinned Lib, and each C module.
+fn compile_library(
+    request: &LibraryRequest<'_>,
+    mut names: BTreeSet<String>,
+    work: &Path,
+    resources: &mut BackendResources,
+) -> io::Result<Members> {
     // A body names each entry of the whole contract. The program that links
     // the body checks its needs against the runtime that it has.
     let entries: Vec<_> = RuntimeFn::ALL.iter().map(|entry| entry.symbol()).collect();
     let entries = entries.join("\n");
-    let path = work.path().join("entries");
+    let path = work.join("entries");
     std::fs::write(&path, &entries)?;
     let path = path
         .to_str()
@@ -557,7 +648,7 @@ pub(in crate::backend_process) fn write_library(
                 _ => None,
             })
             .collect();
-        let members = members(&units, &target, work.path(), request.final_tir, resources);
+        let members = members(&units, &target, work, request.final_tir, resources);
         let members = members.map_err(|error| error.to_string())?;
         search.unchanged(None)?;
         Ok((members, unread))
@@ -590,7 +681,7 @@ pub(in crate::backend_process) fn write_library(
     let mut c_modules = BTreeMap::new();
     if let Some(provided) = request.c_modules {
         let keep = request.final_tir;
-        for (name, body, compiled) in c_members(provided, work.path(), keep, resources)? {
+        for (name, body, compiled) in c_members(provided, work, keep, resources)? {
             c_modules.insert(name, body);
             if let Some((function, c_object, final_tir)) = compiled {
                 objects.extend([function, c_object]);
@@ -599,55 +690,12 @@ pub(in crate::backend_process) fn write_library(
         }
     }
 
-    let final_tir = staged.path().join("final");
-    let final_digest = join_final_tir(&finals, request.final_tir.then_some(&final_tir))?;
-    if let Some(mut library) = made {
-        // Only the file is new. It is of the same bodies, or the judge would read
-        // another library.
-        if library.final_digest != final_digest {
-            let error = format!("the final TIR of {} is not reproducible", entry.display());
-            return Err(io::Error::other(error));
-        }
-        std::fs::rename(&final_tir, &library.final_path)?;
-        library.outcome = LibraryOutcome::Made;
-        return Ok(library);
-    }
-    let joined = staged.path().join("archive");
-    let content = write_native_archive_objects(&joined, &objects)?;
-    drop((objects, finals));
-    work.close()?;
-    std::fs::create_dir_all(&entry)?;
-    let archive = entry.join(archive_name(&content));
-    std::fs::rename(&joined, &archive)?;
-    if request.final_tir {
-        std::fs::rename(&final_tir, entry.join(final_name(&final_digest)))?;
-    }
-    // A rename can change the generation, so this is that of the file at its place.
-    let written = generation(&archive);
-    let library = Library {
-        key,
-        archive: PathBuf::new(),
-        content,
-        written,
-        final_path: String::new(),
-        final_digest,
+    Ok(Members {
         modules,
         c_modules,
         unread,
-        outcome: LibraryOutcome::Made,
-    };
-    let bytes = rmp_serde::to_vec_named(&library).map_err(io::Error::other)?;
-    // No reader takes the other files before the facts name them.
-    let named = staged.path().join(FACTS);
-    std::fs::write(&named, &bytes)?;
-    std::fs::rename(&named, &facts)?;
-    let read = Library::read(&facts, &key)?.ok_or_else(|| {
-        let facts = facts.display();
-        io::Error::other(format!("{facts} is not the library that was just written"))
-    })?;
-    Ok(Library {
-        outcome: library.outcome,
-        ..read
+        objects,
+        finals,
     })
 }
 
@@ -704,8 +752,8 @@ enum FinalMember {
     },
 }
 
-/// A module, and its object and final TIR if it has a body.
-type Member = (Module, Option<(MappedObject, FinalMember)>);
+/// The object and the final TIR of a member that has a body.
+type Files = Option<(MappedObject, FinalMember)>;
 
 /// The modules that compile together. The largest one starts first and alone, and
 /// the memory that it took is the measure of each later one. So the sum of those
@@ -771,7 +819,7 @@ fn members(
     directory: &Path,
     keep_final_tir: bool,
     resources: &BackendResources,
-) -> io::Result<Vec<Member>> {
+) -> io::Result<Vec<(Module, Files)>> {
     let threads =
         molt_backend::tir::pipeline_cache::tir_optimization_resource_plan(&resources.environment)
             .threads;
@@ -885,10 +933,7 @@ fn member(
     object: &Path,
     keep_final_tir: bool,
     compile: impl FnOnce(File) -> Result<Compiled, Uncompiled>,
-) -> io::Result<(
-    Result<Body, Uncompiled>,
-    Option<(MappedObject, FinalMember)>,
-)> {
+) -> io::Result<(Result<Body, Uncompiled>, Files)> {
     let path = object.with_extension("final");
     let sink = File::create(&path)?;
     let work = std::panic::AssertUnwindSafe(|| compile(sink));
@@ -1091,5 +1136,46 @@ mod tests {
         let error = write_library(request, &mut resources).err().unwrap();
         assert_eq!(error.to_string(), cause);
         assert!(facts.is_dir());
+    }
+
+    /// HF-1636. The reply of a build says if it did the work of its library. The
+    /// runner reads these words.
+    #[test]
+    fn the_second_build_finds_the_library_of_the_first() {
+        let store = tempfile::tempdir().unwrap();
+        let object = object::write::Object::new(
+            object::BinaryFormat::Elf,
+            object::Architecture::X86_64,
+            object::Endianness::Little,
+        )
+        .write()
+        .unwrap();
+        let mut runs = 0;
+        let mut build = |keep_final_tir| {
+            let address = Address {
+                key: [1; 32],
+                entry: store.path().join("entry"),
+                modules: BTreeSet::new(),
+            };
+            let library = address.library(store.path(), keep_final_tir, |_, work| {
+                runs += 1;
+                let path = work.join("member.o");
+                std::fs::write(&path, &object)?;
+                Ok(Members {
+                    modules: Vec::new(),
+                    c_modules: BTreeMap::new(),
+                    unread: Vec::new(),
+                    objects: vec![MappedObject::file(&path)?],
+                    finals: Vec::new(),
+                })
+            });
+            let used = library.unwrap().used(0, Vec::new());
+            (serde_json::to_value(used).unwrap()["outcome"].clone(), runs)
+        };
+        assert_eq!(build(false), ("made".into(), 1));
+        assert_eq!(build(false), ("found".into(), 1));
+        // The judge needs the final TIR, which the first two builds did not ask for.
+        assert_eq!(build(true), ("made".into(), 2));
+        assert_eq!(build(true), ("found".into(), 2));
     }
 }
