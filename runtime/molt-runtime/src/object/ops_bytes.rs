@@ -6,7 +6,7 @@
 use crate::BuiltinExc;
 use crate::TypeNameForm;
 use crate::builtins::type_names::object_type_name;
-use crate::object::buffer_exports::bytearray_mutate;
+use crate::object::buffer_exports::{ScopedBufferExport, bytearray_mutate};
 use crate::*;
 use molt_obj_model::MoltObject;
 use num_traits::{Signed, ToPrimitive};
@@ -862,56 +862,76 @@ pub(crate) fn molt_bytes_replace_attached_body(
     })
 }
 
-fn bytes_hex_sep_from_bits(_py: &PyToken<'_>, sep_bits: u64) -> Result<Option<String>, u64> {
-    if sep_bits == 0 || obj_from_bits(sep_bits).is_none() {
-        return Ok(None);
+/// The separator and the signed group length of `hex`. The value owns what it
+/// read from the arguments, so a caller borrows its buffer after the callbacks.
+pub(crate) struct HexGroups(Option<(char, i64)>);
+
+/// The `bytes_per_sep` argument, which CPython converts before all other checks.
+pub(crate) fn hex_group_length(py: &PyToken<'_>, bits: u64) -> Option<i64> {
+    use crate::builtins::numbers::{index_c_int_from_obj, not_an_integer};
+    if bits == missing_bits(py) {
+        return Some(1);
     }
-    let sep_obj = obj_from_bits(sep_bits);
-    let Some(sep_ptr) = sep_obj.as_ptr() else {
-        return Err(raise_exception::<_>(
-            _py,
-            BuiltinExc::TypeError,
-            "sep must be str or bytes",
-        ));
-    };
-    unsafe {
-        let type_id = object_type_id(sep_ptr);
-        if type_id == TYPE_ID_STRING {
-            let bytes = std::slice::from_raw_parts(string_bytes(sep_ptr), string_len(sep_ptr));
-            let Ok(sep_str) = std::str::from_utf8(bytes) else {
-                return Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "sep must be str or bytes",
-                ));
-            };
-            if sep_str.chars().count() != 1 {
-                return Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "sep must be length 1",
-                ));
-            }
-            return Ok(Some(sep_str.to_string()));
-        }
-        if type_id == TYPE_ID_BYTES || type_id == TYPE_ID_BYTEARRAY {
-            let bytes = bytes_like_slice(sep_ptr).unwrap_or(&[]);
-            if bytes.len() != 1 {
-                return Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "sep must be length 1",
-                ));
-            }
-            let ch = char::from(bytes[0]);
-            return Ok(Some(ch.to_string()));
-        }
+    // 3.15 widened the C int to a C ssize_t.
+    if !super::ops_sys::runtime_target_at_least(py, 3, 15) {
+        return index_c_int_from_obj(py, bits).map(i64::from);
     }
-    Err(raise_exception::<_>(
-        _py,
-        BuiltinExc::TypeError,
-        "sep must be str or bytes",
-    ))
+    let length = index_i64_from_obj(py, bits, not_an_integer(py, bits));
+    (!exception_pending(py)).then_some(length)
+}
+
+impl HexGroups {
+    /// Read `sep` as `_Py_strhex_impl` does. Its length is the one that `len`
+    /// reports, so a `__len__` of a subclass can run here.
+    pub(crate) fn new(py: &PyToken<'_>, sep: u64, length: i64) -> Option<Self> {
+        if sep == missing_bits(py) {
+            return Some(Self(None));
+        }
+        let reported = super::ops_sys::molt_len_attached_body(py, sep);
+        if exception_pending(py) {
+            return None;
+        }
+        if to_i64(obj_from_bits(reported)) != Some(1) {
+            dec_ref_bits(py, reported);
+            return raise_exception(py, BuiltinExc::ValueError, "sep must be length 1.");
+        }
+        // `len` of a subclass can report one for any text. An empty one has the
+        // terminator as its first character.
+        let first = obj_from_bits(sep).as_ptr().and_then(|ptr| unsafe {
+            match object_type_id(ptr) {
+                TYPE_ID_STRING => Some(
+                    std::str::from_utf8(std::slice::from_raw_parts(
+                        string_bytes(ptr),
+                        string_len(ptr),
+                    ))
+                    .ok()
+                    .filter(|text| text.chars().all(|character| character <= '\u{ff}'))
+                    .map(|text| text.chars().next().unwrap_or('\0')),
+                ),
+                TYPE_ID_BYTES => Some(Some(char::from(
+                    bytes_like_slice(ptr)?.first().copied().unwrap_or(0),
+                ))),
+                _ => None,
+            }
+        });
+        let Some(first) = first else {
+            return raise_exception(py, BuiltinExc::TypeError, "sep must be str or bytes.");
+        };
+        let Some(separator) = first.filter(char::is_ascii) else {
+            return raise_exception(py, BuiltinExc::ValueError, "sep must be ASCII.");
+        };
+        // A length of zero makes no groups.
+        Some(Self((length != 0).then_some((separator, length))))
+    }
+
+    /// The digits of `bytes` as a new string.
+    pub(crate) fn text(&self, py: &PyToken<'_>, bytes: &[u8]) -> u64 {
+        let ptr = alloc_string(py, bytes_hex_string(bytes, self.0).as_bytes());
+        if ptr.is_null() {
+            return MoltObject::none().bits();
+        }
+        MoltObject::from_ptr(ptr).bits()
+    }
 }
 
 /// The two hexadecimal digits of a byte.
@@ -1058,12 +1078,12 @@ fn hex_block_simd128(block: &[u8; 16], out: &mut HexDigits) {
     }
 }
 
-fn bytes_hex_string(bytes: &[u8], sep: Option<&str>, bytes_per_sep: i64) -> String {
+fn bytes_hex_string(bytes: &[u8], groups: Option<(char, i64)>) -> String {
     if bytes.is_empty() {
         return String::new();
     }
     let hex_len = bytes.len() * 2;
-    let Some(sep_str) = sep else {
+    let Some((separator, bytes_per_sep)) = groups else {
         let mut raw: Vec<u8> = Vec::with_capacity(hex_len);
         let (blocks, tail) = bytes.as_chunks::<16>();
         let (digits, _) = raw.spare_capacity_mut().as_chunks_mut::<32>();
@@ -1078,16 +1098,11 @@ fn bytes_hex_string(bytes: &[u8], sep: Option<&str>, bytes_per_sep: i64) -> Stri
         return unsafe { String::from_utf8_unchecked(raw) };
     };
     let group = bytes_per_sep.unsigned_abs() as usize;
-    let separators = bytes
-        .len()
-        .saturating_sub(1)
-        .checked_div(group)
-        .unwrap_or(0);
-    let mut out = String::with_capacity(hex_len + separators * sep_str.len());
+    let mut out = String::with_capacity(hex_len + (bytes.len() - 1) / group);
     if bytes_per_sep > 0 {
         for (idx, &b) in bytes.iter().enumerate() {
             if idx > 0 && idx % group == 0 {
-                out.push_str(sep_str);
+                out.push(separator);
             }
             let [high, low] = hex_digits(b);
             out.push(char::from(high));
@@ -1102,7 +1117,7 @@ fn bytes_hex_string(bytes: &[u8], sep: Option<&str>, bytes_per_sep: i64) -> Stri
             if idx == first_group
                 || (idx > first_group && (idx - first_group).is_multiple_of(group))
             {
-                out.push_str(sep_str);
+                out.push(separator);
             }
             let [high, low] = hex_digits(b);
             out.push(char::from(high));
@@ -1112,48 +1127,33 @@ fn bytes_hex_string(bytes: &[u8], sep: Option<&str>, bytes_per_sep: i64) -> Stri
     out
 }
 
-pub(crate) fn bytes_hex_from_bits(
-    _py: &PyToken<'_>,
-    bytes: &[u8],
+/// `hex` of a bytes or bytearray receiver. An `__index__` can replace the storage
+/// of a bytearray. An export then keeps it through a `__len__` of `sep`, and the
+/// slice starts after both.
+fn bytes_hex_protocol(
+    py: &PyToken<'_>,
+    hay_bits: u64,
     sep_bits: u64,
-    bytes_per_sep_bits: u64,
+    length_bits: u64,
+    kind: u32,
 ) -> u64 {
-    // CPython converts bytes_per_sep (the second positional arg) during argument
-    // parsing, BEFORE the separator is validated, so a non-int bytes_per_sep
-    // raises "'X' object cannot be interpreted as an integer" first — e.g.
-    // b'abcd'.hex(123, 'x') reports the 'x' bytes_per_sep error, not the 123 sep
-    // error. (Verified against CPython 3.12/3.13/3.14.)
-    let bytes_per_sep = if bytes_per_sep_bits == missing_bits(_py) {
-        1
-    } else {
-        index_i64_from_obj(
-            _py,
-            bytes_per_sep_bits,
-            crate::builtins::numbers::not_an_integer(_py, bytes_per_sep_bits),
-        )
+    let none = MoltObject::none().bits();
+    let Some(hay_ptr) = obj_from_bits(hay_bits).as_ptr() else {
+        return none;
     };
-    if exception_pending(_py) {
-        return MoltObject::none().bits();
+    if unsafe { object_type_id(hay_ptr) } != kind {
+        return none;
     }
-    let sep_opt = if sep_bits == missing_bits(_py) {
-        None
-    } else {
-        match bytes_hex_sep_from_bits(_py, sep_bits) {
-            Ok(sep) => sep,
-            Err(err_bits) => return err_bits,
-        }
+    let Some(length) = hex_group_length(py, length_bits) else {
+        return none;
     };
-    // bytes_per_sep == 0 means "no grouping" in CPython: the (already validated)
-    // separator is unused and the plain ungrouped hex string is returned. Forcing
-    // sep to None routes bytes_hex_string through its no-separator fast path, which
-    // never consults bytes_per_sep, so a zero group can never divide by zero.
-    let sep_for_grouping = if bytes_per_sep == 0 { None } else { sep_opt };
-    let text = bytes_hex_string(bytes, sep_for_grouping.as_deref(), bytes_per_sep);
-    let ptr = alloc_string(_py, text.as_bytes());
-    if ptr.is_null() {
-        return MoltObject::none().bits();
-    }
-    MoltObject::from_ptr(ptr).bits()
+    let Ok(_export) = ScopedBufferExport::new(py, hay_bits) else {
+        return none;
+    };
+    let Some(groups) = HexGroups::new(py, sep_bits, length) else {
+        return none;
+    };
+    groups.text(py, unsafe { bytes_like_slice(hay_ptr) }.unwrap_or(&[]))
 }
 
 fn bytes_translate_protocol(
@@ -1491,17 +1491,7 @@ pub(crate) fn molt_bytes_hex_attached_body(
     bytes_per_sep_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let hay = obj_from_bits(hay_bits);
-        let Some(hay_ptr) = hay.as_ptr() else {
-            return MoltObject::none().bits();
-        };
-        unsafe {
-            if object_type_id(hay_ptr) != TYPE_ID_BYTES {
-                return MoltObject::none().bits();
-            }
-            let hay_bytes = bytes_like_slice(hay_ptr).unwrap_or(&[]);
-            bytes_hex_from_bits(_py, hay_bytes, sep_bits, bytes_per_sep_bits)
-        }
+        bytes_hex_protocol(_py, hay_bits, sep_bits, bytes_per_sep_bits, TYPE_ID_BYTES)
     })
 }
 
@@ -1512,17 +1502,7 @@ pub(crate) fn molt_bytearray_hex_attached_body(
     bytes_per_sep_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let hay = obj_from_bits(hay_bits);
-        let Some(hay_ptr) = hay.as_ptr() else {
-            return MoltObject::none().bits();
-        };
-        unsafe {
-            if object_type_id(hay_ptr) != TYPE_ID_BYTEARRAY {
-                return MoltObject::none().bits();
-            }
-            let hay_bytes = bytes_like_slice(hay_ptr).unwrap_or(&[]);
-            bytes_hex_from_bits(_py, hay_bytes, sep_bits, bytes_per_sep_bits)
-        }
+        bytes_hex_protocol(_py, hay_bits, sep_bits, bytes_per_sep_bits, TYPE_ID_BYTEARRAY)
     })
 }
 
@@ -2346,7 +2326,7 @@ mod kernel_tests {
     fn the_hex_kernel_matches_its_scalar_twin() {
         // Each digit class, in the high and in the low half.
         crate::kernel_cases::for_each_case(&[0x00, 0x9a, 0xa9, 0xff], |_, bytes| {
-            let digits = bytes_hex_string(bytes, None, 1);
+            let digits = bytes_hex_string(bytes, None);
             assert!(
                 digits
                     .bytes()
