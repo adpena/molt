@@ -118,7 +118,8 @@ the one constant.
 A crate enters the cell when its lib tests pass strict. No `allow`, no permissive
 run and no skipped test makes a crate green.
 
-1. Leaf crates that pass with no change: the 11 in the cell.
+1. Leaf crates: the 11 that pass with no change, and `molt-text-storage`, whose test of every
+   Unicode scalar takes each 97th scalar under Miri.
 2. `molt-lang-obj-model`: `Word`, its registries and the float test. With it, the
    integer-to-pointer cast of `molt-runtime-core` at `src/lib.rs:110`.
 3. The context wire type: the export generator and `PyToken` in `molt-runtime-core`.
@@ -131,14 +132,13 @@ run and no skipped test makes a crate green.
 The run of 2027-01-01 at e8a57c6df7 on the ARM host left these out. None has a skip
 list: a crate is in the cell or out of it.
 
-- `molt-text-storage`: the test of every Unicode scalar does not end in 20 minutes.
 - `molt-runtime-regex`: one test of a possessive repeat does not end in 20 minutes.
 - `molt-runtime-resource`: one test calls a C function that Miri does not have.
 - `molt-runtime-platform`: five tests start a C compiler.
 - `molt-runtime-core`: one test starts a process, and one meets the cast above.
 - `molt-lang-obj-model`: the four failures above.
 
-`molt-scalar` is in the cell with no test, so it proves nothing yet. The 11 crates take
+`molt-scalar` is in the cell with no test, so it proves nothing yet. The first 11 crates take
 about 440 s, of which `molt-codegen-abi` takes 425 s.
 
 The weekly hosted job still runs `molt-lang-obj-model` permissive. Delete that job when
