@@ -317,7 +317,7 @@ impl Reads {
         self.refuse(Unrecorded::Changed(path.to_owned()));
     }
 
-    pub fn unreadable(&mut self, path: &Path, error: &dyn std::fmt::Display) {
+    fn unreadable(&mut self, path: &Path, error: &dyn std::fmt::Display) {
         self.refuse(Unrecorded::Unreadable {
             path: path.to_owned(),
             error: error.to_string(),

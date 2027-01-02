@@ -6,6 +6,8 @@
 //! `S <line>` (isolate spawn line) and `C <key> <name>` (callables).
 //! Each scope also contributes its depth, kind, name and symbol scopes.
 
+#![allow(clippy::disallowed_methods)] // A probe of a developer. No build runs it.
+
 use std::io::{self, BufRead, Write};
 
 use molt_discovery::TargetMinor;

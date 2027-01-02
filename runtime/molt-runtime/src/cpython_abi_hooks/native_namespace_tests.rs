@@ -153,6 +153,52 @@ fn get_module_revalidates_callback_mutation_for_latest_313_through_315() {
     });
 }
 
+/// CPython decodes the C name of a module or of its attribute first. A name that
+/// is no text raises there, and the runtime gets no such name.
+#[test]
+fn a_c_name_that_is_not_utf8_raises_before_the_runtime_takes_it() {
+    use molt_cpython_abi::abi_types::{
+        PyExc_MemoryError, PyExc_SystemError, PyExc_TypeError, PyExc_UnicodeDecodeError, PyObject,
+    };
+    use molt_cpython_abi::api::{imports, modules};
+    let _transaction = crate::test_support::RuntimeTestTransaction::new();
+    assert!(register_cpython_hooks());
+    with_gil(|py| unsafe {
+        let raised_as = |class: *mut PyObject| {
+            assert_eq!(errors::PyErr_ExceptionMatches(class), 1);
+            errors::PyErr_Clear();
+            assert!(!crate::exception_pending(py));
+        };
+        let raised = || raised_as((&raw mut PyExc_UnicodeDecodeError).cast());
+        let none = std::ptr::null_mut();
+        let module = modules::PyModule_New(c"caf\u{e9}".as_ptr());
+        assert!(!module.is_null());
+        for name in [c"caf\xe9".as_ptr(), c"\xff".as_ptr()] {
+            assert!(modules::PyModule_New(name).is_null());
+            raised();
+            assert!(imports::PyImport_AddModule(name).is_null());
+            raised();
+            assert!(imports::PyImport_ImportModule(name).is_null());
+            raised();
+            assert!(imports::PyImport_ImportModuleLevel(name, none, none, none, 0).is_null());
+            raised();
+            assert_eq!(modules::PyModule_AddObjectRef(module, name, module), -1);
+            raised();
+            // The module comes first, then the value, then the name.
+            let text = strings::PyUnicode_FromString(c"no module".as_ptr());
+            assert_eq!(modules::PyModule_AddObjectRef(text, name, none), -1);
+            raised_as((&raw mut PyExc_TypeError).cast());
+            refcount::Py_DECREF(text);
+            assert_eq!(modules::PyModule_AddObjectRef(module, name, none), -1);
+            raised_as((&raw mut PyExc_SystemError).cast());
+            errors::PyErr_NoMemory();
+            assert_eq!(modules::PyModule_AddObjectRef(module, name, none), -1);
+            raised_as((&raw mut PyExc_MemoryError).cast());
+        }
+        refcount::Py_DECREF(module);
+    });
+}
+
 #[test]
 fn import_dictionary_is_available_before_sys_and_survives_attribute_rebinding() {
     use crate::builtins::exceptions::ExceptionValue;

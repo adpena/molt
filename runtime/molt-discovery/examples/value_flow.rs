@@ -5,6 +5,8 @@
 //! MEMBERS has tab-separated owner, name, m|g and definer columns.
 //! VALUE_FLOW_ORACLE supplies CPython startup, provider and trace evidence.
 
+#![allow(clippy::disallowed_methods)] // A probe of a developer. No build runs it.
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};

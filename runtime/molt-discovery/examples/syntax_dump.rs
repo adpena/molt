@@ -5,6 +5,8 @@
 //! `<kind>|<stmt>,<expr>|<position>|<scalar fields>`. The CPython differential
 //! (tests/test_molt_discovery_syntax.py) prints the same from `ast`.
 
+#![allow(clippy::disallowed_methods)] // A probe of a developer. No build runs it.
+
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 

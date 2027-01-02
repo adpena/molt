@@ -1564,8 +1564,7 @@ unsafe extern "C" fn hook_bytes_hash_data(
         } else {
             unsafe { std::slice::from_raw_parts(data, len) }
         };
-        crate::object::ops_hash::hash_string_bytes(py, bytes)
-            as molt_cpython_abi::abi_types::Py_hash_t
+        crate::object::ops_hash::hash_bytes(py, bytes) as molt_cpython_abi::abi_types::Py_hash_t
     })
 }
 

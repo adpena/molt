@@ -74,12 +74,11 @@ pub unsafe extern "C" fn PyImport_ImportModule(name: *const c_char) -> *mut PyOb
         unsafe { set_import_unavailable(name) };
         return ptr::null_mut();
     }
-    let name_bytes = unsafe { CStr::from_ptr(name).to_bytes() };
-    crate::capi_trace::trace_call(
-        "PyImport_ImportModule",
-        Some(&String::from_utf8_lossy(name_bytes)),
-    );
-    unsafe { import_module_bytes(name_bytes) }
+    let Some(name) = (unsafe { crate::api::strings::c_name(name) }) else {
+        return ptr::null_mut();
+    };
+    crate::capi_trace::trace_call("PyImport_ImportModule", Some(&name));
+    unsafe { import_module_bytes(name.as_bytes()) }
 }
 
 /// Import a module and read one attribute of it.
@@ -148,24 +147,15 @@ pub unsafe extern "C" fn PyImport_AddModule(name: *const c_char) -> *mut PyObjec
         unsafe { set_import_unavailable(name) };
         return ptr::null_mut();
     }
-    let name_bytes = unsafe { CStr::from_ptr(name).to_bytes() };
-    if std::str::from_utf8(name_bytes).is_err() {
-        // CPython first calls PyUnicode_FromString, so malformed UTF-8 must
-        // raise the same UnicodeDecodeError before the transaction is entered.
-        // This second decode only runs on the cold error path.
-        let decoded = unsafe { crate::api::strings::PyUnicode_FromString(name) };
-        unsafe { crate::api::refcount::Py_XDECREF(decoded) };
-        if !decoded.is_null() {
-            propagate_hook_error(c"invalid UTF-8 module name decoded without an exception");
-        }
+    let Some(text) = (unsafe { crate::api::strings::c_name(name) }) else {
         return ptr::null_mut();
-    }
+    };
     let Some(h) = hooks::hooks() else {
         unsafe { set_import_unavailable(name) };
         return ptr::null_mut();
     };
     match decode_borrowed_hook_result(unsafe {
-        (h.import_add_module_borrowed)(name_bytes.as_ptr(), name_bytes.len())
+        (h.import_add_module_borrowed)(text.as_ptr(), text.len())
     }) {
         hooks::DecodedHandleResult::Ok(module_bits) => unsafe {
             GLOBAL_BRIDGE.handle_to_borrowed_pyobj(module_bits)
@@ -401,8 +391,10 @@ pub unsafe extern "C" fn PyImport_ImportModuleLevel(
         unsafe { set_import_unavailable(name) };
         return ptr::null_mut();
     }
-    let name_bytes = unsafe { CStr::from_ptr(name).to_bytes() };
-    unsafe { import_module_level_bytes(name_bytes, globals, fromlist, level) }
+    let Some(name) = (unsafe { crate::api::strings::c_name(name) }) else {
+        return ptr::null_mut();
+    };
+    unsafe { import_module_level_bytes(name.as_bytes(), globals, fromlist, level) }
 }
 
 #[unsafe(no_mangle)]

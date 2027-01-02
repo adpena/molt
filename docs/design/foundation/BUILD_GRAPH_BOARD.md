@@ -37,12 +37,12 @@ None  -  every dependency edge respects the declared layer ordering.
 | 5 | `zlib-rs` | L0 | molt-backend, molt-cext-discovery, molt-discovery, molt-runtime, molt-runtime-compression |
 | 4 | `molt-passes` | L1 | molt-backend, molt-backend-native, molt-jit, molt-tir |
 | 4 | `molt-python-codec` | L1 | molt-backend, molt-cext-discovery, molt-runtime, molt-stdlib-text |
+| 4 | `molt-source-capture` | L0 | molt-backend, molt-build-record, molt-discovery, molt-launcher |
 | 3 | `cranelift-object` | L0 | molt-backend, molt-backend-native, molt-jit |
 | 3 | `molt-db` | L0 | molt-cext-discovery, molt-runtime, molt-worker |
 | 3 | `molt-gpu` | L0 | molt-cext-discovery, molt-gpu-runtime, molt-runtime |
 | 3 | `molt-llvm-link` | L0 | molt-backend, molt-backend-native, molt-jit |
 | 3 | `molt-runtime-resource` | L3 | molt-cext-discovery, molt-runtime, molt-wasm-host |
-| 3 | `molt-source-capture` | L0 | molt-backend, molt-build-record, molt-launcher |
 | 3 | `molt-tir` | L2 | molt-backend, molt-backend-native, molt-jit |
 | 2 | `molt-backend-native` | L3 | molt-backend, molt-jit |
 | 2 | `molt-build-record` | L0 | molt-backend, molt-launcher |
