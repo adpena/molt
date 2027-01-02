@@ -6,11 +6,11 @@
 //! the whole build, and no process asks again if the compiler is current.
 
 use std::collections::BTreeMap;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use molt_source_capture::SourceCapture;
+use molt_source_capture::host::{self, Host, Kind};
 use serde::{Deserialize, Serialize, Serializer};
 
 use super::schema_generated::{MAX_BUILD_RECORD_BYTES, MissKind, StatToken};
@@ -259,45 +259,41 @@ impl Reads {
         });
     }
 
-    /// The content of a file. None: there is no file.
-    pub fn read(&mut self, path: &Path) -> io::Result<Option<Vec<u8>>> {
-        match SourceCapture::read(path) {
-            Ok((capture, bytes)) => {
-                self.file(&capture);
-                Ok(Some(bytes))
-            }
-            Err(error) if is_absent(&error) => {
-                self.lookup(path, false, Found::Absent);
-                Ok(None)
-            }
-            Err(error) => {
-                self.unreadable(path, &error);
-                Err(error)
-            }
-        }
+    /// The content of a file.
+    pub fn read(&mut self, path: &Path) -> Host<Vec<u8>> {
+        let read = Host::of(path, SourceCapture::read(path));
+        self.noted(path, &read, |_| None);
+        read.map(|(capture, bytes)| {
+            self.file(&capture);
+            bytes
+        })
     }
 
-    /// The physical path of a file or a directory. None: there is nothing.
-    pub fn look(&mut self, path: &Path) -> io::Result<Option<PathBuf>> {
-        match path.canonicalize() {
-            Ok(physical) => {
-                self.lookup(path, false, Found::At(physical.clone()));
-                Ok(Some(physical))
-            }
-            Err(error) if is_absent(&error) => {
-                self.lookup(path, false, Found::Absent);
-                Ok(None)
-            }
-            Err(error) => {
-                self.unreadable(path, &error);
-                Err(error)
-            }
+    /// The physical path of a file or a directory.
+    pub fn look(&mut self, path: &Path) -> Host<PathBuf> {
+        let physical = host::physical(path);
+        self.noted(path, &physical, |at| Some(Found::At(at.clone())));
+        physical
+    }
+
+    /// If a path names a file or a directory. Anything else is no input, and a
+    /// record cannot hold it.
+    pub fn kind(&mut self, path: &Path) -> Host<Kind> {
+        let kind = host::kind(path);
+        if matches!(kind, Host::Present(Kind::Other)) {
+            self.unreadable(path, &"it is no file and no directory");
         }
+        self.noted(path, &kind, |kind| match kind {
+            Kind::File => Some(Found::File),
+            Kind::Directory => Some(Found::Directory),
+            Kind::Other => None,
+        });
+        kind
     }
 
     /// The names in a directory. Its token is from before the read, so a later
     /// change of the names is a miss.
-    pub fn names(&mut self, directory: &Path) -> io::Result<Vec<std::ffi::OsString>> {
+    pub fn names(&mut self, directory: &Path) -> Host<Vec<std::ffi::OsString>> {
         match generation(directory) {
             Some(token) => {
                 let held = self.directories.entry(directory.to_owned());
@@ -307,18 +303,22 @@ impl Reads {
             }
             None => self.unreadable(directory, &"it has no generation"),
         }
-        std::fs::read_dir(directory)?
-            .map(|entry| Ok(entry?.file_name()))
-            .collect()
+        host::entries(directory).map(|all| all.into_iter().map(|entry| entry.name).collect())
     }
-}
 
-/// As the check of a record sees it: `ENOTDIR` is also an absent path.
-fn is_absent(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-    )
+    /// Keep an answer of the host: what `found` says of a present path, that
+    /// nothing is there, or that no record can hold this build.
+    fn noted<T>(&mut self, path: &Path, answer: &Host<T>, found: impl Fn(&T) -> Option<Found>) {
+        match answer {
+            Host::Present(value) => {
+                if let Some(found) = found(value) {
+                    self.lookup(path, false, found);
+                }
+            }
+            Host::Absent => self.lookup(path, false, Found::Absent),
+            Host::Fault(fault) => self.unreadable(path, fault),
+        }
+    }
 }
 
 /// The generation of a file or a directory, where the host has a port.
@@ -342,8 +342,10 @@ impl Product {
     /// `made` is the generation before the rename that published the file. If
     /// another build published here since then, this one has no product.
     pub fn new(path: PathBuf, made: Option<StatToken>) -> Self {
-        // A record names each file by its full path.
-        let path = std::path::absolute(&path).unwrap_or(path);
+        // A record names each file by its full path, or this is no product of one.
+        let Ok(path) = std::path::absolute(&path) else {
+            return Self { path, token: None };
+        };
         let token = generation(&path).zip(made).and_then(|(token, made)| {
             // A rename can change only the time of the inode's own change.
             let same = StatToken {
@@ -657,7 +659,10 @@ fn a_file_keeps_the_token_of_its_read_and_a_new_one_proves_nothing() {
     let path = std::env::temp_dir().join(format!("molt-read-{}", std::process::id()));
     std::fs::write(&path, "first").unwrap();
     let mut reads = Reads::default();
-    assert_eq!(reads.read(&path).unwrap().as_deref(), Some(&b"first"[..]));
+    assert_eq!(
+        reads.read(&path).found().unwrap().as_deref(),
+        Some(&b"first"[..])
+    );
     let read = generation(&path);
     std::fs::write(&path, "another content").unwrap();
     let token = reads.files[&path].token.clone();

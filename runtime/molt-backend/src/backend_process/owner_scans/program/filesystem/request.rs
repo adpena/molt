@@ -236,10 +236,7 @@ impl OwnerSession {
             row.kind == wire::ProgramEntrySelectorKind::Module
                 && ModuleName::new(&row.value).is_none()
         }) {
-            let cause = EntryGapCause::Name;
-            return Ok(Admission::NoEntry(EntryGap::new(
-                &row.value, &row.value, cause,
-            )));
+            return Ok(Admission::NoEntry(EntryGap::no_name(row)));
         }
         let selectors = input
             .selectors

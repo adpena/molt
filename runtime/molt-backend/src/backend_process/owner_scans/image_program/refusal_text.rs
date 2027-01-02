@@ -68,7 +68,7 @@ impl Display for Refusal {
             Self::EntryImported(module) => {
                 write!(f, "the program imports its own first file as {module}")
             }
-            Self::Path(path) => write!(f, "a file name is not text: {path}"),
+            Self::Path(path) => write!(f, "a file name is not text: {}", path.display()),
             Self::RegistryLimit(RegistryLimit::NameHash) => {
                 f.write_str("no seed gives each module name its own registry slot")
             }

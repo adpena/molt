@@ -31,13 +31,15 @@ use molt_discovery::filesystem::{
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::deterministic_hash::HashSet;
 use molt_passes::tir::pass_delta::{CompilerEvent, CompilerStage, Unit, WorkResult};
+use molt_python_codec::source_encoding::SourceDecodeError;
 use molt_source_capture::SourceCapture;
+use molt_source_capture::host::{self, Host, HostFault, Kind};
 
 use crate::backend_process::stdlib_members_generated::{Member, inventory};
 use crate::backend_process::syntax_facts::CapturedSource;
 use diagnostic::refused_row;
 pub(super) use diagnostic::{SourceDiagnostic, SyntaxDiagnostic, SyntaxErrorArgs, SyntaxErrorKind};
-use diagnostic::{parser_refusal, unlocated_refusal};
+use diagnostic::{encoding_refusal, parser_refusal};
 use text_bodies::ProgramTextSources;
 
 use super::{
@@ -214,7 +216,10 @@ impl DiscoveredSources {
                         .get(name)
                         .and_then(|source| source.capture.path().parent())
                         .map(Path::to_path_buf),
-                    wire::ProgramEntrySelectorKind::Module => self.cwd.canonicalize().ok(),
+                    wire::ProgramEntrySelectorKind::Module => {
+                        let cwd = host::physical(&self.cwd).required(&self.cwd);
+                        Some(cwd.map_err(|fault| fault.to_string())?)
+                    }
                     wire::ProgramEntrySelectorKind::Provider => {
                         return Err("a provider lookup cannot publish an entry".into());
                     }
@@ -658,7 +663,7 @@ enum ProviderFailure {
     /// The search for the name.
     Lookup { name: String, error: LookupError },
     /// An image cannot hold the native artifact that the module supports.
-    NativeSupport(String),
+    NativeSupport,
     /// The path of the file that the search found is not text.
     PathNotText(PathBuf),
     /// The toolchain promises a source of the name, and this place has none.
@@ -675,9 +680,8 @@ impl std::fmt::Display for ProviderFailure {
             Self::Lookup { name, error } => write!(f, "filesystem provider {name}: {error}"),
             Self::PathNotText(path) => write!(f, "non-UTF-8 source path {}", path.display()),
             Self::Missing(path) => write!(f, "no source at {}", path.display()),
-            Self::NativeSupport(error) | Self::Unread { error, .. } | Self::Rule(error) => {
-                f.write_str(error)
-            }
+            Self::NativeSupport => f.write_str("an image does not support a native support source"),
+            Self::Unread { error, .. } | Self::Rule(error) => f.write_str(error),
         }
     }
 }
@@ -747,19 +751,27 @@ impl SdkSources<'_> {
 
     /// The file that the manifest promises for a module, if it is not there. An
     /// alias can place the module. The build can withhold a file that is there.
-    fn lost(&self, name: &str, alias: Option<PathBuf>) -> Option<PathBuf> {
+    fn lost(&self, name: &str, alias: Option<PathBuf>) -> Result<Option<PathBuf>, HostFault> {
         let Self::Installed { root, members } = self else {
-            return None;
+            return Ok(None);
         };
         let module = match &alias {
-            Some(place) => place.strip_prefix(root).ok()?.to_owned(),
+            Some(place) => match place.strip_prefix(root) {
+                Ok(member) => member.to_owned(),
+                // The alias is not of the SDK, so no manifest promises it.
+                Err(_) => return Ok(None),
+            },
             None => PathBuf::from_iter(name.split('.')),
         };
-        [module.with_extension("py"), module.join("__init__.py")]
-            .into_iter()
-            .filter(|file| members.contains_key(file))
-            .map(|file| root.join(file))
-            .find(|file| !file.is_file())
+        for file in [module.with_extension("py"), module.join("__init__.py")] {
+            if members.contains_key(&file) {
+                let file = root.join(file);
+                if host::kind(&file).found()? != Some(Kind::File) {
+                    return Ok(Some(file));
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn admit_namespace(&self, path: &Path) -> Result<(), String> {
@@ -1232,24 +1244,51 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
         if I::SETTLE_GRAPH {
             return Ok(());
         }
-        (self.admission.native.require_image_source(name)).map_err(ProviderFailure::NativeSupport)
+        if self.admission.native.supports_artifact(name) {
+            return Err(ProviderFailure::NativeSupport);
+        }
+        Ok(())
     }
 
     /// Where the selected release or Molt must have a source of `name`, when the
     /// search finds none. Any other absent module is an import that fails at run
-    /// time.
-    fn missing(&self, search: &PlannedSearch<'_>, name: &str) -> Option<PathBuf> {
-        (search.promised(name).map(Path::to_path_buf))
-            .or_else(|| self.sdk_sources.lost(name, search.alias_location(name)))
+    /// time, and so is one below a package of the program.
+    fn missing(
+        &self,
+        search: &PlannedSearch<'_>,
+        name: &str,
+    ) -> Result<Option<PathBuf>, ProviderFailure> {
+        let place = match search.promised(name) {
+            Some(path) => Some(path.to_path_buf()),
+            None => {
+                (self.sdk_sources.lost(name, search.alias_location(name))).map_err(|fault| {
+                    ProviderFailure::Unread {
+                        owner: RootOwner::Toolchain,
+                        error: fault.to_string(),
+                    }
+                })?
+            }
+        };
+        if place.is_none() {
+            return Ok(None);
+        }
+        let owed = (search.below_toolchain(name)).map_err(|error| ProviderFailure::Lookup {
+            name: name.to_owned(),
+            error,
+        })?;
+        Ok(place.filter(|_| owed))
     }
 
     /// The entry has no source. An image says so only if the toolchain is whole.
     fn no_entry(&self, search: &PlannedSearch<'_>, gap: EntryGap) -> DiscoveryError {
-        if !I::SETTLE_GRAPH
-            && matches!(gap.cause, EntryGapCause::Absent)
-            && let Some(path) = self.missing(search, &gap.module)
-        {
-            return DiscoveryError::entry::<I>(&gap.module, ProviderFailure::Missing(path));
+        if !I::SETTLE_GRAPH && matches!(gap.cause, EntryGapCause::Absent) {
+            match self.missing(search, &gap.module) {
+                Ok(None) => {}
+                Ok(Some(path)) => {
+                    return DiscoveryError::entry::<I>(&gap.module, ProviderFailure::Missing(path));
+                }
+                Err(failure) => return DiscoveryError::entry::<I>(&gap.module, failure),
+            }
         }
         DiscoveryError::NoEntry(gap)
     }
@@ -1443,7 +1482,7 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
                     Err(SourceDiagnostic::Syntax(diagnostic))
                 }
                 Some(SourceAssessment::Decoded(text))
-                    if cause.kind() == std::io::ErrorKind::Unsupported =>
+                    if matches!(cause, SourceDecodeError::Unsupported(_)) =>
                 {
                     Ok((
                         CapturedSource::normalized(text, false, capture.sha256()),
@@ -1459,9 +1498,7 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
                 None if I::SETTLE_GRAPH => {
                     return Err(unread(format!("{}:1: {cause}", path.display())));
                 }
-                None => Err(SourceDiagnostic::Parser(unlocated_refusal(
-                    cause.to_string(),
-                ))),
+                None => Err(SourceDiagnostic::Parser(encoding_refusal(&cause))),
             },
         };
         let diagnostic = match decoded {
@@ -2358,20 +2395,32 @@ pub(in crate::backend_process::owner_scans) enum EntryGapCause {
 }
 
 impl EntryGap {
-    fn new(entry: impl ToString, module: impl ToString, cause: EntryGapCause) -> Self {
+    fn new(entry: &ModuleName, module: &ModuleName, cause: EntryGapCause) -> Self {
         Self {
-            entry: entry.to_string(),
-            module: module.to_string(),
+            entry: entry.as_str().to_owned(),
+            module: module.as_str().to_owned(),
             cause,
         }
     }
 
+    /// A selector whose value is no name of a module.
+    fn no_name(selector: &wire::ProgramEntrySelector) -> Self {
+        Self {
+            entry: selector.value.clone(),
+            module: selector.value.clone(),
+            cause: EntryGapCause::Name,
+        }
+    }
+
     fn unprovided(entry: &ModuleName, package: &str, answer: SourceAdmission) -> Self {
-        let cause = match answer {
-            SourceAdmission::PolicyExcluded => EntryGapCause::Excluded,
-            _ => EntryGapCause::Absent,
-        };
-        Self::new(entry, package, cause)
+        Self {
+            entry: entry.as_str().to_owned(),
+            module: package.to_owned(),
+            cause: match answer {
+                SourceAdmission::PolicyExcluded => EntryGapCause::Excluded,
+                _ => EntryGapCause::Absent,
+            },
+        }
     }
 }
 
@@ -2551,10 +2600,11 @@ impl RootTable {
         }
         let physical = roots
             .iter()
-            .map(|(_, root)| match root.canonicalize() {
-                Ok(physical) => Ok(physical),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(root.clone()),
-                Err(error) => Err(format!("source root {}: {error}", root.display())),
+            .map(|(_, root)| match host::physical(root) {
+                Host::Present(physical) => Ok(physical),
+                // The search says whose root is not there.
+                Host::Absent => Ok(root.clone()),
+                Host::Fault(fault) => Err(format!("source root {fault}")),
             })
             .collect::<Result<Vec<_>, String>>()?;
         Ok(Self { roots, physical })
@@ -3361,12 +3411,15 @@ where
                         stage.no_entry(&search, EntryGap::new(&request, &request, cause))
                     })?;
                 let main = format!("{request}.__main__");
-                if !I::SETTLE_GRAPH
-                    && admitted.name == request
-                    && let Some(path) = stage.missing(&search, &main)
-                {
-                    let missing = ProviderFailure::Missing(path);
-                    return Err(DiscoveryError::entry::<I>(&main, missing));
+                if !I::SETTLE_GRAPH && admitted.name == request {
+                    let failure = match stage.missing(&search, &main) {
+                        Ok(None) => None,
+                        Ok(Some(path)) => Some(ProviderFailure::Missing(path)),
+                        Err(failure) => Some(failure),
+                    };
+                    if let Some(failure) = failure {
+                        return Err(DiscoveryError::entry::<I>(&main, failure));
+                    }
                 }
                 let name = admitted.name.as_str();
                 if name != request.as_str() {
@@ -3406,7 +3459,9 @@ where
                 else {
                     let cause = EntryGapCause::Excluded;
                     return Err(DiscoveryError::NoEntry(EntryGap::new(
-                        &request, name, cause,
+                        &request,
+                        &admitted.name,
+                        cause,
                     )));
                 };
                 let source = SelectedSource {

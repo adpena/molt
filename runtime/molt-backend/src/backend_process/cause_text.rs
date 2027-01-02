@@ -23,6 +23,11 @@ pub(super) fn with_text<T: Serialize + Display, S: Serializer>(
     }))
 }
 
+/// A cause whose type has no wire form of its own.
+pub(super) fn as_text<T: Display, S: Serializer>(cause: &T, encoder: S) -> Result<S::Ok, S::Error> {
+    encoder.collect_str(cause)
+}
+
 /// The word that a unit variant has on the wire.
 pub(super) fn word(value: impl Serialize) -> String {
     match serde_json::to_value(value) {

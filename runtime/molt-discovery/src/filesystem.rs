@@ -733,6 +733,24 @@ impl<'db> PlannedSearch<'db> {
         Ok(None)
     }
 
+    /// If the toolchain must have a source of `name` when the search finds none.
+    /// The package above it decides: if the program supplies that one, no file of
+    /// the toolchain is below it, as in CPython.
+    pub fn below_toolchain(&self, name: &str) -> Result<bool, LookupError> {
+        let Some((parent, _)) = name.rsplit_once('.') else {
+            return Ok(true);
+        };
+        Ok(match self.resolve(parent)? {
+            FilesystemProvider::Source { owner, .. } => owner == RootOwner::Toolchain,
+            FilesystemProvider::Namespace(portions) => {
+                let mut portions = portions.iter();
+                portions.any(|portion| portion.owner == RootOwner::Toolchain)
+            }
+            FilesystemProvider::Extension(_) => false,
+            FilesystemProvider::Absent => self.below_toolchain(parent)?,
+        })
+    }
+
     /// The toolchain directory that must supply `name`: a rule for this exact
     /// module names it.
     pub fn promised(&self, name: &str) -> Option<&Path> {
@@ -1441,6 +1459,32 @@ mod tests {
                 .into_paths()
                 .any(|(path, _, kind)| path == portion && kind == ProviderPathKind::Unlisted)
         );
+    }
+
+    #[test]
+    fn the_toolchain_owes_no_module_below_a_package_of_the_program() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let [project, lib] = ["project", "Lib"].map(|name| cwd.join(name));
+        for package in ["whole", "file", "lost"] {
+            fs::create_dir_all(lib.join(package)).unwrap();
+            fs::write(lib.join(package).join("__init__.py"), "").unwrap();
+        }
+        fs::create_dir(&project).unwrap();
+        fs::write(project.join("file.py"), "").unwrap();
+        fs::remove_dir_all(lib.join("lost")).unwrap();
+        let roots = vec![SearchRoot::program(project), SearchRoot::toolchain(lib)];
+        let plan = SearchPlan::new(roots);
+        let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
+        let search = resolver.search_plan(&plan);
+        for (name, owes) in [
+            ("whole", true),
+            ("whole.child", true),
+            ("file.child", false),
+            ("lost.child", true),
+        ] {
+            assert_eq!(search.below_toolchain(name).unwrap(), owes, "{name}");
+        }
     }
 
     #[test]

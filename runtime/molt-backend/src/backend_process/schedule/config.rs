@@ -13,9 +13,11 @@ use serde::de::value::{Error as NameError, StrDeserializer};
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
+use crate::backend_process::cause_text::as_text;
+
 use super::{
-    BuildProfile, BuildRefusal, BuildRequest, Capabilities, Entry, Inputs, Project, StdlibProfile,
-    TargetPython,
+    BuildFault, BuildProfile, BuildRefusal, BuildRequest, Capabilities, Entry, Inputs, Project,
+    StdlibProfile, TargetPython,
 };
 
 /// The request and its project's config as one.
@@ -48,7 +50,8 @@ pub(super) struct ConfigRefusal {
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ConfigCause {
-    Syntax(String),
+    Syntax(#[serde(serialize_with = "as_text")] Box<toml::de::Error>),
+    NotUtf8(#[serde(serialize_with = "as_text")] std::str::Utf8Error),
     /// No part of Molt reads the key.
     Unread,
     /// The caller of the compiler decides this, from the arguments of its user.
@@ -83,7 +86,8 @@ impl std::fmt::Display for ConfigRefusal {
 impl std::fmt::Display for ConfigCause {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Syntax(error) => f.write_str(error),
+            Self::Syntax(error) => error.fmt(f),
+            Self::NotUtf8(error) => error.fmt(f),
             Self::Unread => f.write_str("no part of Molt reads this key"),
             Self::Caller => f.write_str("only an option of the command can say this"),
             Self::Toolchain => {
@@ -210,7 +214,7 @@ impl<'a> Settings<'a> {
                 .map(|text| Capabilities::named(text, &request.cwd, inputs)),
         };
         if let (Some(name), None) = (&request.python_version, settings.python) {
-            inputs.refusals.push(BuildRefusal::Python(name.clone()));
+            inputs.faults.push(BuildFault::Python(name.clone()));
         }
         if let Some(project) = settings.project.clone() {
             Reader {
@@ -269,10 +273,10 @@ impl<'a> Settings<'a> {
         if let Some(python) = settings.python
             && python.upstream.is_none()
         {
-            (inputs.refusals).push(BuildRefusal::PythonSources(python.version()));
+            (inputs.faults).push(BuildFault::PythonSources(python.version()));
         }
         if settings.entry.is_none() {
-            inputs.refusals.push(BuildRefusal::NoEntry);
+            inputs.faults.push(BuildFault::NoEntry);
         }
         settings
     }
@@ -319,19 +323,19 @@ impl Reader<'_> {
 
     fn table(&mut self) -> Option<Table> {
         let content = self.inputs.read(&self.file)?;
-        let error = match String::from_utf8(content) {
+        let cause = match std::str::from_utf8(&content) {
             Ok(text) => match text.parse() {
                 Ok(table) => return Some(table),
-                Err(error) => error.to_string(),
+                Err(error) => ConfigCause::Syntax(Box::new(error)),
             },
-            Err(error) => error.to_string(),
+            Err(error) => ConfigCause::NotUtf8(error),
         };
         self.inputs
             .refusals
             .push(BuildRefusal::Config(ConfigRefusal {
                 file: self.file.clone(),
                 key: None,
-                cause: ConfigCause::Syntax(error),
+                cause,
             }));
         None
     }

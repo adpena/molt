@@ -146,12 +146,12 @@ fn each_build_fault_has_a_reply_and_its_own_status() {
         );
     }
     let (status, reply) = build(&[], &request(Path::new("toolchain.json")));
-    assert_eq!((status, &reply["status"]), (Some(1), &json!("refused")));
+    assert_eq!((status, &reply["status"]), (Some(2), &json!("failed")));
     let relative = json!({
         "kind": "relative_path", "detail": "toolchain.json",
         "text": "the build request has a relative path: toolchain.json",
     });
-    assert_eq!(reply["refusals"], json!([relative]));
+    assert_eq!(reply["faults"], json!([relative]));
 }
 
 /// The file, the place and the cause of each source reach the caller, and one
@@ -233,97 +233,116 @@ fn a_changed_file_of_molt_itself_is_a_fault() {
     );
 }
 
+/// What a row changes: a file below the directory, the receipt, or the request.
+#[cfg(unix)]
+type Change<'a> = &'a dyn Fn(&Path, &mut Value, &mut Value);
+
+/// One `--build` of `program`, or of the module `entry`, with a toolchain of its
+/// own that has no runtime.
+#[cfg(unix)]
+fn run(entry: Value, program: &str, lose: Change<'_>) -> (Option<i32>, Value) {
+    use sha2::{Digest, Sha256};
+    let compiler = backend_child::backend_executable().canonicalize().unwrap();
+    let content = fs::read(&compiler).unwrap();
+    let sha256: String = (Sha256::digest(&content).iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let held = tempfile::tempdir().unwrap();
+    let root = held.path().canonicalize().unwrap();
+    let [cwd, lib, molt] = ["program", "Lib", "toolchain/molt"].map(|name| root.join(name));
+    let sdk = molt.join("stdlib");
+    for directory in [&cwd, &lib, &sdk] {
+        fs::create_dir_all(directory).unwrap();
+    }
+    for (name, text) in [
+        ("__init__.py", ""),
+        ("_io.py", "import sys\n"),
+        ("builtins.py", "import sys\n"),
+        ("sys.py", "import builtins\n"),
+    ] {
+        fs::write(sdk.join(name), text).unwrap();
+    }
+    fs::write(molt.join("__init__.py"), "").unwrap();
+    fs::write(cwd.join("app.py"), program).unwrap();
+    fs::write(cwd.join("helper.py"), "x = 1\n").unwrap();
+    fs::write(cwd.join("broken.py"), "if x\n").unwrap();
+    let member = |name: &str, content: &[u8]| {
+        let digest: [u8; 32] = Sha256::digest(content).into();
+        json!({"relative_path": name, "sha256": digest.to_vec()})
+    };
+    let mut members: Vec<_> = ["__init__.py", "_io.py", "builtins.py", "sys.py"]
+        .map(|name| member(name, &fs::read(sdk.join(name)).unwrap()))
+        .into();
+    // The installed Molt lost this file.
+    members.push(member("gone.py", b""));
+    let mut receipt = json!({
+        "stdlib_profile": "auto", "library_store": null, "least_profiles": {},
+        "compiler_generation": null, "record": null,
+        "runtime": {"provide": {"ready": {}, "command": []}},
+        "sdk": {"stdlib": sdk, "alias": "molt.stdlib", "members": members},
+        "pythons": [{
+            "minor": 15, "micro": 2, "release": "final", "serial": 0,
+            "sys_platform": "linux", "upstream": lib,
+            "search": {
+                "stdlib_modules": ["_io", "builtins", "sys"],
+                "extension_modules": [], "extension_suffixes": [],
+                "toolchain_package": "molt", "guest_sources": [],
+                "regression_package": "test", "regression_data": "test.tokenizedata",
+                "use_checkout_tests": false,
+            },
+        }],
+        "identity": {
+            "selected_profiles": {
+                "backend": "native", "target": "host", "guest_profile": "dev",
+                "compiler_profile": "dev", "runtime_profile": "dev",
+            },
+            "compiler": {"path": compiler, "identity": {
+                "entrypoint": compiler, "content_filename": compiler.file_name().unwrap().to_str(),
+                "size": content.len(), "sha256": sha256,
+            }},
+        },
+    });
+    let toolchain = root.join("toolchain.json");
+    let entry = match entry {
+        Value::Null => json!({"script": cwd.join("app.py")}),
+        module => json!({"module": module}),
+    };
+    let mut request = json!({
+        "toolchain": toolchain, "cwd": cwd, "store": root.join("store"), "entry": entry,
+        "project_root": null, "output": {"rows": {"source": root.join("rows")}},
+    });
+    lose(&root, &mut receipt, &mut request);
+    fs::write(&toolchain, receipt.to_string()).unwrap();
+    build(&[], &request.to_string())
+}
+
+/// Take each right of the host on a path away.
+#[cfg(unix)]
+fn close(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0)).unwrap();
+    let answer = if path.is_dir() {
+        fs::read_dir(path).map(drop)
+    } else {
+        fs::read(path).map(drop)
+    };
+    assert!(answer.is_err(), "this user reads each file");
+}
+
 /// The owner of a search root decides the status. What the toolchain lost and
 /// each file that the build cannot read is a fault, for an import as for an
 /// entry. Only the content of a program is refused.
 #[cfg(unix)]
 #[test]
 fn a_build_refuses_only_the_content_of_the_program() {
-    use sha2::{Digest, Sha256};
-    use std::os::unix::fs::PermissionsExt;
-    let compiler = backend_child::backend_executable().canonicalize().unwrap();
-    let content = fs::read(&compiler).unwrap();
-    let sha256: String = (Sha256::digest(&content).iter())
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let run = |entry: Value, program: &str, lose: &dyn Fn(&Path)| {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let [cwd, lib, molt] = ["program", "Lib", "toolchain/molt"].map(|name| root.join(name));
-        let sdk = molt.join("stdlib");
-        for directory in [&cwd, &lib, &sdk] {
-            fs::create_dir_all(directory).unwrap();
+    let keep = |_: &Path, _: &mut Value, _: &mut Value| {};
+    let remove = |name: &'static str| {
+        move |root: &Path, _: &mut Value, _: &mut Value| {
+            fs::remove_dir_all(root.join(name)).unwrap();
         }
-        for (name, text) in [
-            ("__init__.py", ""),
-            ("_io.py", "import sys\n"),
-            ("builtins.py", "import sys\n"),
-            ("sys.py", "import builtins\n"),
-        ] {
-            fs::write(sdk.join(name), text).unwrap();
-        }
-        fs::write(molt.join("__init__.py"), "").unwrap();
-        fs::write(cwd.join("app.py"), program).unwrap();
-        fs::write(cwd.join("helper.py"), "x = 1\n").unwrap();
-        fs::write(cwd.join("broken.py"), "if x\n").unwrap();
-        let member = |name: &str, content: &[u8]| {
-            let digest: [u8; 32] = Sha256::digest(content).into();
-            json!({"relative_path": name, "sha256": digest.to_vec()})
-        };
-        let mut members: Vec<_> = ["__init__.py", "_io.py", "builtins.py", "sys.py"]
-            .map(|name| member(name, &fs::read(sdk.join(name)).unwrap()))
-            .into();
-        // The installed Molt lost this file.
-        members.push(member("gone.py", b""));
-        let receipt = json!({
-            "stdlib_profile": "auto", "library_store": null, "least_profiles": {},
-            "compiler_generation": null, "record": null,
-            "runtime": {"provide": {"ready": {}, "command": []}},
-            "sdk": {"stdlib": sdk, "alias": "molt.stdlib", "members": members},
-            "pythons": [{
-                "minor": 15, "micro": 2, "release": "final", "serial": 0,
-                "sys_platform": "linux", "upstream": lib,
-                "search": {
-                    "stdlib_modules": ["_io", "builtins", "sys"],
-                    "extension_modules": [], "extension_suffixes": [],
-                    "toolchain_package": "molt", "guest_sources": [],
-                    "regression_package": "test", "regression_data": "test.tokenizedata",
-                    "use_checkout_tests": false,
-                },
-            }],
-            "identity": {
-                "selected_profiles": {
-                    "backend": "native", "target": "host", "guest_profile": "dev",
-                    "compiler_profile": "dev", "runtime_profile": "dev",
-                },
-                "compiler": {"path": compiler, "identity": {
-                    "entrypoint": compiler, "content_filename": compiler.file_name().unwrap().to_str(),
-                    "size": content.len(), "sha256": sha256,
-                }},
-            },
-        });
-        let toolchain = root.join("toolchain.json");
-        fs::write(&toolchain, receipt.to_string()).unwrap();
-        lose(&root);
-        let entry = match entry {
-            Value::Null => json!({"script": cwd.join("app.py")}),
-            module => json!({"module": module}),
-        };
-        let request = json!({
-            "toolchain": toolchain, "cwd": cwd, "store": root.join("store"), "entry": entry,
-            "project_root": null, "output": {"rows": {"source": root.join("rows")}},
-        });
-        build(&[], &request.to_string())
     };
-    let keep = |_: &Path| {};
-    let remove =
-        |name: &'static str| move |root: &Path| fs::remove_dir_all(root.join(name)).unwrap();
-    let close = |name: &'static str| {
-        move |root: &Path| {
-            let path = root.join(name);
-            fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
-            assert!(fs::read(&path).is_err(), "this user reads each file");
-        }
+    let closed = |name: &'static str| {
+        move |root: &Path, _: &mut Value, _: &mut Value| close(&root.join(name))
     };
     let unread = |owner: &str| json!({"gap": "unread", "detail": {"owner": owner}});
     let missing = json!({"gap": "missing"});
@@ -333,7 +352,7 @@ fn a_build_refuses_only_the_content_of_the_program() {
             "a lost pinned Lib",
             &script,
             "import colorsys\n",
-            &remove("Lib") as &dyn Fn(&Path),
+            &remove("Lib") as Change<'_>,
             Some("colorsys"),
             unread("toolchain"),
         ),
@@ -349,7 +368,7 @@ fn a_build_refuses_only_the_content_of_the_program() {
             "an unreadable file of Molt",
             &script,
             "import molt\n",
-            &close("toolchain/molt/__init__.py"),
+            &closed("toolchain/molt/__init__.py"),
             Some("molt"),
             unread("toolchain"),
         ),
@@ -359,13 +378,13 @@ fn a_build_refuses_only_the_content_of_the_program() {
             "import molt.stdlib.gone\n",
             &keep,
             Some("molt.stdlib.gone"),
-            missing,
+            missing.clone(),
         ),
         (
             "an unreadable import",
             &script,
             "import helper\n",
-            &close("program/helper.py"),
+            &closed("program/helper.py"),
             Some("helper"),
             unread("program"),
         ),
@@ -373,7 +392,7 @@ fn a_build_refuses_only_the_content_of_the_program() {
             "an unreadable entry",
             &json!("helper"),
             "",
-            &close("program/helper.py"),
+            &closed("program/helper.py"),
             Some("helper"),
             unread("program"),
         ),
@@ -390,6 +409,13 @@ fn a_build_refuses_only_the_content_of_the_program() {
         if let Some(module) = module {
             assert_eq!(found["module"], module, "{row}: {reply}");
         }
+        if gap == missing {
+            let path = found["gap"]["detail"].as_str().unwrap();
+            assert!(
+                path.ends_with("toolchain/molt/stdlib/gone.py"),
+                "{row}: {path}"
+            );
+        }
         assert_eq!(found["gap"]["gap"], gap["gap"], "{row}: {reply}");
         assert_eq!(
             found["gap"]["detail"]["owner"], gap["detail"]["owner"],
@@ -397,7 +423,9 @@ fn a_build_refuses_only_the_content_of_the_program() {
         );
     }
     // The place of the rows takes no file. That is a fault before the image.
-    let taken = |root: &Path| fs::create_dir(root.join("rows")).unwrap();
+    let taken = |root: &Path, _: &mut Value, _: &mut Value| {
+        fs::create_dir(root.join("rows")).unwrap();
+    };
     let (status, reply) = run(script.clone(), "", &taken);
     assert_eq!(status, Some(2), "{reply}");
     assert_eq!(reply["stage"], "sources", "{reply}");
@@ -406,6 +434,228 @@ fn a_build_refuses_only_the_content_of_the_program() {
     let (status, reply) = run(script, "import broken\n", &keep);
     assert_eq!(status, Some(1), "{reply}");
     assert_eq!(reply["image"]["refusals"][0]["kind"], "source", "{reply}");
+}
+
+/// Each row takes one answer of the host away, or asks for what is not there. No
+/// content of a program is the cause, so the status is 2 and the reply says what
+/// is. The stages before the image name it in `faults`, and the image in its rows.
+#[cfg(unix)]
+#[test]
+fn what_the_host_or_the_request_lacks_is_a_fault() {
+    use std::os::unix::fs::symlink;
+    let none = Value::Null;
+    let toolchain = |root: &Path, receipt: &mut Value, name: &str, text: &str| {
+        use sha2::{Digest, Sha256};
+        fs::write(root.join("toolchain/molt/stdlib").join(name), text).unwrap();
+        let digest: [u8; 32] = Sha256::digest(text).into();
+        let row = json!({"relative_path": name, "sha256": digest.to_vec()});
+        let members = receipt["sdk"]["members"].as_array_mut().unwrap();
+        members.push(row);
+        members.sort_by_key(|row| row["relative_path"].as_str().unwrap().to_owned());
+    };
+    let rows: &[(&str, Value, &str, Change<'_>, &str, &str)] = &[
+        (
+            "an unreadable pyproject.toml",
+            none.clone(),
+            "",
+            &|root, _, request| {
+                let file = root.join("program/pyproject.toml");
+                fs::write(&file, "").unwrap();
+                close(&file);
+                request["project_root"] = json!(root.join("program"));
+            },
+            "sources:host",
+            "pyproject.toml",
+        ),
+        (
+            "an unreadable pyvenv.cfg",
+            none.clone(),
+            "",
+            &|root, _, request| {
+                let file = root.join("program/.venv/pyvenv.cfg");
+                fs::create_dir(file.parent().unwrap()).unwrap();
+                fs::write(&file, "").unwrap();
+                close(&file);
+                request["project_root"] = json!(root.join("program"));
+            },
+            "sources:host",
+            "pyvenv.cfg",
+        ),
+        (
+            "a module root behind an unreadable parent",
+            none.clone(),
+            "",
+            &|root, _, request| {
+                fs::create_dir_all(root.join("shut/more")).unwrap();
+                close(&root.join("shut"));
+                request["module_roots"] = json!([root.join("shut/more")]);
+            },
+            "sources:host",
+            "shut/more",
+        ),
+        (
+            "an absent module root",
+            none.clone(),
+            "",
+            &|root, _, request| request["module_roots"] = json!([root.join("nothing")]),
+            "sources:missing_root",
+            "nothing",
+        ),
+        (
+            "a pinned Lib that is not installed",
+            none.clone(),
+            "",
+            &|_, receipt, _| receipt["pythons"][0]["upstream"] = Value::Null,
+            "sources:python_sources",
+            "3.15.2",
+        ),
+        (
+            "a capabilities file behind an unreadable parent",
+            none.clone(),
+            "",
+            &|root, _, request| {
+                fs::create_dir(root.join("shut")).unwrap();
+                fs::write(root.join("shut/fs.toml"), "").unwrap();
+                close(&root.join("shut"));
+                request["capabilities"] = json!(root.join("shut/fs.toml"));
+            },
+            "sources:host",
+            "shut/fs.toml",
+        ),
+        (
+            "a directory as the capabilities file",
+            none.clone(),
+            "",
+            &|root, _, request| request["capabilities"] = json!(root.join("program")),
+            "sources:host",
+            "regular file",
+        ),
+        (
+            "a capabilities file that names itself",
+            none.clone(),
+            "",
+            &|root, _, request| {
+                symlink("fs.toml", root.join("fs.toml")).unwrap();
+                request["capabilities"] = json!(root.join("fs.toml"));
+            },
+            "sources:host",
+            "fs.toml",
+        ),
+        (
+            "an absent capabilities file",
+            none.clone(),
+            "",
+            &|root, _, request| request["capabilities"] = json!(root.join("fs.toml")),
+            "sources:missing_root",
+            "fs.toml",
+        ),
+        (
+            "a store of the library that the host refuses",
+            none.clone(),
+            "",
+            &|root, receipt, request| {
+                fs::create_dir(root.join("shut")).unwrap();
+                close(&root.join("shut"));
+                receipt["library_store"] = json!(root.join("shut/library"));
+                request["output"] = json!({"executable": root.join("made")});
+            },
+            "toolchain:",
+            "",
+        ),
+        (
+            "an entry that Molt lost",
+            json!("molt.stdlib.gone"),
+            "",
+            &|_, _, _| {},
+            "image:unsealed",
+            "toolchain/molt/stdlib/gone.py",
+        ),
+        (
+            "a package of the pinned Lib that lost its __main__",
+            json!("json"),
+            "",
+            &|root, _, _| {
+                fs::create_dir(root.join("Lib/json")).unwrap();
+                fs::write(root.join("Lib/json/__init__.py"), "").unwrap();
+            },
+            "image:unsealed",
+            "json.__main__",
+        ),
+        (
+            "an entry of Molt that the parser refuses",
+            json!("molt.stdlib.bad"),
+            "",
+            &|root, receipt, _| toolchain(root, receipt, "bad.py", "if x\n"),
+            "image:pinned_source",
+            "bad.py",
+        ),
+    ];
+    for (row, entry, program, change, cause, text) in rows {
+        let (status, reply) = run(entry.clone(), program, change);
+        assert_eq!(status, Some(2), "{row}: {reply}");
+        assert_eq!(reply["status"], "failed", "{row}: {reply}");
+        let (stage, kind) = cause.split_once(':').unwrap();
+        assert_eq!(reply["stage"], stage, "{row}: {reply}");
+        let causes = match stage {
+            "image" => &reply["image"]["refusals"],
+            _ => &reply["faults"],
+        };
+        let kinds: Vec<_> = (causes.as_array().into_iter().flatten())
+            .map(|cause| cause["kind"].as_str().unwrap())
+            .collect();
+        let expected: &[&str] = if kind.is_empty() { &[] } else { &[kind] };
+        assert_eq!(kinds, expected, "{row}: {reply}");
+        let told = match kind {
+            "" => &reply["error"],
+            _ => &causes[0]["text"],
+        };
+        assert!(told.as_str().unwrap().contains(text), "{row}: {reply}");
+    }
+}
+
+/// CPython has the program's directory first on `sys.path`, so a file there is
+/// the whole of `json`, and no `json.__main__` of the library is below it.
+#[cfg(unix)]
+#[test]
+fn a_module_of_the_program_hides_that_of_the_library() {
+    let end = |entry: &str| {
+        let (status, reply) = run(json!(entry), "", &|root, _, _| {
+            fs::write(root.join("program/json.py"), "x = 1\n").unwrap();
+        });
+        assert!(reply["image"]["refusals"].is_array(), "{reply}");
+        (status, reply["image"]["refusals"][0]["kind"].clone())
+    };
+    // No row of this scene has a runtime, so each good program ends there.
+    assert_eq!(end("json"), end("helper"));
+}
+
+/// The step of the toolchain reads only the status of `--library`.
+#[cfg(unix)]
+#[test]
+fn the_library_process_has_the_statuses_of_a_build() {
+    let library = |request: &str| {
+        let mut child = backend_child::backend_command(backend_child::backend_executable())
+            .arg("--library")
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(request.as_bytes());
+        let output = child.wait_with_output().unwrap();
+        assert!(!output.stderr.is_empty());
+        output.status.code()
+    };
+    assert_eq!(library("{"), Some(2));
+    run(Value::Null, "", &|root, receipt, _| {
+        fs::create_dir(root.join("shut")).unwrap();
+        close(&root.join("shut"));
+        let step = json!({
+            "identity": receipt["identity"], "compiler_generation": null,
+            "python": receipt["pythons"][0], "sdk": receipt["sdk"],
+            "library_store": root.join("shut/library"),
+        });
+        assert_eq!(library(&step.to_string()), Some(2));
+    });
 }
 
 #[test]

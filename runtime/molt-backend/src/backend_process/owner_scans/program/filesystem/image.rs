@@ -8,7 +8,7 @@ use super::{
 };
 use crate::backend_process::owner_scans::image_program::SourceFile;
 use crate::backend_process::syntax_facts::bind_image_source;
-use molt_build_record::writer::{Found, Reads};
+use molt_build_record::writer::{Found, Reads, path_text};
 use molt_discovery::NodeId;
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::filesystem::LookupError;
@@ -127,7 +127,7 @@ pub(crate) enum ProviderRefusal {
     /// The runtime or a native artifact provides the module.
     NoSource,
     /// The path of the source is not text.
-    PathNotText(String),
+    PathNotText(#[serde(serialize_with = "path_text")] PathBuf),
 }
 
 /// The build could not do its work. No change of the program is the repair, and
@@ -185,7 +185,9 @@ impl ProviderRefusal {
                 format!("{module} supports a native artifact, which an image cannot hold")
             }
             Self::NoSource => format!("{module} has no Python source"),
-            Self::PathNotText(path) => format!("the path of {module} is not text: {path}"),
+            Self::PathNotText(path) => {
+                format!("the path of {module} is not text: {}", path.display())
+            }
         }
     }
 }
@@ -404,7 +406,7 @@ where
             | SourceAdmission::Leaf(_, ProgramLeafKind::Namespace) => {
                 // A namespace has the name of a lost package when its directory
                 // is there.
-                if let Some(path) = stage.missing(&self.search, name) {
+                if let Some(path) = stage.missing(&self.search, name)? {
                     return Err(ProviderFailure::Missing(path).into());
                 }
                 if matches!(selection, SourceAdmission::Leaf(..)) {
@@ -437,12 +439,12 @@ impl From<ProviderFailure> for ProviderGap {
     fn from(failure: ProviderFailure) -> Self {
         let error = failure.to_string();
         Self::Fault(match failure {
-            ProviderFailure::NativeSupport(_) => return ProviderRefusal::NativeSupport.into(),
+            ProviderFailure::NativeSupport => return ProviderRefusal::NativeSupport.into(),
             ProviderFailure::PathNotText(path)
             | ProviderFailure::Lookup {
                 error: LookupError::NonUtf8Path(path),
                 ..
-            } => return ProviderRefusal::PathNotText(path.display().to_string()).into(),
+            } => return ProviderRefusal::PathNotText(path).into(),
             ProviderFailure::Missing(path)
             | ProviderFailure::Lookup {
                 error: LookupError::MissingFrozenSource { path, .. },

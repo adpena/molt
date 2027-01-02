@@ -2,6 +2,7 @@ use super::StdlibArchiveProvenance;
 #[cfg(test)]
 use crate::backend_process::native_batch::NativeWorkerOrigin;
 use molt_ir::backend_environment::BackendEnvironment;
+use molt_source_capture::host;
 use std::{io, path::Path};
 
 use super::files::refresh_cache_entry_recency;
@@ -142,7 +143,7 @@ pub(crate) fn admit_or_invalidate_shared_stdlib_cache(
     log_prefix: &str,
 ) -> io::Result<bool> {
     with_shared_stdlib_cache_publish_lock(path, || {
-        if !path.try_exists()? {
+        if host::kind(path).found()?.is_none() {
             return Ok(false);
         }
         if shared_stdlib_cache_matches_unlocked(
@@ -159,8 +160,10 @@ pub(crate) fn admit_or_invalidate_shared_stdlib_cache(
         let cached_key = read_stdlib_cache_key(path);
         let cached_manifest = read_stdlib_cache_manifest(path);
         let cached_partition = read_stdlib_cache_partition_manifest(path);
-        let cached_count = std::fs::read_to_string(stdlib_cache_count_sidecar_path(path))
+        let cached_count = host::read_text(&stdlib_cache_count_sidecar_path(path))
+            .found()
             .ok()
+            .flatten()
             .and_then(|value| value.trim().parse::<usize>().ok());
         eprintln!(
             "{log_prefix}: stdlib cache contract mismatch \

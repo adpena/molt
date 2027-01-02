@@ -43,6 +43,7 @@ use molt_ir::tir::final_program::{
     FinalBody, FinalLibrary, FinalOutput, FinalProgram, FinalRow, ProgramFacts, write_final_program,
 };
 use molt_passes::memory_budget::backend_memory_headroom_bytes;
+use molt_source_capture::host::{self, HostFault, Kind};
 use serde::{Deserialize, Serialize};
 
 use super::codegen::{self, CodegenCause};
@@ -143,7 +144,7 @@ impl Library {
     /// bytes that its writer hashed.
     fn read(facts: &Path, key: &[u8; 32]) -> io::Result<Self> {
         let mut library: Self =
-            rmp_serde::from_slice(&std::fs::read(facts)?).map_err(io::Error::other)?;
+            rmp_serde::from_slice(&host::read(facts).required(facts)?).map_err(io::Error::other)?;
         library.archive = facts.with_file_name(ARCHIVE);
         let cause = if library.key != *key {
             Some("is the library of another request")
@@ -174,8 +175,9 @@ impl Library {
     }
 
     /// The judge checks the content of the file, by its digest.
-    fn serves(&self, final_tir: bool) -> bool {
-        !final_tir || Path::new(&self.final_path).is_file()
+    fn serves(&self, final_tir: bool) -> Result<bool, HostFault> {
+        let file = || host::kind(Path::new(&self.final_path)).found();
+        Ok(!final_tir || file()? == Some(Kind::File))
     }
 
     fn has_its_archive(&self) -> io::Result<bool> {
@@ -242,9 +244,13 @@ fn sdk_modules(root: &Path) -> io::Result<(BTreeSet<String>, [u8; 32])> {
     let mut directories = vec![root.to_path_buf()];
     let mut files = Vec::new();
     while let Some(directory) = directories.pop() {
-        for entry in std::fs::read_dir(&directory)? {
-            let path = entry?.path();
-            if path.is_dir() {
+        for entry in host::entries(&directory).required(&directory)? {
+            let path = directory.join(entry.name);
+            let kind = match entry.kind {
+                Some(kind) => kind,
+                None => host::kind(&path).required(&path)?,
+            };
+            if kind == Kind::Directory {
                 directories.push(path);
             } else if path.extension().is_some_and(|suffix| suffix == "py") {
                 files.push(path);
@@ -255,7 +261,7 @@ fn sdk_modules(root: &Path) -> io::Result<(BTreeSet<String>, [u8; 32])> {
     for file in files {
         let relative = file.strip_prefix(root).expect("a file of the walk");
         digest.field(b"path", relative.as_os_str().as_encoded_bytes());
-        digest.field(b"content", &std::fs::read(&file)?);
+        digest.field(b"content", &host::read(&file).required(&file)?);
         let relative = relative.with_extension("");
         let mut parts: Vec<_> = relative.iter().filter_map(|part| part.to_str()).collect();
         if parts.last() == Some(&"__init__") {
@@ -293,7 +299,7 @@ pub(in crate::backend_process) fn write_library(
         .join(format!("{}-{}", request.compiler, bytes_to_lower_hex(&key)));
     let facts = entry.join(FACTS);
     if let Ok(library) = Library::read(&facts, &key)
-        && library.serves(request.final_tir)
+        && library.serves(request.final_tir)?
     {
         return Ok(library);
     }
@@ -303,7 +309,10 @@ pub(in crate::backend_process) fn write_library(
     maker.lock()?;
     // Another process can have made it while this one waited.
     let mut made = Library::read(&facts, &key).ok();
-    if let Some(library) = made.take_if(|library| library.serves(request.final_tir)) {
+    if let Some(library) = &made
+        && library.serves(request.final_tir)?
+        && let Some(library) = made.take()
+    {
         return Ok(library);
     }
     let staged = tempfile::Builder::new()
@@ -447,7 +456,7 @@ pub(in crate::backend_process) fn write_library(
     std::fs::write(staged.path().join(FACTS), &bytes)?;
     // Only a maker writes here, and this process is the one maker. So what is
     // there is the library that it refused.
-    if entry.exists() {
+    if host::link_metadata(&entry).found()?.is_some() {
         std::fs::remove_dir_all(&entry)?;
     }
     molt_artifact_publish::publish_directory_exclusive(staged.path(), &entry)?;

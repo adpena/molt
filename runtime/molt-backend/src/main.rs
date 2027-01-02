@@ -23,7 +23,11 @@ fn main() -> io::Result<()> {
     // The caller of a build reads one reply for each fault, this one included.
     let start = |error: io::Error| {
         if args.get(1).map(String::as_str) == Some("--build") {
-            std::process::exit(fail_build(&error));
+            std::process::exit(fail_build(&error).status());
+        }
+        if args.get(1).map(String::as_str) == Some("--library") {
+            eprintln!("{error}");
+            std::process::exit(Ended::Fault.status());
         }
         error
     };
@@ -84,13 +88,13 @@ fn main() -> io::Result<()> {
             // SAFETY: this command creates its sole compiler owner at process entry.
             let resources =
                 unsafe { BackendResources::at_process_entry(Default::default(), environment) };
-            std::process::exit(run_build(resources))
+            std::process::exit(run_build(resources).status())
         }
         BackendCommand::Library => {
             // SAFETY: this command creates its sole compiler owner at process entry.
             let resources =
                 unsafe { BackendResources::at_process_entry(Default::default(), environment) };
-            run_library(resources)
+            std::process::exit(run_library(resources).status())
         }
         BackendCommand::Image(input) => {
             // SAFETY: this command creates its sole compiler owner at process entry.

@@ -1,4 +1,5 @@
 //! Identity of bytes read by the successful complete-frame decoder.
+use molt_source_capture::host;
 use sha2::{Digest, Sha256};
 use std::io::{self, Read};
 
@@ -16,7 +17,7 @@ impl ContentIdentity {
         }
     }
     pub(crate) fn of_file(path: &std::path::Path) -> std::io::Result<Self> {
-        let mut reader = ContentReader::new(std::fs::File::open(path)?);
+        let mut reader = ContentReader::new(host::open(path).required(path)?);
         let mut buffer = vec![0; 1 << 20];
         while reader.read(&mut buffer)? != 0 {}
         Ok(reader.identity())

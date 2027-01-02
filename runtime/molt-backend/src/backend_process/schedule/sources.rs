@@ -8,6 +8,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use molt_source_capture::host::Kind;
+
 use super::config::Settings;
 use super::{
     BuildNote, BuildRefusal, BuildRequest, Entry, Inputs, Sdk, Source, TargetPython, wire,
@@ -52,8 +54,7 @@ pub(super) fn roots(
     let project = &settings.project;
     if let Some(project) = project {
         for name in ["src", "vendor/packages", "vendor/local"] {
-            let directory = inputs.look(&project.join(name));
-            if let Some(directory) = directory.filter(|path| path.is_dir()) {
+            if let Some(directory) = inputs.directory(&project.join(name)) {
                 place(&mut search, Program, &directory, inputs);
             }
         }
@@ -107,7 +108,7 @@ fn start(
         Entry::Script(script) => {
             // The directory of the file that a link names.
             let physical = inputs.existing(script)?;
-            if physical.is_dir() {
+            if inputs.kind(&physical)? == Kind::Directory {
                 (inputs.refusals).push(BuildRefusal::Unwired(Source::EntryDirectory));
                 return None;
             }
@@ -183,7 +184,7 @@ fn site_directories(
     } else {
         format!("lib/python3.{}/site-packages", python.minor)
     });
-    let Some(packages) = inputs.look(&packages).filter(|path| path.is_dir()) else {
+    let Some(packages) = inputs.directory(&packages) else {
         // CPython of the target does not read it either.
         inputs.notes.push(BuildNote::NoPackages {
             environment: environment.to_owned(),
@@ -216,11 +217,14 @@ fn site_directories(
             if line.is_empty() || line.starts_with('#') || code {
                 continue;
             }
-            match inputs.reads.look(&packages.join(line)) {
-                Ok(Some(path)) if path.is_dir() => directories.push(path),
-                Ok(Some(path)) => inputs.refusals.push(BuildRefusal::PathEntry(path)),
-                // CPython leaves a name of nothing out of `sys.path`.
-                Ok(None) | Err(_) => {}
+            // CPython leaves a name of nothing out of `sys.path`.
+            let Some(path) = inputs.look(&packages.join(line)) else {
+                continue;
+            };
+            match inputs.kind(&path) {
+                Some(Kind::Directory) => directories.push(path),
+                Some(_) => inputs.refusals.push(BuildRefusal::PathEntry(path)),
+                None => {}
             }
         }
     }

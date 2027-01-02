@@ -45,20 +45,23 @@ fn whole_answer(
     let request: BuildRequest = serde_json::from_value(request).unwrap();
     let pythons = pythons();
     let mut inputs = Inputs {
-        refusals: request.path_refusals(),
+        faults: request.faults(),
         ..Inputs::default()
     };
     let settings = config::Settings::read(&request, &pythons, &mut inputs);
     sources::roots(&request, &settings, &mut inputs);
     let (_, program) = outputs(&request, &settings, &mut inputs);
-    assert!(inputs.faults.is_empty(), "{:?}", inputs.faults);
+    // Those of the request, then those of the content of the program.
+    let mut causes = serde_json::to_value(&inputs.faults).unwrap();
     let refusals = serde_json::to_value(&inputs.refusals).unwrap();
+    let causes = causes.as_array_mut().unwrap();
+    causes.extend(refusals.as_array().unwrap().iter().cloned());
     (
         settings.python.map(TargetPython::version),
         settings
             .project
             .map(|project| project.to_str().unwrap().into()),
-        refusals.as_array().unwrap().clone(),
+        causes.clone(),
         program.map(|program| program.output),
     )
 }

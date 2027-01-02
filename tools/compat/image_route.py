@@ -54,6 +54,8 @@ class Refused(msgspec.Struct, tag="refused", tag_field="status", frozen=True):
 class Failed(msgspec.Struct, tag="failed", tag_field="status", frozen=True):
     stage: str  # The compiler owns the list. Here it is only text.
     error: str
+    faults: list[dict[str, Any]]
+    refusals: list[dict[str, Any]]
     image: Report | None
 
 
@@ -293,15 +295,15 @@ def _rejection(reply: Refused) -> str | None:
 
 
 def _explain(reply: Refused | Failed) -> str:
-    """Every cause of the reply. The error of a failure is its first fault only."""
-    causes = _image_refusals(reply.image)
-    if isinstance(reply, Refused):
-        head = "image refused:"
-        causes = [row for row in reply.refusals if row["kind"] != "image"] + causes
-    elif causes:
+    """Every cause of the reply."""
+    causes = [row for row in reply.refusals if row["kind"] != "image"]
+    causes += _image_refusals(reply.image)
+    head = "image refused:"
+    if isinstance(reply, Failed):
         head = f"image {reply.stage} failed:"
-    else:
-        return f"image {reply.stage} failed: {reply.error}"
+        causes = reply.faults + causes
+        if not causes:
+            return f"{head} {reply.error}"
     return "\n  ".join([head, *(f"{row['kind']}: {row['text']}" for row in causes)])
 
 

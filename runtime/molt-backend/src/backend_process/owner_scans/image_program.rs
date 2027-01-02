@@ -32,7 +32,7 @@ use molt_backend::source_bodies::{
     DeclinedClassFact, ImportHook, MissingClassFact, ModuleEntry, ModuleImportPolicy,
     ModuleInitializerInput, lower_module_initializer, module_global_layout, reserve_code_symbols,
 };
-use molt_build_record::writer::Reads;
+use molt_build_record::writer::{Reads, path_text};
 use molt_codegen_abi::module_registry::{
     self, MODULE_REGISTRY_SCHEMA_VERSION, RegistryFlag, RegistryKind, RegistryWireSourceDigest,
     RegistryWireSourceDigests,
@@ -69,6 +69,7 @@ use molt_ir::python_builtin_callables_generated::PYTHON_BUILTIN_CALLABLES;
 use molt_ir::runtime_callable_symbols::RuntimeFnSet;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::lowering_model::refusals::RefusalKind;
+use molt_source_capture::host;
 use serde::{Deserialize, Serialize};
 
 use self::codegen::CodegenCause;
@@ -223,7 +224,7 @@ enum Refusal {
     /// runs that body again as a second module; no row here is that module.
     EntryImported(String),
     /// A file name or a portion is not text.
-    Path(String),
+    Path(#[serde(serialize_with = "path_text")] PathBuf),
     /// The names of the program do not fit one registry image.
     RegistryLimit(RegistryLimit),
     /// The compiler wrote rows that contradict each other.
@@ -592,7 +593,7 @@ fn symbols(module: &str) -> (String, String) {
 fn text(path: &Path) -> Result<String, Refusal> {
     path.to_str()
         .map(str::to_owned)
-        .ok_or_else(|| Refusal::Path(path.display().to_string()))
+        .ok_or_else(|| Refusal::Path(path.to_owned()))
 }
 
 /// One module of the image, as its row names it.
@@ -876,7 +877,7 @@ fn unread(search: &dyn ImageSearch, name: &str) -> Refusal {
         Some(ImageProvider::Invalid { source, owner }) => match source {
             Ok(source) if owner == RootOwner::Toolchain => Uncompiled::PinnedSource(source).into(),
             Ok(source) => Refusal::Source(source),
-            Err(path) => Refusal::Path(path.display().to_string()),
+            Err(path) => Refusal::Path(path.to_owned()),
         },
         _ => Refusal::Disagreement(name.to_owned()),
     }
@@ -949,7 +950,7 @@ fn plan<'a>(
                         start,
                     });
                 } else {
-                    refusals.push(Refusal::Path(filename.display().to_string()));
+                    refusals.push(Refusal::Path(filename.to_owned()));
                 }
             }
             (Some(ImageProvider::Namespace(_)), None) if start.is_some() => {
@@ -1704,9 +1705,7 @@ fn micros(duration: Duration) -> u64 {
 }
 
 fn stage(path: &Path) -> io::Result<(Staged, NamedTempFile)> {
-    if path.file_name().is_none()
-        || !matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
-    {
+    if path.file_name().is_none() || host::link_metadata(path).found()?.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             format!("image requires a new file: {}", path.display()),
