@@ -114,7 +114,7 @@ impl OwnerSession {
                 ));
             }
         }
-        let mut search = SearchPlan::new(roots.paths(&input.search)?);
+        let mut search = SearchPlan::new(roots.search_roots(&input.search)?);
         if let Some(policy) = &input.sdk_search {
             let root = roots
                 .stdlib()
@@ -130,7 +130,7 @@ impl OwnerSession {
                 search.withhold_packages(absent.iter().map(|root| package.join(root)));
             }
             search
-                .alias_package(&alias.package, directory.to_path_buf())
+                .alias_package(&alias.package, roots.search_root(alias.root)?)
                 .map_err(|error| error.to_string())?;
         }
         let admission = SourceAdmissionPolicy::from_input(&roots, input, target, &mut search)?;
@@ -185,10 +185,12 @@ impl OwnerSession {
                     Some(FixedProvider::PolicyExcluded) => None,
                     Some(FixedProvider::NativeArtifact { body, .. }) => Some(body.location()),
                     None => match plan.resolve(name).map_err(|error| error.to_string())? {
-                        FilesystemProvider::Source { file, is_package } => {
-                            Some(roots.source_location(&file, is_package)?)
-                        }
+                        FilesystemProvider::Source {
+                            file, is_package, ..
+                        } => Some(roots.source_location(&file, is_package)?),
                         FilesystemProvider::Namespace(portions) => {
+                            let portions: Vec<_> =
+                                portions.into_iter().map(|root| root.path).collect();
                             Some(roots.namespace_location(&portions)?)
                         }
                         FilesystemProvider::Extension(_) | FilesystemProvider::Absent => None,
@@ -234,10 +236,7 @@ impl OwnerSession {
             row.kind == wire::ProgramEntrySelectorKind::Module
                 && ModuleName::new(&row.value).is_none()
         }) {
-            let cause = EntryGapCause::Name;
-            return Ok(Admission::NoEntry(EntryGap::new(
-                &row.value, &row.value, cause,
-            )));
+            return Ok(Admission::NoEntry(EntryGap::no_name(row)));
         }
         let selectors = input
             .selectors
@@ -309,9 +308,6 @@ impl OwnerSession {
         };
         let source_policy =
             |name: &str, path: &Path, _: bool| -> Result<Option<SourceBinding>, String> {
-                if image {
-                    native.require_image_source(name)?;
-                }
                 let (support_roots, pinned) = match native.binding(name, path)? {
                     native_support::NativeBinding::Ordinary => (Vec::new(), None),
                     native_support::NativeBinding::Support { digest, roots } => {
@@ -373,21 +369,22 @@ impl OwnerSession {
             Ok(answer) => answer,
             Err(DiscoveryError::RejectedEntry {
                 name,
+                owner,
                 capture,
                 diagnostic,
                 ..
             }) => {
-                return Ok(Admission::Rejected(Box::new(refused_row(
-                    &name,
-                    &capture,
-                    &diagnostic,
-                )?)));
+                let row = refused_row(&name, &capture, &diagnostic)?;
+                return Ok(Admission::Rejected(Box::new(row), owner));
             }
             Err(DiscoveryError::Input(_)) if !image && !undiagnosed.is_empty() => {
                 return Ok(Admission::NeedsAssessment(undiagnosed));
             }
             Err(DiscoveryError::Input(message)) => return Err(message),
             Err(DiscoveryError::NoEntry(gap)) => return Ok(Admission::NoEntry(gap)),
+            Err(DiscoveryError::Unprovided { module, gap }) => {
+                return Ok(Admission::Unprovided { module, gap });
+            }
         };
         Ok(match graph {
             Some(sources) => self.hold_graph(
@@ -453,9 +450,10 @@ impl OwnerSession {
                 (selection, Some(plan))
             }
             Admission::Providers(selection) => (*selection, None),
-            Admission::Rejected(entry) => diagnostic(Some(*entry), Vec::new()),
+            Admission::Rejected(entry, _) => diagnostic(Some(*entry), Vec::new()),
             Admission::NeedsAssessment(rows) => diagnostic(None, rows),
             Admission::NoEntry(gap) => return Err(gap.to_string()),
+            Admission::Unprovided { module, gap } => return Err(gap.text(&module)),
         };
         Ok(wire::ProgramRevisionResponse {
             revision: request.revision,

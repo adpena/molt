@@ -43,12 +43,13 @@ use molt_ir::tir::final_program::{
     FinalBody, FinalLibrary, FinalOutput, FinalProgram, FinalRow, ProgramFacts, write_final_program,
 };
 use molt_passes::memory_budget::backend_memory_headroom_bytes;
+use molt_source_capture::host::{self, HostFault, Kind};
 use serde::{Deserialize, Serialize};
 
 use super::codegen::{self, CodegenCause};
 use super::{
     BodyStep, BoundModule, ImageProvider, ImageSearch, LostSites, OwnerSession, ProviderGap,
-    SearchFault, Target, Uncompiled, Unit, catalogue, is_builtin, isolated, live_requirements,
+    ProviderRefusal, Target, Uncompiled, Unit, catalogue, is_builtin, isolated, live_requirements,
     lower, source_row, wire,
 };
 use crate::backend_process::BackendResources;
@@ -140,20 +141,18 @@ pub(in crate::backend_process) struct Absent {
 
 impl Library {
     /// The library of `facts`, if it is that of `key` and its archive has the
-    /// bytes that its writer hashed.
-    fn read(facts: &Path, key: &[u8; 32]) -> io::Result<Self> {
-        let mut library: Self =
-            rmp_serde::from_slice(&std::fs::read(facts)?).map_err(io::Error::other)?;
-        library.archive = facts.with_file_name(ARCHIVE);
-        let cause = if library.key != *key {
-            Some("is the library of another request")
-        } else if !library.has_its_archive()? {
-            Some("does not describe its archive")
-        } else {
-            None
+    /// bytes that its writer hashed. None: nothing is there, or what is there is no
+    /// such library. An error says nothing of a library.
+    fn read(facts: &Path, key: &[u8; 32]) -> io::Result<Option<Self>> {
+        let Some(content) = host::read(facts).found()? else {
+            return Ok(None);
         };
-        if let Some(cause) = cause {
-            return Err(io::Error::other(format!("{} {cause}", facts.display())));
+        let Ok(mut library) = rmp_serde::from_slice::<Self>(&content) else {
+            return Ok(None);
+        };
+        library.archive = facts.with_file_name(ARCHIVE);
+        if library.key != *key || !library.has_its_archive()? {
+            return Ok(None);
         }
         library.final_path = facts
             .with_file_name(FINAL_TIR)
@@ -163,7 +162,7 @@ impl Library {
         if let Some(directory) = facts.parent() {
             refresh_cache_entry_recency(directory);
         }
-        Ok(library)
+        Ok(Some(library))
     }
 
     pub(in crate::backend_process) fn final_tir(&self) -> FinalLibrary {
@@ -174,13 +173,20 @@ impl Library {
     }
 
     /// The judge checks the content of the file, by its digest.
-    fn serves(&self, final_tir: bool) -> bool {
-        !final_tir || Path::new(&self.final_path).is_file()
+    fn serves(&self, final_tir: bool) -> Result<bool, HostFault> {
+        let file = || host::kind(Path::new(&self.final_path)).found();
+        Ok(!final_tir || file()? == Some(Kind::File))
     }
 
-    fn has_its_archive(&self) -> io::Result<bool> {
-        let unchanged = self.written.is_some() && generation(&self.archive) == self.written;
-        Ok(unchanged || ContentIdentity::of_file(&self.archive)? == self.content)
+    /// If the archive has the bytes that these facts describe.
+    pub(in crate::backend_process) fn has_its_archive(&self) -> io::Result<bool> {
+        if self.written.is_some() && generation(&self.archive) == self.written {
+            return Ok(true);
+        }
+        Ok(match host::open(&self.archive).found()? {
+            Some(archive) => ContentIdentity::of_reader(archive)? == self.content,
+            None => false,
+        })
     }
 
     pub(super) fn used(&self, linked: usize) -> LibraryUse {
@@ -242,9 +248,13 @@ fn sdk_modules(root: &Path) -> io::Result<(BTreeSet<String>, [u8; 32])> {
     let mut directories = vec![root.to_path_buf()];
     let mut files = Vec::new();
     while let Some(directory) = directories.pop() {
-        for entry in std::fs::read_dir(&directory)? {
-            let path = entry?.path();
-            if path.is_dir() {
+        for entry in host::entries(&directory).required(&directory)? {
+            let path = directory.join(entry.name);
+            let kind = match entry.kind {
+                Some(kind) => kind,
+                None => host::kind(&path).required(&path)?,
+            };
+            if kind == Kind::Directory {
                 directories.push(path);
             } else if path.extension().is_some_and(|suffix| suffix == "py") {
                 files.push(path);
@@ -255,7 +265,7 @@ fn sdk_modules(root: &Path) -> io::Result<(BTreeSet<String>, [u8; 32])> {
     for file in files {
         let relative = file.strip_prefix(root).expect("a file of the walk");
         digest.field(b"path", relative.as_os_str().as_encoded_bytes());
-        digest.field(b"content", &std::fs::read(&file)?);
+        digest.field(b"content", &host::read(&file).required(&file)?);
         let relative = relative.with_extension("");
         let mut parts: Vec<_> = relative.iter().filter_map(|part| part.to_str()).collect();
         if parts.last() == Some(&"__init__") {
@@ -292,8 +302,10 @@ pub(in crate::backend_process) fn write_library(
         .store
         .join(format!("{}-{}", request.compiler, bytes_to_lower_hex(&key)));
     let facts = entry.join(FACTS);
-    if let Ok(library) = Library::read(&facts, &key)
-        && library.serves(request.final_tir)
+    // A maker can replace the library during this read, so an error here decides
+    // nothing. The read below has the lock.
+    if let Ok(Some(library)) = Library::read(&facts, &key)
+        && library.serves(request.final_tir)?
     {
         return Ok(library);
     }
@@ -302,8 +314,11 @@ pub(in crate::backend_process) fn write_library(
     let maker = File::create(request.store.join(MAKER))?;
     maker.lock()?;
     // Another process can have made it while this one waited.
-    let mut made = Library::read(&facts, &key).ok();
-    if let Some(library) = made.take_if(|library| library.serves(request.final_tir)) {
+    let mut made = Library::read(&facts, &key)?;
+    if let Some(library) = &made
+        && library.serves(request.final_tir)?
+        && let Some(library) = made.take()
+    {
         return Ok(library);
     }
     let staged = tempfile::Builder::new()
@@ -341,10 +356,6 @@ pub(in crate::backend_process) fn write_library(
     let admitted = session.with_image_sources(&request.revision, |search, _| {
         names.extend(search.pinned_names());
         let mut unread = Vec::new();
-        let unanswered = |name: &String, gap| Uncompiled::Unanswered {
-            module: name.clone(),
-            gap,
-        };
         let mut ids = Vec::with_capacity(names.len());
         for name in &names {
             match search.select(name, Use::Root) {
@@ -354,30 +365,20 @@ pub(in crate::backend_process) fn write_library(
                     Some(ImageProvider::Invalid {
                         source: Ok(source), ..
                     }) => unread.push(Uncompiled::PinnedSource(source)),
-                    Some(ImageProvider::Invalid {
-                        source: Err(path), ..
-                    }) => {
-                        let path = path.display().to_string();
-                        unread.push(unanswered(name, ProviderGap::PathNotText(path)));
-                    }
-                    Some(ImageProvider::Extension) => {
-                        unread.push(unanswered(name, ProviderGap::NoSource));
-                    }
-                    _ => unread.push(unanswered(
-                        name,
-                        ProviderGap::Internal(SearchFault::LostSource),
-                    )),
+                    Some(ImageProvider::Extension) => unread.push(Uncompiled::Unanswered {
+                        module: name.clone(),
+                        gap: ProviderRefusal::NoSource,
+                    }),
+                    _ => return Err(format!("the search lost the file of {name}")),
                 },
                 // This target has no such module, or it has no code.
                 Ok(Load::Absent | Load::Excluded | Load::Namespace) => {}
-                Ok(Load::Failed(cause)) => {
-                    unread.push(unanswered(name, ProviderGap::Search(cause.into())));
-                }
-                Err(
-                    gap @ (ProviderGap::MissingPinnedSource { .. }
-                    | ProviderGap::UnreadPinnedSource { .. }),
-                ) => return Err(format!("{name}: {gap:?}")),
-                Err(gap) => unread.push(unanswered(name, gap)),
+                Ok(Load::Failed(cause)) => return Err(format!("{name}: {cause}")),
+                Err(ProviderGap::Refused(gap)) => unread.push(Uncompiled::Unanswered {
+                    module: name.clone(),
+                    gap,
+                }),
+                Err(ProviderGap::Fault(fault)) => return Err(fault.text(name)),
             }
         }
         let search: &dyn ImageSearch = search;
@@ -460,12 +461,13 @@ pub(in crate::backend_process) fn write_library(
     let bytes = rmp_serde::to_vec_named(&library).map_err(io::Error::other)?;
     std::fs::write(staged.path().join(FACTS), &bytes)?;
     // Only a maker writes here, and this process is the one maker. So what is
-    // there is the library that it refused.
-    if entry.exists() {
+    // there is what this process read above, and it is not this library.
+    if host::link_metadata(&entry).found()?.is_some() {
         std::fs::remove_dir_all(&entry)?;
     }
     molt_artifact_publish::publish_directory_exclusive(staged.path(), &entry)?;
-    Library::read(&facts, &key)
+    Library::read(&facts, &key)?
+        .ok_or_else(|| io::Error::other(format!("{} is not what was written", facts.display())))
 }
 
 /// The digest of the final TIR of every member, and with `output` one file of it.
@@ -786,14 +788,20 @@ mod tests {
             unread: Vec::new(),
         };
         std::fs::write(&facts, rmp_serde::to_vec_named(&library).unwrap()).unwrap();
-        assert!(Library::read(&facts, &[1; 32]).is_ok());
-        assert!(Library::read(&facts, &[2; 32]).is_err());
+        let is_there = |key| Library::read(&facts, &[key; 32]).unwrap().is_some();
+        assert!(is_there(1));
+        assert!(!is_there(2));
         // A copy has another generation and the same bytes.
         std::fs::remove_file(&archive).unwrap();
         std::fs::write(&archive, b"members").unwrap();
-        assert!(Library::read(&facts, &[1; 32]).is_ok());
+        assert!(is_there(1));
         std::fs::remove_file(&archive).unwrap();
+        assert!(!is_there(1));
         std::fs::write(&archive, b"mambers").unwrap();
+        assert!(!is_there(1));
+        // What the host does not read is not a library that is not there.
+        std::fs::remove_file(&facts).unwrap();
+        std::fs::create_dir(&facts).unwrap();
         assert!(Library::read(&facts, &[1; 32]).is_err());
     }
 }

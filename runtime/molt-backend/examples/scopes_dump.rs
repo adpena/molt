@@ -1,4 +1,6 @@
 //! Compare executable storage and every implicit evaluator against CPython.
+#![allow(clippy::disallowed_methods)] // A probe of a developer. No build runs it.
+
 use molt_discovery::closed_world::program::ProgramSource;
 use std::io::{self, BufRead, Write};
 

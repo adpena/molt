@@ -156,6 +156,9 @@ def resolved_probe(path: Path | str) -> ProbeOutcome:
     except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError as error:
+        # No file can have a name that the host refuses as too long.
+        if error.errno == errno.ENAMETOOLONG:
+            return None
         return "", error.errno or errno.EIO
     except (RuntimeError, ValueError):
         return "", errno.ELOOP
