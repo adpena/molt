@@ -298,6 +298,16 @@ def test_wasm_open_reports_all_missing_grants_before_mutation(tmp_path: Path) ->
             expected,
             "ValueError unknown host operation 'unknown.operation'",
             "TypeError host operation name must be str",
+            *(
+                f"missing [time.wall] capabilities for 'time.{clock}'"
+                for clock in (
+                    "time",
+                    "time_ns",
+                    "localtime",
+                    "gmtime",
+                    "get_clock_info",
+                )
+            ),
         ], diagnostic
         # Host reads are an independent oracle: denied guest code cannot read
         # its own sentinel without granting the very permission being tested.

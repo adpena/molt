@@ -2536,14 +2536,21 @@ def test_native_array_repeat_semantics_executes(tmp_path: Path) -> None:
 
 def test_native_os_env_snapshot_executes(tmp_path: Path) -> None:
     # Native main installs the resolved build policy before runtime startup.
-    # Opposite ambient policies must not replace either emitted policy.
+    # Opposite ambient policies must not replace either emitted policy. A refused
+    # operation names itself and the capability that it lacks.
+    clock = "missing [time.wall] capabilities for 'time.time'\n"
     for allowed in (False, True):
         build_args = ["--no-trusted"]
         if allowed:
             build_args.extend(["--capabilities", "env.read"])
         out_path, build_env = _build_native_binary_with_env(
             tmp_path,
-            "import os\nprint(type(os.environ.copy()).__name__)\n",
+            "import os, time\n"
+            "try:\n"
+            "    time.time()\n"
+            "except PermissionError as error:\n"
+            "    print(error)\n"
+            "print(type(os.environ.copy()).__name__)\n",
             "os_env_snapshot_allowed" if allowed else "os_env_snapshot_denied",
             source_relpath="os_env_snapshot.py",
             session_id=NATIVE_BOOTSTRAP_SESSION_ID,
@@ -2568,10 +2575,10 @@ def test_native_os_env_snapshot_executes(tmp_path: Path) -> None:
         )
         if allowed:
             assert run.returncode == 0, run.stdout + run.stderr
-            assert run.stdout.strip() == "dict"
+            assert run.stdout == clock + "dict\n"
         else:
             assert run.returncode != 0, run.stdout + run.stderr
-            assert run.stdout == ""
+            assert run.stdout == clock
             assert (
                 "PermissionError: missing [env.read] capabilities for 'env.snapshot'"
                 in run.stderr
