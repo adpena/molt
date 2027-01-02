@@ -306,7 +306,9 @@ def main() -> int:
             if args.tir_reference:
                 from tests.molt_diff import tir_corpus, tir_products
 
-                products = campaign.enter_context(tir_products())
+                products = campaign.enter_context(
+                    tir_products(build_profile=args.build_profile)
+                )
                 tir_reference = campaign.enter_context(tir_corpus(products))
             summary = run_safe_fuzzer(
                 targets=targets,

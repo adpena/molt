@@ -202,11 +202,14 @@ proof_cells = ["portability.cargo-custody.linux", "portability.queue.linux", "ti
 gate_purposes = ["precheck", "exec", "measurement"]
 # Owner, 2026-12-22 and 2026-12-23: four thin slots. 2026-12-30: 80 GiB guest.
 max_workers = 4
-memory_enforcement = "guard"
+memory_enforcement = "cgroup"
 # Owner, 2026-12-30: one batch of a landing try may take 7 of the 12 CPUs.
 batch_cpus = 7
 slot_image_bytes = 48_000_000_000
 # Owner, 2026-12-31: "Yes, install both". `molt setup --install-cargo-tools`
 # installs these releases: 2026-08-19 and 2026-10-18.
 cargo_tools = { cargo-llvm-lines = "0.4.48", cargo-modules = "0.28.0" }
+# Owner, 2027-01-01: "Yes, ARM host only". `molt setup --install-miri` installs
+# the nightly of config/rust_nightly_toolchain.txt with Miri and the std source.
+install_miri = true
 proof_build_gb = 20

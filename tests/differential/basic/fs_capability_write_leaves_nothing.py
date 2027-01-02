@@ -1,5 +1,5 @@
 # MOLT_ENV: MOLT_CAPABILITIES=fs.read
-# MOLT_META: verified_subset_scope=capability_policy expect_fail=molt expect_fail_reason=requires_fs_write_capability expect_molt_returncode=0 expect_molt_stdout_sha256=199398e6a5302bdbe006912fafd123a730a7425ec5deaf0acd567b9324f2b718
+# MOLT_META: verified_subset_scope=capability_policy expect_fail=molt expect_fail_reason=requires_fs_write_capability expect_molt_returncode=0 expect_molt_stdout_sha256=199398e6a5302bdbe006912fafd123a730a7425ec5deaf0acd567b9324f2b718 expect_molt_error=none
 """Purpose: a program that may only read sees that refused writes left nothing.
 
 CPython has no capabilities and makes the changes, then removes them. Molt must

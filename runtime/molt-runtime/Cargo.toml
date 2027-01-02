@@ -257,7 +257,6 @@ memchr = "2.8"
 num-bigint = "0.5"
 num-integer = "0.1"
 num-traits = "0.2"
-libm = "0.2"
 libc = "0.2"
 # Generic codec kernels accept runtime-selected named escapes and error policies.
 # Their table dependency is real even without the public unicodedata name API.

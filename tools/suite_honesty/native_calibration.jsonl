@@ -263,7 +263,7 @@
 {"expect_molt_fail": false, "file": "tests/differential/basic/call_indirect_noncallable_deopt.py", "raw_status": "pass"}
 {"expect_molt_fail": false, "file": "tests/differential/basic/call_rebind.py", "raw_status": "pass"}
 {"expect_molt_fail": false, "file": "tests/differential/basic/call_task_trampoline.py", "raw_status": "pass"}
-{"expect_molt_fail": false, "file": "tests/differential/basic/capability_error_messages_io_net.py", "raw_status": "fail"}
+{"expect_molt_fail": true, "file": "tests/differential/basic/capability_error_messages_io_net.py", "raw_status": "fail"}
 {"expect_molt_fail": false, "file": "tests/differential/basic/cha_devirt.py", "raw_status": "pass"}
 {"expect_molt_fail": false, "file": "tests/differential/basic/class_attrs.py", "raw_status": "pass"}
 {"expect_molt_fail": false, "file": "tests/differential/basic/class_body_default_eval.py", "raw_status": "pass"}

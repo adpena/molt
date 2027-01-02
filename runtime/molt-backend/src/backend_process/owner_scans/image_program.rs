@@ -1849,13 +1849,12 @@ fn live_requirements(
 
 fn publish(
     (document, callables): (BackendIrDocument, AppCallableManifest),
-    search: &dyn ImageSearch,
+    unchanged: impl FnOnce() -> Result<(), String>,
     output: &ImageDestination,
     report: &mut Report,
     resources: &BackendResources,
     retained: Option<&LoadedBackendProduct>,
     library: Option<&Library>,
-    reads: Option<&mut Reads>,
 ) -> io::Result<()> {
     let mut staged = Vec::with_capacity(2);
     let mut final_program = FinalOutput {
@@ -1915,7 +1914,7 @@ fn publish(
         report.object = Some(artifact.output);
         staged.push((file, path, guard));
     }
-    if let Err(cause) = search.unchanged(reads) {
+    if let Err(cause) = unchanged() {
         report.refusals.push(Refusal::Changed(cause));
         return Err(io::Error::other("1 refusal gave no object"));
     }
@@ -2152,13 +2151,12 @@ pub(in crate::backend_process) fn compile_request(
                 let output = &request.output;
                 publish(
                     program,
-                    &*search,
+                    || search.unchanged(reads),
                     output,
                     &mut report,
                     resources,
                     retained,
                     library,
-                    reads,
                 )
             }))
         })

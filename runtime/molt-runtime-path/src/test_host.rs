@@ -357,24 +357,6 @@ pub extern "C" fn __molt_path_to_i64(bits: u64, out: *mut i64) -> i32 {
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn __molt_path_to_f64(bits: u64, out: *mut f64) -> i32 {
-    if out.is_null() {
-        return 0;
-    }
-    let obj = MoltObject::from_bits(bits);
-    let Some(value) = obj
-        .as_float()
-        .or_else(|| obj.as_int().map(|value| value as f64))
-    else {
-        return 0;
-    };
-    unsafe {
-        *out = value;
-    }
-    1
-}
-
 #[unsafe(export_name = molt_runtime_core::attached_symbol!("__molt_path_seq_snapshot"))]
 pub extern "C" fn __molt_path_seq_snapshot(
     context: u64,

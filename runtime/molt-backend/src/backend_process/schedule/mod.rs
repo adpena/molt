@@ -379,7 +379,7 @@ struct Toolchain {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum RuntimeStep {
-    Product(RuntimeProduct),
+    Product(Box<RuntimeProduct>),
     Provide(Provide),
 }
 
@@ -592,24 +592,7 @@ struct ToolchainIdentity {
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum BuildReply {
-    Built {
-        output: Products,
-        image: Box<ImageReport>,
-        toolchain: Box<ToolchainIdentity>,
-        /// The link that made the executable, if the request asked for one.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        link_fingerprint_sha256: Option<String>,
-        /// The line that the caller prints, if the request asked for it.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        report: Option<String>,
-        /// If the request named one.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        record: Option<RecordResult>,
-        /// Why this build did its work.
-        reuse: Reuse,
-        /// If the next equal request to this compiler does none.
-        kept: RecordResult,
-    },
+    Built(Box<Built>),
     Refused {
         #[serde(serialize_with = "with_text")]
         refusals: Vec<BuildRefusal>,
@@ -629,6 +612,26 @@ enum BuildReply {
     /// The reply of the build that made the files, which no input changed since.
     #[serde(untagged)]
     Unchanged(serde_json::Map<String, serde_json::Value>),
+}
+
+#[derive(Serialize)]
+struct Built {
+    output: Products,
+    image: Box<ImageReport>,
+    toolchain: Box<ToolchainIdentity>,
+    /// The link that made the executable, if the request asked for one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link_fingerprint_sha256: Option<String>,
+    /// The line that the caller prints, if the request asked for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    report: Option<String>,
+    /// If the request named one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    record: Option<RecordResult>,
+    /// Why this build did its work.
+    reuse: Reuse,
+    /// If the next equal request to this compiler does none.
+    kept: RecordResult,
 }
 
 /// If an earlier build did the work of this one.
@@ -1249,7 +1252,7 @@ fn build(
                 reads.file(capture);
                 reads.step(record.clone());
             }
-            let mut reply = BuildReply::Built {
+            let mut reply = BuildReply::Built(Box::new(Built {
                 output,
                 link_fingerprint_sha256: image.object.as_ref().map(|object| {
                     link.fingerprint(&object.sha256, &source_digests, library.as_ref())
@@ -1260,7 +1263,7 @@ fn build(
                 record: None,
                 reuse: Reuse::Miss(unanswered),
                 kept: RecordResult::Written,
-            };
+            }));
             let line = Line {
                 reply: &reply,
                 notes,
@@ -1268,13 +1271,13 @@ fn build(
             let text = serde_json::to_string(&line).expect("a reply is JSON");
             // The program is complete, so its build did not fail.
             let written = write_record(&own, &request.cwd, reads, &products, Some(text), &warnings);
-            if let BuildReply::Built {
-                report,
-                record,
-                kept,
-                ..
-            } = &mut reply
-            {
+            if let BuildReply::Built(built) = &mut reply {
+                let Built {
+                    report,
+                    record,
+                    kept,
+                    ..
+                } = &mut **built;
                 *kept = RecordResult::of(written);
                 *record = request.record.as_ref().map(|record| match kept {
                     RecordResult::Written => {
@@ -1525,7 +1528,7 @@ impl Toolchain {
             return Err(io::Error::other("the receipt of the runtime step has no runtime").into());
         };
         Ok(Provided::Step {
-            product: Box::new(product),
+            product,
             capture,
             record: provided.record,
         })

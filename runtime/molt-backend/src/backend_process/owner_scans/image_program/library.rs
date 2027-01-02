@@ -215,7 +215,7 @@ impl Library {
             && module.sha256 == *unit.sha256
             && module.is_package == unit.is_package
             && module.builtin == unit.builtin)
-            .then(|| module.body.as_ref())
+            .then_some(module.body.as_ref())
     }
 }
 
@@ -389,10 +389,10 @@ pub(in crate::backend_process) fn write_library(
                     file,
                     ..
                 } => Some(Unit {
-                    name: *name,
-                    found: *name,
+                    name,
+                    found: name,
                     id,
-                    source: &**source,
+                    source,
                     sha256,
                     file,
                     stdlib,
@@ -490,7 +490,7 @@ fn join_final_tir(members: &[FinalMember], output: Option<&PathBuf>) -> io::Resu
             FinalMember::File(program) => (Some(program), &[][..]),
             FinalMember::Digests { rows, .. } => (None, &rows[..]),
         };
-        let program = program.into_iter().flat_map(FinalProgram::rows);
+        let program = program.into_iter().flat_map(|program| program.rows());
         // The digest of a program has that of each body, and no byte of one.
         let digests = digests.iter().map(|&(entry, sha256)| FinalRow {
             entry,
@@ -507,7 +507,7 @@ fn join_final_tir(members: &[FinalMember], output: Option<&PathBuf>) -> io::Resu
 enum FinalMember {
     /// The system holds the bodies as pages of this file, and this process holds
     /// none.
-    File(FinalProgram),
+    File(Box<FinalProgram>),
     /// No judge asked for the bodies, so the file of the member is gone.
     Digests {
         target_plan: String,
@@ -659,7 +659,7 @@ fn member(
                     std::fs::write(object, bytes)?;
                     // A host can refuse to remove a mapped file, so the map ends first.
                     let final_tir = if keep_final_tir {
-                        FinalMember::File(final_tir)
+                        FinalMember::File(Box::new(final_tir))
                     } else {
                         let FinalProgram {
                             target_plan,

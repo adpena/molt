@@ -266,16 +266,6 @@
         }
       }
     },
-    "tests/differential/basic/capability_error_messages_io_net.py": {
-      "dimensions": {
-        "native": {
-          "evidence": "calibrated-run 2026-06-05 native@3.14 (raw 'fail'); confirmed in clean isolated re-run",
-          "root_cause": "CPython error-message text parity gap (3.12/3.13/3.14 phrasing)",
-          "status": "fail",
-          "tracking": "error-message-parity"
-        }
-      }
-    },
     "tests/differential/basic/class_no_init_args.py": {
       "dimensions": {
         "native": {

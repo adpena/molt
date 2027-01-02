@@ -800,6 +800,10 @@ def _dispatch_entrypoint_command(
         return report_farm_tools(
             args.command, "cargo_tools", args.cargo_tools, args.json
         )
+    if args.command in ("setup", "doctor") and args.miri is not None:
+        from molt.cli.setup_readiness import report_farm_tools
+
+        return report_farm_tools(args.command, "miri", args.miri, args.json)
     if args.command == "setup":
         from molt.cli.setup_readiness import setup
 

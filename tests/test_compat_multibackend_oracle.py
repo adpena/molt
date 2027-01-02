@@ -22,9 +22,11 @@ from __future__ import annotations
 
 import inspect
 import builtins
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import fields, replace
 import hashlib
+import json
 import multiprocessing
 import os
 import signal
@@ -33,6 +35,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal, NamedTuple
 
 import pytest
 from molt.target_python import TargetPythonVersion, _parse_target_python_version
@@ -44,7 +47,7 @@ for _p in (str(_REPO_ROOT), str(_REPO_ROOT / "tests"), str(_REPO_ROOT / "src")):
 
 import molt_diff  # noqa: E402
 from tools.compat import backends as compat_backends  # noqa: E402
-from tools.compat import diff_output_layout  # noqa: E402
+from tools.compat import diff_output_layout, image_route  # noqa: E402
 from tools import memory_guard  # noqa: E402
 from tests.process_guard_common import HUNG_CHILD_SOURCE  # noqa: E402
 
@@ -874,6 +877,15 @@ def test_requested_differential_receipt_cannot_fail_silently(
 # ---------------------------------------------------------------------------
 # Direct tests of the divergence helper
 # ---------------------------------------------------------------------------
+
+
+# A mark whose ending no outcome of these tests has.
+_SEMANTIC_GAP = (
+    "# MOLT_META: expect_fail=molt expect_fail_reason=semantic_gap "
+    "expect_molt_error=none expect_molt_returncode=3 expect_molt_stdout_sha256="
+    + hashlib.sha256(b"").hexdigest()
+    + "\nprint(42)\n"
+)
 
 
 def _outcome(stdout, rc=0, stderr=""):
@@ -1759,7 +1771,7 @@ def test_timeout_cannot_be_xfailed_even_with_other_backend_divergence(
     backend, fake_test_file, install_fake_registry, monkeypatch
 ):
     fake_test_file.write_text(
-        "# MOLT_META: expect_fail=molt expect_fail_reason=semantic_gap\nprint(42)\n",
+        _SEMANTIC_GAP,
         encoding="utf-8",
     )
     targets = ("native", "wasm", "llvm")
@@ -1809,7 +1821,7 @@ def test_missing_target_is_not_pass_or_expected_semantic_failure(
     native_output, fake_test_file, install_fake_registry, monkeypatch
 ):
     fake_test_file.write_text(
-        "# MOLT_META: expect_fail=molt expect_fail_reason=semantic_gap\nprint(42)\n",
+        _SEMANTIC_GAP,
         encoding="utf-8",
     )
     registry, _ = install_fake_registry(
@@ -1836,7 +1848,7 @@ def test_cpython_timeout_cannot_become_semantic_parity(
     fake_test_file, install_fake_registry, monkeypatch
 ):
     fake_test_file.write_text(
-        "# MOLT_META: expect_fail=molt expect_fail_reason=semantic_gap\nprint(42)\n",
+        _SEMANTIC_GAP,
         encoding="utf-8",
     )
     registry, native_contexts = install_fake_registry(
@@ -1924,7 +1936,7 @@ def test_infrastructure_failure_is_not_semantic_or_oom_evidence(
     backend, build_failed, fake_test_file, install_fake_registry, monkeypatch, capsys
 ):
     fake_test_file.write_text(
-        "# MOLT_META: expect_fail=molt expect_fail_reason=semantic_gap\nprint(42)\n",
+        _SEMANTIC_GAP,
         encoding="utf-8",
     )
     targets = ("native", "wasm", "llvm")
@@ -1960,7 +1972,7 @@ def test_guest_cleanup_failure_cannot_be_hidden_by_xfail(
     backend, fake_test_file, install_fake_registry, monkeypatch, tmp_path
 ):
     fake_test_file.write_text(
-        "# MOLT_META: expect_fail=molt expect_fail_reason=semantic_gap\nprint(42)\n",
+        _SEMANTIC_GAP,
         encoding="utf-8",
     )
     lease = SimpleNamespace(
@@ -2386,7 +2398,7 @@ def test_operator_signal_stops_case_before_semantic_overlay_or_next_backend(
     backend, build_failed, fake_test_file, install_fake_registry, monkeypatch
 ):
     fake_test_file.write_text(
-        "# MOLT_META: expect_fail=molt expect_fail_reason=semantic_gap\nprint(42)\n",
+        _SEMANTIC_GAP,
         encoding="utf-8",
     )
     interrupted = compat_backends.BackendResult(
@@ -2635,7 +2647,7 @@ def test_native_child_failure_is_reported_once_without_recovery(
 
 _PINNED_SIGPIPE = (
     "# MOLT_META: expect_fail=molt expect_fail_reason=sigpipe_default_disposition "
-    "expect_molt_returncode=-13 expect_molt_stdout_sha256="
+    "expect_molt_error=none expect_molt_returncode=-13 expect_molt_stdout_sha256="
     + hashlib.sha256(b"").hexdigest()
     + "\nprint(42)\n"
 )
@@ -2686,7 +2698,7 @@ def test_closed_stderr_start_with_the_keeper_bug_in_the_jit_tier_fails(
     # closed_stderr_start.py if the JIT child refused to start (v3: exit 125).
     source = (
         "# MOLT_META: expect_fail=molt expect_fail_reason=closed_stderr_reused_by_runtime"
-        " expect_molt_returncode=0 expect_molt_stdout_sha256="
+        " expect_molt_error=none expect_molt_returncode=0 expect_molt_stdout_sha256="
         + hashlib.sha256(b"rc 0\nchild ran, stderr open\n").hexdigest()
         + "\nprint(42)\n"
     )
@@ -2716,26 +2728,29 @@ def test_twins_that_end_the_pinned_way_are_the_expected_failure(
     assert (record["resolved_status"], record["reason_tag"]) == ("pass", "xfail")
 
 
-@pytest.mark.parametrize("targets", [("native", "jit"), ("native",)])
-def test_an_expected_failure_needs_a_pin_only_under_exact_twins(
-    targets, fake_test_file, install_fake_registry
-):
-    fake_test_file.write_text(
-        "# MOLT_META: expect_fail=molt expect_fail_reason=semantic_gap\nprint(42)\n",
-        encoding="utf-8",
-    )
-    failing = compat_backends.BackendResult("", "", -13)
+@pytest.mark.parametrize(
+    "stdout, stderr, returncode, tag",
+    [
+        ("", "", -11, "pinned_outcome_mismatch"),
+        ("", "ImportError: gone", -13, "pinned_outcome_mismatch"),
+        ("BrokenPipeError\n", "", 0, "xpass"),
+    ],
+)
+def test_a_mark_accepts_no_other_ending_of_one_backend(
+    stdout: str,
+    stderr: str,
+    returncode: int,
+    tag: str,
+    fake_test_file: Path,
+    install_fake_registry: _InstallOracle,
+) -> None:
+    fake_test_file.write_text(_PINNED_SIGPIPE, encoding="utf-8")
     install_fake_registry(
-        {name: failing for name in targets}, cpython=("BrokenPipeError\n", "", 0)
+        {"native": compat_backends.BackendResult(stdout, stderr, returncode)},
+        compat_backends.BackendResult("BrokenPipeError\n", "", 0),
     )
-    record = _diff(fake_test_file, targets=targets)
-    if len(targets) == 2:
-        assert (record["resolved_status"], record["reason_tag"]) == (
-            "fail",
-            "unpinned_expected_failure",
-        )
-    else:
-        assert (record["resolved_status"], record["reason_tag"]) == ("pass", "xfail")
+    record = _diff(fake_test_file)
+    assert (record["resolved_status"], record["reason_tag"]) == ("fail", tag)
 
 
 def test_a_divergence_between_any_backends_cannot_be_xfailed(
@@ -2744,7 +2759,7 @@ def test_a_divergence_between_any_backends_cannot_be_xfailed(
     # As a timeout cannot (test_timeout_cannot_be_xfailed_...): two backends
     # that disagree are never the expected Molt-versus-CPython gap.
     fake_test_file.write_text(
-        "# MOLT_META: expect_fail=molt expect_fail_reason=semantic_gap\nprint(42)\n",
+        _SEMANTIC_GAP,
         encoding="utf-8",
     )
     install_fake_registry(
@@ -2774,3 +2789,201 @@ def test_twins_with_the_pinned_status_but_other_output_fail(
     )
     assert record["resolved_status"] == "fail"
     assert record["reason_tag"] == "pinned_outcome_mismatch"
+
+
+def _reply(status: str, **facts: object) -> str:
+    image = {"reached": "published", "modules": 1, "late_tir": {"digest": ""}}
+    return json.dumps({"status": status, "image": image, **facts})
+
+
+def _rejects(message: str) -> str:
+    """A reply that rejects the source with this SyntaxError."""
+    source = {
+        "codegen_refusal": None,
+        "diagnostic": {"kind": "other", "message": message},
+    }
+    refusal = {"kind": "entry_source", "text": message, "detail": source}
+    return _reply(
+        "refused",
+        refusals=[{"kind": "image", "detail": None}],
+        image={"reached": "admit", "modules": 1, "refusals": [refusal]},
+    )
+
+
+_BUILT = _reply("built")
+_GAP = _reply("refused", refusals=[{"kind": "gap", "text": "SyntaxError: bad"}])
+_FAULT = "no request\nSyntaxError: bad"
+_NO_MEMORY = "memory allocation of 8 bytes failed"
+_FAILED = _reply("failed", stage="request", error=_FAULT, faults=[], refusals=[])
+_RAN = _outcome("42\n")
+_TIMED = replace(_RAN, returncode=124, timed_out=True)
+_KILLED = replace(_RAN, returncode=130, guard_signal=signal.SIGINT)
+_BIG = replace(_RAN, returncode=137, rss_limit_exceeded=True)
+_STOPPED = _infrastructure_outcome()
+_SYNTAX = replace(_RAN, stdout=None, stderr=_FAULT, returncode=1, build_failed=True)
+_SYNTAX = replace(_SYNTAX, child_stderr=_FAULT)
+
+
+class _ImageCase(NamedTuple):
+    """One program of an image run, its end and its status."""
+
+    end: str
+    status: str
+    compiler: compat_backends.BackendResult = _outcome(_BUILT)
+    guest: compat_backends.BackendResult = _RAN
+    cpython: compat_backends.BackendResult = _RAN
+    source: str = ""
+    # The judge runs, and it gives no answer.
+    judged: bool = False
+    # When the time of the program ran out.
+    spent: Literal["", "before CPython", "after CPython"] = ""
+    # The compiler writes the files of the request. None: if it built.
+    writes: bool | None = None
+
+
+_IMAGE_CASES = [
+    _ImageCase("equal", "pass"),
+    _ImageCase("different", "fail", guest=_outcome("41\n")),
+    _ImageCase("guest_crash", "fail", guest=_outcome("", -11)),
+    _ImageCase("guest_timeout", "fail", guest=_TIMED),
+    _ImageCase("memory", "oom", guest=_BIG),
+    _ImageCase("interrupted", "uncalibrated", guest=_KILLED),
+    _ImageCase("infrastructure", "uncalibrated", guest=_STOPPED),
+    _ImageCase("not_compared", "uncalibrated", judged=True),
+    # Both reject the source. Their errors agree, or differ.
+    _ImageCase(
+        "source_rejected", "pass", _outcome(_rejects("bad"), 1), cpython=_SYNTAX
+    ),
+    _ImageCase("different", "fail", _outcome(_rejects("worse"), 1), cpython=_SYNTAX),
+    _ImageCase("refused", "uncalibrated", _outcome(_rejects("bad"), 1)),
+    # Molt refuses a part of its own subset, and CPython the source.
+    _ImageCase("refused", "uncalibrated", _outcome(_GAP, 1), cpython=_SYNTAX),
+    # A fault is no rejection, whatever its text says.
+    _ImageCase("failed", "uncalibrated", _outcome(_FAILED, 2), cpython=_SYNTAX),
+    _ImageCase(
+        "invalid_reply", "uncalibrated", _outcome("", 2, _FAULT), cpython=_SYNTAX
+    ),
+    _ImageCase(
+        "build_crash", "uncalibrated", _outcome("", 101, _FAULT), cpython=_SYNTAX
+    ),
+    _ImageCase("build_timeout", "fail", _TIMED),
+    _ImageCase("memory", "oom", _outcome("", 101, _NO_MEMORY)),
+    _ImageCase("memory", "oom", _BIG),
+    _ImageCase("interrupted", "uncalibrated", _KILLED),
+    _ImageCase(
+        "unsupported", "uncalibrated", source="# MOLT_META: include_modules=json\n"
+    ),
+    _ImageCase("skipped", "skip", source="# MOLT_META: backends=wasm\n"),
+    _ImageCase("item_timeout", "fail", spent="before CPython"),
+    _ImageCase("item_timeout", "fail", spent="after CPython"),
+    # CPython gave no answer about the program, or the run around it failed.
+    _ImageCase("no_oracle", "uncalibrated", cpython=_outcome("", 1)),
+    _ImageCase("no_oracle", "uncalibrated", cpython=_TIMED),
+    _ImageCase("memory", "oom", cpython=_BIG),
+    _ImageCase("interrupted", "uncalibrated", cpython=_KILLED),
+    _ImageCase("infrastructure", "uncalibrated", cpython=_STOPPED),
+    _ImageCase(
+        "expected_failure", "pass", guest=_outcome("", -13), source=_PINNED_SIGPIPE
+    ),
+    # A marked program that agrees with CPython, which exits 3.
+    _ImageCase(
+        "unexpected_pass",
+        "fail",
+        guest=_outcome("42\n", 3),
+        cpython=_outcome("42\n", 3),
+        source=_PINNED_SIGPIPE,
+    ),
+    # The mark names another ending, and no mark covers a refusal.
+    _ImageCase("different", "fail", guest=_outcome("", 1), source=_PINNED_SIGPIPE),
+    _ImageCase(
+        "refused",
+        "uncalibrated",
+        _outcome(_rejects("bad"), 1),
+        source=_PINNED_SIGPIPE,
+    ),
+]
+
+# The exit status and the files of a build against its reply. The compiler
+# exits with 0, 1 and 2 only.
+_REPLY_CASES = [
+    _ImageCase("invalid_reply", "uncalibrated", _outcome(reply, code), writes=writes)
+    for reply, code, writes in (
+        (_BUILT, 0, False),
+        (_BUILT, 1, True),
+        (_rejects("bad"), 1, True),
+        (_rejects("bad"), 2, False),
+        (_FAILED, 1, False),
+        (_FAILED, 2, True),
+        ("no reply", 0, False),
+    )
+]
+_REPLY_CASES.append(_ImageCase("build_crash", "uncalibrated", _outcome(_FAILED, 3)))
+
+
+def _image_record(
+    path: Path, case: _ImageCase, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, object]:
+    """The record of one program from the real image route, with a compiler and
+    a guest that answer as the case says."""
+    path.write_text(case.source + "print(42)\n", encoding="utf-8")
+
+    def run(
+        command: list[str], *, phase: str, stdin: bytes = b"", **_: object
+    ) -> compat_backends.BackendResult:
+        if phase != "build":
+            return case.guest
+        output = json.loads(stdin)["output"]
+        writes = case.writes
+        if case.compiler.stdout == _BUILT if writes is None else writes:
+            for name in (output["executable"], *(output["rows"] or {}).values()):
+                Path(name).touch()
+        return case.compiler
+
+    monkeypatch.setattr(compat_backends, "_guarded_run", run)
+    toolchain = image_route.Toolchain(path, "molt-backend", {})
+    toolchains = defaultdict(lambda: toolchain)
+    corpus = compat_backends.ImageCorpus(toolchains)
+    if case.judged:
+        corpus = compat_backends.TirCorpus(toolchains, lambda request, limit: {})
+    if not case.spent:
+        return _diff(path, image_corpus=corpus)
+    clock = SimpleNamespace(now=10.0 if case.spent == "before CPython" else 0.0)
+
+    def run_cpython(*_: object, **__: object) -> compat_backends.BackendResult:
+        clock.now = 10.0
+        return case.cpython
+
+    monkeypatch.setattr(molt_diff, "run_cpython", run_cpython)
+    monotonic = SimpleNamespace(monotonic=lambda: clock.now)
+    monkeypatch.setattr(compat_backends, "time", monotonic)
+    policy = compat_backends.TimeoutPolicy.from_environment({})
+    budget = compat_backends.ItemBudget(policy, 10.0)
+    return _diff(path, image_corpus=corpus, item_budget=budget)
+
+
+@pytest.mark.parametrize("case", _IMAGE_CASES + _REPLY_CASES)
+def test_the_end_of_an_image_program_is_its_verdict(
+    case: _ImageCase,
+    fake_test_file: Path,
+    install_fake_registry: _InstallOracle,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_fake_registry({"native": _RAN}, case.cpython)
+    record = _image_record(fake_test_file, case, monkeypatch)
+    observed = record["image"]
+    assert isinstance(observed, image_route.ImageObservation)
+    found = (observed.end.value, record["resolved_status"])
+    assert found == (case.end, case.status)
+    # The raw row feeds the honesty count. Only an answer can be a pass there.
+    assert record["raw_status"] != "pass" or observed.end in (
+        "equal",
+        "source_rejected",
+        "unexpected_pass",
+    )
+
+
+def test_each_image_end_has_a_case() -> None:
+    # Only a campaign that stops early gives the last one.
+    last = image_route.ImageEnd.NOT_RUN
+    assert last.status == "not_run"
+    assert {case.end for case in _IMAGE_CASES} == set(image_route.ImageEnd) - {last}
