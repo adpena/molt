@@ -328,6 +328,18 @@ impl CapabilityRequest {
         }
     }
 
+    /// For the stages after the causes of the sources. A lost one has a cause, which
+    /// ends the build before them, so none of them can take it for "nobody asks".
+    fn asked(&self) -> io::Result<Option<&Capabilities>> {
+        match self {
+            Self::Unasked => Ok(None),
+            Self::Given(capabilities) => Ok(Some(capabilities)),
+            Self::Lost => Err(io::Error::other(
+                "the capabilities are lost and no cause names them",
+            )),
+        }
+    }
+
     /// A text names a manifest if a file is there, or if it can only be a path: no
     /// name of a capability has a separator. `owner` has the text.
     fn named(text: &str, base: &Path, owner: InputOwner, inputs: &mut Inputs) -> Self {
@@ -1216,10 +1228,12 @@ fn build(
         let error = "an input is absent and no cause names it";
         return Err(BuildReply::failed(Stage::Sources, error));
     };
+    let capabilities = (settings.capabilities.asked())
+        .map_err(|error| BuildReply::failed(Stage::Sources, error))?;
     ended(&mut progress, StageEnd::Sources, None);
     *stage = Stage::Toolchain;
     let provided = toolchain
-        .bind(&settings, resources)
+        .bind(&settings, capabilities, resources)
         .map_err(BuildReply::unprovided)?;
     // The source form holds each body before TIR, and the library has none of
     // those. The final form is of the program that a build without rows makes.
@@ -1248,7 +1262,7 @@ fn build(
         let RuntimeStep::Provide(step) = &toolchain.runtime else {
             return Err(io::Error::other("the toolchain receipt has one runtime"));
         };
-        let receipt = toolchain.provide(step, profile, &settings.capabilities);
+        let receipt = toolchain.provide(step, profile, capabilities);
         let receipt = receipt.map_err(|error| {
             unprovided = Some(error);
             io::Error::other("the runtime step gave no runtime")
@@ -1501,8 +1515,12 @@ impl Toolchain {
             .stdlib_profile
             .filter(|requested| is_fixed && *requested != receipt)
             .map(|requested| BuildFault::Profile { requested, receipt });
-        let is_given = matches!(settings.capabilities, CapabilityRequest::Given(_));
-        let capabilities = (is_fixed && is_given).then_some(BuildFault::FixedCapabilities);
+        let capabilities = match settings.capabilities {
+            CapabilityRequest::Given(_) if is_fixed => Some(BuildFault::FixedCapabilities),
+            CapabilityRequest::Given(_) | CapabilityRequest::Unasked => None,
+            // The cause of the loss is a fault or a refusal of this build.
+            CapabilityRequest::Lost => None,
+        };
         build.into_iter().chain(stdlib).chain(capabilities)
     }
 
@@ -1512,6 +1530,7 @@ impl Toolchain {
     fn bind(
         &self,
         settings: &config::Settings<'_>,
+        capabilities: Option<&Capabilities>,
         resources: &mut BackendResources,
     ) -> Result<Option<Provided<'_>>, StepError> {
         // The receipt selects the code generator, and no caller's environment.
@@ -1521,7 +1540,7 @@ impl Toolchain {
         let provided = match &self.runtime {
             RuntimeStep::Product(product) => Provided::Ready(product),
             RuntimeStep::Provide(_) if profile == StdlibProfile::Auto => return Ok(None),
-            RuntimeStep::Provide(step) => self.provide(step, profile, &settings.capabilities)?,
+            RuntimeStep::Provide(step) => self.provide(step, profile, capabilities)?,
         };
         // Code generation admits this file against its digest.
         let Callables { path, sha256 } = &provided.product().callables;
@@ -1552,16 +1571,8 @@ impl Toolchain {
         &self,
         Provide { ready, command }: &'a Provide,
         profile: StdlibProfile,
-        capabilities: &CapabilityRequest,
+        capabilities: Option<&Capabilities>,
     ) -> Result<Provided<'a>, StepError> {
-        let capabilities = match capabilities {
-            CapabilityRequest::Unasked => None,
-            CapabilityRequest::Given(capabilities) => Some(capabilities),
-            CapabilityRequest::Lost => {
-                let error = "the capabilities are lost and no cause names them";
-                return Err(io::Error::other(error).into());
-            }
-        };
         if capabilities.is_none()
             && let Some(product) = ready.get(&profile)
         {

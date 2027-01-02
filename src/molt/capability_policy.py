@@ -23,7 +23,7 @@ from typing import Any, TypeAlias, cast
 from molt._host_capabilities_generated import CAPABILITY_PROFILES
 
 CAPABILITY_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
-CapabilityInput: TypeAlias = str | list[str] | dict[str, Any]
+CapabilityInput: TypeAlias = str | list[str] | dict[str, object]
 
 
 @dataclass(frozen=True, slots=True)

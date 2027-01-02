@@ -139,26 +139,41 @@ fn stable_sha256(path: &Path, current: &StatToken, buffer: &mut Vec<u8>) -> Opti
     .then(|| digest.finalize().into())
 }
 
+/// Why no record can have a table of paths.
+#[derive(Debug)]
+pub(super) enum PathRefusal {
+    /// The path of this node breaks a rule of its own.
+    Path(usize),
+    /// Each path holds, and their lengths add up to more than [`MAX_PATH_BYTES`].
+    Sum,
+}
+
+/// The bytes of all paths that a reader expands.
+pub(super) const MAX_PATH_BYTES: usize = MAX_BUILD_RECORD_BYTES as usize * 4;
+
 /// Validate the entire parent-before-child table and its expansion limits
 /// before consulting the filesystem. Only a demanded path needs its bytes. The
-/// writer asks here too, so no record has a path that a reader refuses. The error
-/// is the first node that breaks a rule.
-pub(super) fn path_lengths(nodes: &[PathNode]) -> Result<Vec<u16>, usize> {
-    let mut lengths = Vec::with_capacity(nodes.len());
+/// writer asks here too, so no record has a path that a reader refuses.
+pub(super) fn path_lengths(nodes: &[PathNode]) -> Result<Vec<u16>, PathRefusal> {
+    let mut lengths: Vec<u16> = Vec::with_capacity(nodes.len());
     let mut total = 0;
     for (index, node) in nodes.iter().enumerate() {
         if node.name.iter().any(|&byte| byte == 0 || byte == b'/') {
-            return Err(index);
+            return Err(PathRefusal::Path(index));
         }
         let mut len = node.name.len();
         if node.parent != NO_PATH {
-            len += usize::from(*lengths.get(node.parent as usize).ok_or(index)?) + 1;
+            let parent = lengths.get(node.parent as usize);
+            len += usize::from(*parent.ok_or(PathRefusal::Path(index))?) + 1;
+        }
+        if len >= libc::PATH_MAX as usize {
+            return Err(PathRefusal::Path(index));
         }
         total += len;
-        if len >= libc::PATH_MAX as usize || total > MAX_BUILD_RECORD_BYTES as usize * 4 {
-            return Err(index);
+        if total > MAX_PATH_BYTES {
+            return Err(PathRefusal::Sum);
         }
-        lengths.push(u16::try_from(len).map_err(|_| index)?);
+        lengths.push(u16::try_from(len).map_err(|_| PathRefusal::Path(index))?);
     }
     Ok(lengths)
 }

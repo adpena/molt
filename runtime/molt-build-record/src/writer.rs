@@ -50,6 +50,8 @@ pub enum Unrecorded {
     Size,
     /// The reader takes no path of this length.
     Path(#[serde(serialize_with = "path_text")] PathBuf),
+    /// The reader takes no paths of this length in sum.
+    Paths,
     /// The host has no port of the record's checks (HF-1040).
     Platform,
     /// The host did not take the file of the record.
@@ -84,6 +86,7 @@ impl std::fmt::Display for Unrecorded {
                 "the record has more than {MAX_BUILD_RECORD_BYTES} bytes"
             ),
             Self::Path(path) => write!(out, "a record cannot hold the path {}", path.display()),
+            Self::Paths => write!(out, "the paths of the record have too many bytes in sum"),
             Self::Platform => write!(out, "this host has no check of a record (HF-1040)"),
             Self::Write(error) => write!(out, "cannot write the record: {error}"),
         }
@@ -442,7 +445,7 @@ mod encoding {
 
     use serde_bytes::{ByteArray, ByteBuf};
 
-    use super::super::reader::{EntryNames, now_ns, open_record, path_lengths};
+    use super::super::reader::{EntryNames, PathRefusal, now_ns, open_record, path_lengths};
     use super::super::realpath::{ProbeMemo, ProbeOutcome, resolved_probe};
     use super::super::schema_generated::{
         BuildRecord, DirectoryRow, FileRow, FileValidation, ListingRow, NO_PATH, PathNode,
@@ -575,8 +578,10 @@ mod encoding {
         unique(&mut rows.directories, |row| row.path);
         unique(&mut rows.probes, |row| row.path);
         unique(&mut rows.listings, |row| row.path);
-        path_lengths(&rows.paths.nodes)
-            .map_err(|index| Unrecorded::Path(rows.paths.path(index)))?;
+        path_lengths(&rows.paths.nodes).map_err(|refusal| match refusal {
+            PathRefusal::Path(index) => Unrecorded::Path(rows.paths.path(index)),
+            PathRefusal::Sum => Unrecorded::Paths,
+        })?;
         let record = BuildRecord {
             schema_digest: ByteArray::new(SCHEMA_DIGEST),
             key: ByteArray::new(*key),
@@ -757,18 +762,28 @@ fn a_file_keeps_the_token_of_its_read_and_a_new_one_proves_nothing() {
 #[test]
 fn a_record_has_no_path_that_its_reader_refuses() {
     let limit = libc::PATH_MAX as usize;
-    let encode = |length: usize| {
-        let path = Path::new("/").join("a".repeat(length - 1));
+    let encode = |paths: &[PathBuf]| {
         let mut reads = Reads::default();
-        reads.lookup(&path, false, Found::Absent);
+        for path in paths {
+            reads.lookup(path, false, Found::Absent);
+        }
         let product = Product {
             path: PathBuf::from("/out"),
             token: generation(Path::new("/")),
         };
-        let encoded = reads.encode(&[0; 32], Path::new("/"), &[product], None, &[]);
-        (path, encoded)
+        reads.encode(&[0; 32], Path::new("/"), &[product], None, &[])
     };
-    assert!(encode(limit - 1).1.is_ok());
-    let (path, encoded) = encode(limit);
-    assert!(matches!(encoded, Err(Unrecorded::Path(named)) if named == path));
+    let path = |length: usize| Path::new("/").join("a".repeat(length - 1));
+    assert!(encode(&[path(limit - 1)]).is_ok());
+    let long = path(limit);
+    let encoded = encode(std::slice::from_ref(&long));
+    assert!(matches!(encoded, Err(Unrecorded::Path(named)) if named == long));
+    // Each of these is good, and the sum is not.
+    let directory = path(limit - 10);
+    let count = super::reader::MAX_PATH_BYTES / (limit - 10) + 1;
+    let many: Vec<_> = (0..count)
+        .map(|index| directory.join(format!("{index:06}")))
+        .collect();
+    assert!(encode(&many[..1]).is_ok());
+    assert!(matches!(encode(&many), Err(Unrecorded::Paths)));
 }

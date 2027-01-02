@@ -259,6 +259,7 @@ mod tests {
 
     /// The linker opens the archive by its path, so only a check after it can say
     /// that the program has the archive of its facts.
+    /// Two writes can have one time stamp, so the script writes another size.
     #[cfg(unix)]
     #[test]
     fn an_archive_that_changes_during_the_link_makes_no_program() {
@@ -284,7 +285,9 @@ mod tests {
             link.run(&program, &[], Some(&library), &mut Reads::default())
         };
         run("test -f \"$2\"").unwrap();
-        let error = run("printf mambers > \"$2\"").unwrap_err().to_string();
+        let error = run("printf other-members > \"$2\"")
+            .unwrap_err()
+            .to_string();
         assert_eq!(error, "the library changed before its link");
     }
 
