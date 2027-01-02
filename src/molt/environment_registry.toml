@@ -3925,6 +3925,14 @@ owner = "runtime/molt-runtime/src/wasm_abi_exports.rs"
 summary = "A cargo unit test in wasm_abi_exports.rs sets it to 1 when it re-executes its own test binary, and the child, seeing exactly 1, runs the cold resource-denial scratch allocation path; a person never sets it."
 
 [[variable]]
+name = "MOLT_TEST_C_ARCHIVE"
+audience = "internal"
+kind = "string"
+default = ""
+owner = "runtime/molt-runtime/build.rs"
+summary = "The archive of the pinned C modules, then one initializer symbol on each line, that the test image of molt-runtime links. tests/molt_diff.py sets it for the build of the TIR judge; a person never sets it."
+
+[[variable]]
 name = "MOLT_TEST_SCRIPT_OUTER_GUARD_REEXEC"
 audience = "internal"
 kind = "path"

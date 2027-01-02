@@ -178,7 +178,9 @@ stops the admission of programs.
 one call of `molt-backend --build`. The call writes the TIR that the judge
 reads and links the guest that runs. The final TIR is the one that the object
 of the guest is made from. The gates build with a `dev` compiler, whose debug
-assertions check the pass contracts on each program. No Python stage
+assertions check the pass contracts on each program. The judge links the
+pinned C modules of the toolchain and calls their initializers, as the guest
+does. A judge without one of them names its symbol and refuses. No Python stage
 lowers a program, and no other compiler builds the guest. This mode is native
 only.
 

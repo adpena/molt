@@ -13,8 +13,8 @@ use molt_source_capture::host::Kind;
 
 use super::config::Settings;
 use super::{
-    BuildFault, BuildNote, BuildRefusal, BuildRequest, Entry, InputOwner, Inputs, Sdk, Source,
-    TargetPython, wire,
+    BuildFault, BuildNote, BuildRefusal, BuildRequest, CModules, Entry, InputOwner, Inputs, Sdk,
+    Source, TargetPython, wire,
 };
 
 /// The user's part of the search, and the entry.
@@ -264,6 +264,7 @@ impl Roots {
     pub(super) fn filesystem(
         &self,
         python: &TargetPython,
+        c_modules: Option<&CModules>,
         sdk: &Sdk,
     ) -> io::Result<wire::ProgramFilesystemInputs> {
         use wire::ProgramRootKind::{Alias, External, Program, Search, Stdlib, Upstream};
@@ -326,7 +327,10 @@ impl Roots {
             explicit_roots: Vec::new(),
             core_roots: Vec::new(),
             spawn_root: None,
-            providers: Vec::new(),
+            providers: c_modules
+                .into_iter()
+                .flat_map(CModules::providers)
+                .collect(),
             canonical_imports: true,
             // The compiler's parser is the authority. No one else diagnoses.
             diagnostic_authority: vec![0; 32],
