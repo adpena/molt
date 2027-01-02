@@ -19,6 +19,7 @@ import threading
 import time
 from collections.abc import (
     Callable,
+    Collection,
     Generator,
     Iterable,
     Iterator,
@@ -3543,11 +3544,21 @@ def _compat_backend_registry() -> dict[str, compat_backends.BackendAdapter]:
     return _COMPAT_BACKEND_REGISTRY
 
 
-def build_tir_reference() -> Path:
-    """Select the exact runtime libtest image once for the whole campaign."""
+def build_tir_reference(c_archives: Collection[image_route.CArchive] = ()) -> Path:
+    """Select the exact runtime libtest image once for the whole campaign.
+
+    The image links the C modules of the toolchains, so it calls the objects
+    that a guest links."""
     from tools import run_runtime_test_gate as gate
     from tools.runtime_test_gate_plan import argument_parser
 
+    environment = dict(os.environ)
+    if c_archives:
+        # One image holds one definition of each initializer.
+        (archive,) = c_archives
+        environment["MOLT_TEST_C_ARCHIVE"] = "\n".join(
+            (archive.path, *(f"PyInit_{name}" for name in archive.modules))
+        )
     cargo = os.environ.get("CARGO", "cargo")
     metadata = gate.COMMANDS.run(
         [cargo, "metadata", "--locked", "--format-version=1", "--no-deps"],
@@ -3574,11 +3585,16 @@ def build_tir_reference() -> Path:
             ],
             Path(directory),
             argument_parser().get_default("build_timeout_seconds"),
+            environment,
         )
         if build.returncode:
             raise RuntimeError(
                 f"runtime test image failed to build ({build.returncode})\n{build.stderr}"
             )
+        for archive in c_archives:
+            with open(archive.path, "rb") as file:
+                if hashlib.file_digest(file, "sha256").hexdigest() != archive.sha256:
+                    raise RuntimeError(f"{archive.path} changed during the judge build")
         artifact = gate.lifecycle_artifact(
             build.stdout,
             metadata.stdout,
@@ -3684,7 +3700,13 @@ def tir_products(
     """Build the judge and what ``image_programs`` makes."""
     with image_programs(programs, frontend, build_profile=build_profile) as images:
         started = time.monotonic()
-        judge = build_tir_reference()
+        judge = build_tir_reference(
+            {
+                archive
+                for toolchain in images.toolchains.values()
+                for archive in toolchain.c_archives
+            }
+        )
         _emit_line(f"[TIR] judge_s={time.monotonic() - started:.1f}", None)
         yield TirProducts(judge, images.toolchains)
 

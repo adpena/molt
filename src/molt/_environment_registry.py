@@ -5766,6 +5766,16 @@ _REGISTRY_JSON = r"""{
     {
       "audience": "internal",
       "default": "",
+      "kind": "string",
+      "name": "MOLT_TEST_C_ARCHIVE",
+      "output_neutral": false,
+      "owner": "runtime/molt-runtime/build.rs",
+      "summary": "The archive of the pinned C modules, then one initializer symbol on each line, that the test image of molt-runtime links. tests/molt_diff.py sets it for the build of the TIR judge; a person never sets it.",
+      "values": []
+    },
+    {
+      "audience": "internal",
+      "default": "",
       "kind": "path",
       "name": "MOLT_TEST_SCRIPT_OUTER_GUARD_REEXEC",
       "output_neutral": false,

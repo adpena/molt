@@ -39,8 +39,8 @@ use serde_json::json;
 use super::cause_text::{as_text, with_text};
 use super::input::ContentIdentity;
 use super::owner_scans::{
-    ChosenRuntime, ImageDestination, ImageReport, ImageRequest, ImageRuntime, Library,
-    LibraryRequest, Rows, StageEnd, compile_request, ended, panic_message, write_library,
+    CModules, ImageDestination, ImageReport, ImageRequest, ImageRuntime, Library, LibraryRequest,
+    Rows, StageEnd, Stop, compile_request, ended, panic_message, write_library,
 };
 use super::protocol::schema_generated as wire;
 use super::{BackendResources, read_bounded_request_bytes, stdin_request_limit_bytes};
@@ -468,7 +468,7 @@ struct Provide {
 }
 
 /// The runtime of one build.
-enum Provided<'a> {
+pub(super) enum Provided<'a> {
     /// The receipt of the build has it.
     Ready(&'a RuntimeProduct),
     /// The command gave it, in a receipt of its own.
@@ -486,11 +486,18 @@ impl Provided<'_> {
             Self::Step { product, .. } => product,
         }
     }
+
+    /// Code generation admits this file against its digest.
+    pub(super) fn bind(&self, resources: &mut BackendResources) {
+        let Callables { path, sha256 } = &self.product().callables;
+        let environment = (resources.environment).with_runtime(path.clone(), sha256.clone());
+        resources.environment = Arc::new(environment);
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RuntimeProduct {
+pub(super) struct RuntimeProduct {
     callables: Callables,
     link: Link,
     identity: ProductIdentity,
@@ -517,6 +524,9 @@ struct TargetPython {
     /// The pinned Lib of this release. None: it is not installed.
     upstream: Option<String>,
     search: wire::ProgramSdkSearch,
+    /// None: this target compiles no C of the release, so an import of such a
+    /// module raises in the program.
+    c_modules: Option<CModules>,
 }
 
 /// What the receipt step asks of `--library`: the fields of its receipt that
@@ -731,6 +741,9 @@ enum Stage {
     Sources,
     Image,
     Link,
+    /// The files of the program are complete and published. The build cannot say so
+    /// in a report.
+    Reply,
 }
 
 /// What a build left out and did not refuse. A later refusal can come from it,
@@ -840,7 +853,7 @@ const REFUSED_CAPABILITIES: i32 = 3;
 
 /// A file of the program has capabilities that the runtime does not take.
 #[derive(Serialize)]
-struct CapabilityRefusal {
+pub(super) struct CapabilityRefusal {
     #[serde(serialize_with = "path_text")]
     file: PathBuf,
     cause: String,
@@ -1098,6 +1111,7 @@ fn library_origin(
         "level": python.release,
         "sys_platform": python.sys_platform,
         "search": python.search,
+        "c_modules": python.c_modules.as_ref().map(CModules::content),
         "alias": sdk.alias,
     });
     let mut origin = CompilationCacheKey::new(b"molt-library-origin-v1");
@@ -1116,7 +1130,8 @@ fn make_library(
     final_tir: bool,
     resources: &mut BackendResources,
 ) -> io::Result<Library> {
-    let filesystem = sources::Roots::library(sdk).filesystem(python, sdk)?;
+    let filesystem =
+        sources::Roots::library(sdk).filesystem(python, python.c_modules.as_ref(), sdk)?;
     let request = LibraryRequest {
         revision: wire::ProgramRevisionRequest {
             operation: 1,
@@ -1136,6 +1151,7 @@ fn make_library(
         version_micro: python.micro,
         version_release: &python.release,
         version_serial: python.serial,
+        c_modules: python.c_modules.as_ref(),
         final_tir,
     };
     write_library(request, resources)
@@ -1249,45 +1265,31 @@ fn build(
         rows: (request.output.rows.as_ref().zip(rows.as_ref()))
             .map(|(form, staged)| form.at(staged.file.clone())),
     };
-    let image = image_request(request, &roots, python, &toolchain.sdk, output)
+    // Only the library has the objects of the C modules.
+    let c_modules = python.c_modules.as_ref().filter(|_| library.is_some());
+    let image = image_request(request, &roots, python, c_modules, &toolchain.sdk, output)
         .map_err(|error| BuildReply::failed(Stage::Sources, error))?;
     // The compiled bodies go where the request says, not where its caller's
     // environment does. The next program takes those of the library.
     let store = (BackendEnv::MOLT_CACHE, image.store.clone());
     resources.environment = Arc::new(resources.environment.with([store]));
-    let mut chosen = None;
-    let mut unprovided = None;
-    let mut choose = |reached: &BTreeSet<RuntimeFn>| {
+    let choose = |reached: &BTreeSet<RuntimeFn>| {
         let profile = least_profile(&toolchain.least_profiles, reached);
         let RuntimeStep::Provide(step) = &toolchain.runtime else {
-            return Err(io::Error::other("the toolchain receipt has one runtime"));
+            return Err(io::Error::other("the toolchain receipt has one runtime").into());
         };
-        let receipt = toolchain.provide(step, profile, capabilities);
-        let receipt = receipt.map_err(|error| {
-            unprovided = Some(error);
-            io::Error::other("the runtime step gave no runtime")
-        })?;
-        let callables = &receipt.product().callables;
-        let runtime = ChosenRuntime {
-            callable_symbols: callables.path.clone(),
-            sha256: callables.sha256.clone(),
-        };
-        chosen = Some(receipt);
-        Ok(runtime)
+        toolchain.provide(step, profile, capabilities)
     };
     let runtime = ImageRuntime {
         least_profiles: &toolchain.least_profiles,
         choose: match provided {
             Some(_) => None,
-            None => Some(&mut choose),
+            None => Some(&choose),
         },
     };
     *stage = Stage::Image;
-    let image = compile_image(image, resources, runtime, library.as_ref(), &mut reads);
-    if let Some(error) = unprovided {
-        return Err(BuildReply::unprovided(error));
-    }
-    let mut image = image?;
+    let (mut image, chosen) =
+        compile_image(image, resources, runtime, library.as_ref(), &mut reads)?;
     let provided = provided.or(chosen).expect("an image has its runtime");
     let product = provided.product();
     let link = &product.link;
@@ -1306,6 +1308,7 @@ fn build(
     ended(&mut image.progress, StageEnd::Link, None);
     match published {
         Ok(products) => {
+            *stage = Stage::Reply;
             let toolchain_identity = Box::new(ToolchainIdentity {
                 compiler: toolchain.identity.clone(),
                 product: product.identity.clone(),
@@ -1315,8 +1318,18 @@ fn build(
             let warnings = image.warnings.iter().map(ToString::to_string);
             let warnings = notes.iter().map(ToString::to_string).chain(warnings);
             let warnings: Vec<_> = warnings.collect();
-            let report = report::built(executable, rows, &warnings, &toolchain_identity)
-                .expect("the paths and the identity came from JSON");
+            let report = match report::built(executable, rows, &warnings, &toolchain_identity) {
+                Ok(report) => report,
+                Err(error) => {
+                    return Err(BuildReply::Failed {
+                        stage: Stage::Reply,
+                        error: error.to_string(),
+                        faults: Vec::new(),
+                        refusals: Vec::new(),
+                        image: Some(image),
+                    });
+                }
+            };
             reads.file(toolchain.capture.as_ref().expect("a receipt was read"));
             // No row of a program tells if the runtime that the step gave is
             // still the one of its sources. The step's own record does.
@@ -1343,7 +1356,8 @@ fn build(
                 reply: &reply,
                 notes,
             };
-            let text = serde_json::to_string(&line).expect("a reply is JSON");
+            let text = serde_json::to_string(&line)
+                .map_err(|error| BuildReply::failed(Stage::Reply, error))?;
             // The program is complete, so its build did not fail.
             let written = write_record(&own, &request.cwd, reads, &products, Some(text), &warnings);
             if let BuildReply::Built(built) = &mut reply {
@@ -1377,13 +1391,14 @@ fn build(
     }
 }
 
-fn compile_image(
+/// The report, and the runtime if the program chose it.
+fn compile_image<'a>(
     request: ImageRequest,
     resources: &mut BackendResources,
-    runtime: ImageRuntime<'_>,
+    runtime: ImageRuntime<'a>,
     library: Option<&Library>,
     reads: &mut Reads,
-) -> Result<Box<ImageReport>, BuildReply> {
+) -> Result<(Box<ImageReport>, Option<Provided<'a>>), BuildReply> {
     let attempt = compile_request(request, resources, None, runtime, library, Some(reads))
         .map_err(|error| BuildReply::failed(Stage::Image, error))?;
     let image = Box::new(attempt.report);
@@ -1391,12 +1406,13 @@ fn compile_image(
         eprintln!("{warning}");
     }
     match attempt.outcome {
-        Ok(()) => Ok(image),
-        Err(_) if image.refused() => Err(BuildReply::Refused {
+        Ok(chosen) => Ok((image, chosen)),
+        Err(Stop::Runtime(error)) => Err(BuildReply::unprovided(error)),
+        Err(Stop::Image(_)) if image.refused() => Err(BuildReply::Refused {
             refusals: vec![BuildRefusal::Image],
             image: Some(image),
         }),
-        Err(error) => Err(BuildReply::Failed {
+        Err(Stop::Image(error)) => Err(BuildReply::Failed {
             stage: Stage::Image,
             error: error.to_string(),
             faults: Vec::new(),
@@ -1542,12 +1558,7 @@ impl Toolchain {
             RuntimeStep::Provide(_) if profile == StdlibProfile::Auto => return Ok(None),
             RuntimeStep::Provide(step) => self.provide(step, profile, capabilities)?,
         };
-        // Code generation admits this file against its digest.
-        let Callables { path, sha256 } = &provided.product().callables;
-        let environment = resources
-            .environment
-            .with_runtime(path.clone(), sha256.clone());
-        resources.environment = Arc::new(environment);
+        provided.bind(resources);
         Ok(Some(provided))
     }
 
@@ -1639,7 +1650,7 @@ impl Toolchain {
 }
 
 /// Why the step gave no runtime.
-enum StepError {
+pub(super) enum StepError {
     Refused(CapabilityRefusal),
     /// It does not take the capabilities of the request.
     Request(String),
@@ -1796,6 +1807,7 @@ fn image_request(
     request: &BuildRequest,
     roots: &sources::Roots,
     python: &TargetPython,
+    c_modules: Option<&CModules>,
     sdk: &Sdk,
     output: ImageDestination,
 ) -> io::Result<ImageRequest> {
@@ -1808,7 +1820,7 @@ fn image_request(
         version_release: python.release.clone(),
         version_serial: python.serial,
         store: sources::text(&host::physical(store).required(store)?)?,
-        filesystem: roots.filesystem(python, sdk)?,
+        filesystem: roots.filesystem(python, c_modules, sdk)?,
         output,
         trace_imports: false,
         progress: request.progress,

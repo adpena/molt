@@ -25,7 +25,7 @@
 //!   ([`thread_stack_bytes`]), unless the program set `threading.stack_size()`.
 //!
 //! References: rustc runs on a large thread stack and grows further with
-//! `stacker`, which Molt does not use; Go and the JVM size goroutine and thread stacks independently of
+//! `stacker`, which no compiled program uses; Go and the JVM size goroutine and thread stacks independently of
 //! the OS main stack. call_anatomy.md section 4.2 owns the plan.
 
 // The reservation is declared once, in runtime/native_launch_abi.toml. At the

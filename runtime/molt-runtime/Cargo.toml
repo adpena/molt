@@ -310,6 +310,8 @@ molt-cpython-abi = { package = "molt-lang-cpython-abi", path = "../molt-cpython-
 cc = "1"
 # The judge maps a final file and reads only the bodies that a program enters.
 memmap2 = "0.9"
+# A callback of the judge gets a new stack segment when the thread has no room.
+stacker = "0.1.25"
 trybuild = { version = "1", features = ["diff"] }
 
 # The program stack (state::program_stack): one switch at the entry on Linux and

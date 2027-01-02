@@ -108,6 +108,8 @@ fn address_abis_pass_the_symbol_address_to_their_runtime_transaction() {
         assert!(address.operands.is_empty());
         assert_eq!(native_symbol(&func, address), Some(("PyInit_ext", abi)));
         assert_eq!(func.value_types[&address.results[0]], TirType::I64);
+        let raw = crate::tir::passes::liveness::compute_raw_scalars(&func);
+        assert!(raw.contains(&address.results[0]), "{abi}: released");
         assert_eq!(call.opcode, OpCode::CallRuntime, "{abi}");
         assert_eq!(call.runtime, Some(runtime), "{abi}");
         assert!(call.routing().native_symbol_target().is_none());
