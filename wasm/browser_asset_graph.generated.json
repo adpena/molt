@@ -236,7 +236,7 @@
       "reference_facts": [],
       "references": [],
       "role": "browser",
-      "sha256": "912b4670d80e1936f4d3fcd525a9e38b28b849bd8d2f43d54616bd1fb848d687",
+      "sha256": "32941d88a84419cc5c4f3a0a59914c7d575f1b5913753c1e392a91191b15d54a",
       "source_type": "module"
     },
     "loader_bridge.js": {

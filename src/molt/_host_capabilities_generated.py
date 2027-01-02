@@ -661,8 +661,9 @@ CAPABILITY_PROFILES: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
 CAPABILITY_TIERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
     {
         "none": (),
-        "base": ("random", "time.wall"),
+        "base": ("os.getpid", "random", "time.wall"),
         "safe": (
+            "os.getpid",
             "random",
             "time.wall",
             "env.read",
@@ -675,7 +676,6 @@ CAPABILITY_TIERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
             "os.access",
             "os.getcwd",
             "os.cpu_count",
-            "os.getpid",
             "os.getppid",
             "os.getuid",
             "os.geteuid",
@@ -691,6 +691,7 @@ CAPABILITY_TIERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
             "os.walk",
         ),
         "standard": (
+            "os.getpid",
             "random",
             "time.wall",
             "env.read",
@@ -703,7 +704,6 @@ CAPABILITY_TIERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
             "os.access",
             "os.getcwd",
             "os.cpu_count",
-            "os.getpid",
             "os.getppid",
             "os.getuid",
             "os.geteuid",
@@ -750,6 +750,7 @@ CAPABILITY_TIERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
             "thread.shared",
         ),
         "full": (
+            "os.getpid",
             "random",
             "time.wall",
             "env.read",
@@ -762,7 +763,6 @@ CAPABILITY_TIERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
             "os.access",
             "os.getcwd",
             "os.cpu_count",
-            "os.getpid",
             "os.getppid",
             "os.getuid",
             "os.geteuid",

@@ -16,14 +16,16 @@ from molt._host_capabilities_generated import CAPABILITY_PROFILES
 def test_manifest_to_env_vars_empty():
     m = CapabilityManifest()
     env = m.to_env_vars()
-    assert env["MOLT_CAPABILITIES"] == "random,time.wall"
+    assert env["MOLT_CAPABILITIES"] == "os.getpid,random,time.wall"
     assert "MOLT_RESOURCE_MAX_MEMORY" not in env
 
 
 def test_manifest_to_env_vars_with_caps():
     m = CapabilityManifest(allow=["net", "fs.read"])
     env = m.to_env_vars()
-    expected = sorted({"fs.read", "random", "time.wall", *CAPABILITY_PROFILES["net"]})
+    expected = sorted(
+        {"fs.read", "os.getpid", "random", "time.wall", *CAPABILITY_PROFILES["net"]}
+    )
     assert env["MOLT_CAPABILITIES"] == ",".join(expected)
 
 

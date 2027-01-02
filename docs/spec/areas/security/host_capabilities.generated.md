@@ -60,7 +60,7 @@ This is the generated human projection of the canonical built-in host permission
 | `os.getloadavg` | `safe` |
 | `os.getlogin` | `safe` |
 | `os.getpgrp` | `safe` |
-| `os.getpid` | `safe` |
+| `os.getpid` | `base` |
 | `os.getppid` | `safe` |
 | `os.getuid` | `safe` |
 | `os.kill` | `full` |

@@ -113,7 +113,7 @@ def test_absent_effect_policy_stays_unconstrained_across_manifest_and_cli(
     assert spec.policy is not None and spec.policy.effects is None
     assert allowed_effects_for_package(manifest, None) is None
     assert manifest.to_env_vars() == {
-        "MOLT_CAPABILITIES": "random,time.wall",
+        "MOLT_CAPABILITIES": "os.getpid,random,time.wall",
         "MOLT_CAPABILITY_TIER": EXPLICIT_CAPABILITY_TIER,
         "MOLT_CAPABILITY_POLICY_DIGEST": manifest.resolved_policy_digest(),
     }
@@ -216,7 +216,9 @@ def test_run_cli_and_manifest_grants_form_one_explicit_runtime_policy(
     )
     assert error is None
     assert env["MOLT_CAPABILITY_TIER"] == EXPLICIT_CAPABILITY_TIER
-    expected = sorted({"fs.read", "random", "time.wall", *CAPABILITY_PROFILES["net"]})
+    expected = sorted(
+        {"fs.read", "os.getpid", "random", "time.wall", *CAPABILITY_PROFILES["net"]}
+    )
     assert env["MOLT_CAPABILITIES"] == ",".join(expected)
 
 

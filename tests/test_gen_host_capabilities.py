@@ -77,7 +77,11 @@ def test_explicit_policy_tier_is_ambientless_and_tiers_are_monotone() -> None:
     assert generated.EXPLICIT_CAPABILITY_TIER == "none"
     assert generated.DEFAULT_CAPABILITY_TIER == "base"
     assert generated.capabilities_for_tier("none") == ()
-    assert generated.capabilities_for_tier("base") == ("random", "time.wall")
+    assert generated.capabilities_for_tier("base") == (
+        "os.getpid",
+        "random",
+        "time.wall",
+    )
     assert generated.capabilities_for_tier("not-a-tier") is None
     tiers = {tier.name: set(tier.effective_grants) for tier in schema.tiers}
     assert tiers["none"] < tiers["base"] < tiers["safe"]

@@ -180,8 +180,9 @@ and the late-TIR digests.
 ### 4.2 Capability Gates
 - `time.wall`: wall-clock access.
 - `random`: nondeterministic random bytes.
+- `os.getpid`: the program's own process ID.
 
-Both are in the base of each program, and a policy can deny each one.
+All three are in the base of each program, and a policy can deny each one.
 
 ### 4.3 WASM Runtime Determinism
 

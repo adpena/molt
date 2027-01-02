@@ -1465,8 +1465,13 @@ impl RuntimeCapabilityTier {
     pub const fn grants(self) -> &'static [CapabilityId] {
         match self {
             Self::None => &[],
-            Self::Base => &[CapabilityId::Random, CapabilityId::TimeWall],
+            Self::Base => &[
+                CapabilityId::OsGetpid,
+                CapabilityId::Random,
+                CapabilityId::TimeWall,
+            ],
             Self::Safe => &[
+                CapabilityId::OsGetpid,
                 CapabilityId::Random,
                 CapabilityId::TimeWall,
                 CapabilityId::EnvRead,
@@ -1479,7 +1484,6 @@ impl RuntimeCapabilityTier {
                 CapabilityId::OsAccess,
                 CapabilityId::OsGetcwd,
                 CapabilityId::OsCpuCount,
-                CapabilityId::OsGetpid,
                 CapabilityId::OsGetppid,
                 CapabilityId::OsGetuid,
                 CapabilityId::OsGeteuid,
@@ -1495,6 +1499,7 @@ impl RuntimeCapabilityTier {
                 CapabilityId::OsWalk,
             ],
             Self::Standard => &[
+                CapabilityId::OsGetpid,
                 CapabilityId::Random,
                 CapabilityId::TimeWall,
                 CapabilityId::EnvRead,
@@ -1507,7 +1512,6 @@ impl RuntimeCapabilityTier {
                 CapabilityId::OsAccess,
                 CapabilityId::OsGetcwd,
                 CapabilityId::OsCpuCount,
-                CapabilityId::OsGetpid,
                 CapabilityId::OsGetppid,
                 CapabilityId::OsGetuid,
                 CapabilityId::OsGeteuid,
@@ -1554,6 +1558,7 @@ impl RuntimeCapabilityTier {
                 CapabilityId::ThreadShared,
             ],
             Self::Full => &[
+                CapabilityId::OsGetpid,
                 CapabilityId::Random,
                 CapabilityId::TimeWall,
                 CapabilityId::EnvRead,
@@ -1566,7 +1571,6 @@ impl RuntimeCapabilityTier {
                 CapabilityId::OsAccess,
                 CapabilityId::OsGetcwd,
                 CapabilityId::OsCpuCount,
-                CapabilityId::OsGetpid,
                 CapabilityId::OsGetppid,
                 CapabilityId::OsGetuid,
                 CapabilityId::OsGeteuid,
@@ -1696,7 +1700,7 @@ impl CapabilityId {
             Self::OsGetloadavg => Some(RuntimeCapabilityTier::Safe),
             Self::OsGetlogin => Some(RuntimeCapabilityTier::Safe),
             Self::OsGetpgrp => Some(RuntimeCapabilityTier::Safe),
-            Self::OsGetpid => Some(RuntimeCapabilityTier::Safe),
+            Self::OsGetpid => Some(RuntimeCapabilityTier::Base),
             Self::OsGetppid => Some(RuntimeCapabilityTier::Safe),
             Self::OsGetuid => Some(RuntimeCapabilityTier::Safe),
             Self::OsKill => Some(RuntimeCapabilityTier::Full),

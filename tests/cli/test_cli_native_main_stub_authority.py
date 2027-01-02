@@ -74,7 +74,10 @@ def test_native_main_stub_explicit_grants_disable_ambient_tier() -> None:
 
     assert '_putenv_s("MOLT_CAPABILITY_TIER", "none")' in rendered
     assert 'setenv("MOLT_CAPABILITY_TIER", "none", 1)' in rendered
-    assert '_putenv_s("MOLT_CAPABILITIES", "fs.read,random,time.wall")' in rendered
+    assert (
+        '_putenv_s("MOLT_CAPABILITIES", "fs.read,os.getpid,random,time.wall")'
+        in rendered
+    )
 
 
 def test_native_main_stub_maximum_tier_freezes_to_exact_finite_grants() -> None:

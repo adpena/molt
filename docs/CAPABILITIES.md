@@ -29,10 +29,10 @@ permissions and cannot grant I/O; the two algebras stay deliberately distinct.
 ## The Principle
 
 Sandboxed and manifest-custodied artifacts are default-deny: a host operation is
-available only when the host grants its exact capability. Two capabilities are in
-the base of each program: `time.wall` (the clock) and `random` (random bytes).
-They read no data of the user and change nothing on the host. A policy can deny
-them. Each other grant must be:
+available only when the host grants its exact capability. Three capabilities are
+in the base of each program: `time.wall` (the clock), `random` (random bytes) and
+`os.getpid` (the program's own process ID). They read no data of the user and
+change nothing on the host. A policy can deny them. Each other grant must be:
 
 1. **Declared** through the capability policy (`molt.toml`, a capability
    manifest, or CLI input).

@@ -64,13 +64,14 @@ description = "Nothing. A resolved policy uses it, since its list of grants is c
 inherits = []
 grants = []
 
-# The clock and random bytes read no data of the user and change nothing on the
-# host. `import logging` needs the clock. A policy can deny each of them.
+# The clock, random bytes and the program's own process ID read no data of the user
+# and change nothing on the host. `logging` needs the clock and the process ID. A
+# policy can deny each of them.
 [[tier]]
 name = "base"
-description = "What each program starts from: the clock and random bytes."
+description = "What each program starts from: the clock, random bytes and its own process ID."
 inherits = ["none"]
-grants = ["random", "time.wall"]
+grants = ["os.getpid", "random", "time.wall"]
 
 [[tier]]
 name = "safe"
@@ -87,7 +88,6 @@ grants = [
   "os.access",
   "os.getcwd",
   "os.cpu_count",
-  "os.getpid",
   "os.getppid",
   "os.getuid",
   "os.geteuid",
