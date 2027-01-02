@@ -24,6 +24,7 @@ from molt.capability_policy import (
 )
 from molt._host_capabilities_generated import (
     CAPABILITY_PROFILES,
+    CAPABILITY_TIERS,
     EXPLICIT_CAPABILITY_TIER,
     MAXIMUM_BUILTIN_CAPABILITY_TIER,
     capabilities_for_tier,
@@ -222,21 +223,23 @@ def test_run_cli_and_manifest_grants_form_one_explicit_runtime_policy(
     assert env["MOLT_CAPABILITIES"] == ",".join(expected)
 
 
+@pytest.mark.parametrize("denied", CAPABILITY_TIERS["base"])
 @pytest.mark.parametrize("tier", ["base", "safe", "standard", "full"])
-def test_no_tier_returns_a_denied_capability(tier: str) -> None:
+def test_no_tier_returns_a_denied_capability(tier: str, denied: str) -> None:
     """The runtime adds the grants of the tier to the list, so the list of a
     resolved policy goes with the empty tier, also after a second resolution."""
     from molt.capability_manifest import resolve_runtime_policy_from_env
 
-    policy = CapabilityManifest(deny=["time.wall"])
+    policy = CapabilityManifest(deny=[denied])
     env = policy.to_env_vars(tier=tier)
     again = resolve_runtime_policy_from_env(env).to_env_vars()
     for sent in (env, again):
         grants = capabilities_for_tier(sent["MOLT_CAPABILITY_TIER"])
         assert grants is not None
         seen = {*grants, *sent["MOLT_CAPABILITIES"].split(",")}
-        assert "time.wall" not in seen
-        assert "random" in seen
+        assert seen & set(CAPABILITY_TIERS["base"]) == {
+            name for name in CAPABILITY_TIERS["base"] if name != denied
+        }
 
 
 @pytest.mark.parametrize("command", ["run", "run-wasm", "compare"])

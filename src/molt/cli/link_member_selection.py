@@ -201,6 +201,21 @@ def _absolute_stdout_selection(
     return selected
 
 
+def stdout_diagnostics(stdout: str, *, dialect: str) -> str:
+    """Return what a successful link printed beside the trace of its inputs.
+
+    The ELF and Mach-O traces have one absolute input path in each line. The
+    COFF trace is on standard error, so all of its standard output stays.
+    """
+    if dialect == "coff-msvc":
+        return stdout
+    return "".join(
+        line
+        for line in stdout.splitlines(keepends=True)
+        if not Path(line).is_absolute() or ": " in line
+    )
+
+
 def _gnu_selection(
     index: _ArchiveMemberIndex, *, stdout: str, why_extract: str | None
 ) -> dict[Path, set[int]]:

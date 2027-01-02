@@ -664,7 +664,11 @@ def test_real_elf_extension_link_preserves_eager_members_lazy_dependencies_and_r
             selection_arguments=selection.arguments,
         ) as command:
             trace = run(command)
-        selection.admit(stdout=trace, stderr="", output=selection_candidate)
+        warning = "a linker message that is no input\n"
+        printed = selection.admit(
+            stdout=trace + warning, stderr="", output=selection_candidate
+        )
+        assert printed == warning
     symbols = {
         line.split()[0]
         for line in run(
