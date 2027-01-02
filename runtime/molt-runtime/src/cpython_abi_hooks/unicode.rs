@@ -258,6 +258,20 @@ mod tests {
                 let hash = typeobj::PyObject_Hash(fresh);
                 assert_ne!(hash, C_SEQUENCE_HASH_UNSET);
                 assert_eq!(typeobj::Py_HashBuffer(ptr::null(), 0), 0);
+                // Equal content has one hash: a buffer of C, a bytes object of C
+                // and one of the runtime. The content is no text, or not only.
+                for content in [b"abc".as_slice(), b"\xff\xfe", b"\xc3\xa9", b"\xf0"] {
+                    let len = content.len() as isize;
+                    let own = crate::object::builders::alloc_bytes(py, content);
+                    let own = MoltObject::from_ptr(own).bits();
+                    let expected = crate::object::ops_hash::hash_bits_signed(py, own);
+                    crate::dec_ref_bits(py, own);
+                    let buffer = typeobj::Py_HashBuffer(content.as_ptr().cast(), len);
+                    assert_eq!(buffer as i64, expected, "{content:?}");
+                    let foreign = strings::PyBytes_FromStringAndSize(content.as_ptr().cast(), len);
+                    assert_eq!(typeobj::PyObject_Hash(foreign) as i64, expected);
+                    refcount::Py_DECREF(foreign);
+                }
                 assert_eq!(
                     (*physical)
                         .ob_shash
