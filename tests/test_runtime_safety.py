@@ -188,11 +188,19 @@ def test_miri_tmp_root_defaults_to_scratch_outside_the_checkout(
     assert not miri.is_relative_to(runtime_safety.ROOT.resolve())
 
 
-def _fake_miri(monkeypatch, canary_report: str | None) -> list[tuple[list, dict]]:
+def _fake_miri(
+    monkeypatch: pytest.MonkeyPatch, canary_report: str | None
+) -> list[tuple[list[str], dict[str, str]]]:
     """Replace the Cargo run; ``None`` is a canary that Miri accepts."""
-    calls: list[tuple[list, dict]] = []
+    calls: list[tuple[list[str], dict[str, str]]] = []
 
-    def fake_run(cmd, *, env, capture=False, log_path=None):
+    def fake_run(
+        cmd: list[str],
+        *,
+        env: dict[str, str],
+        capture: bool = False,
+        log_path: Path | None = None,
+    ) -> None:
         calls.append((cmd, env))
         if runtime_safety.MIRI_CANARY in cmd and canary_report is not None:
             raise subprocess.CalledProcessError(1, cmd, "", canary_report)
@@ -202,7 +210,7 @@ def _fake_miri(monkeypatch, canary_report: str | None) -> list[tuple[list, dict]
 
 
 def test_run_miri_is_strict_and_preserves_explicit_tmpdir(
-    monkeypatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("TMPDIR", str(tmp_path / "explicit-tmp"))
     monkeypatch.setenv("MIRIFLAGS", "-Zmiri-permissive-provenance")
@@ -228,7 +236,10 @@ def test_run_miri_is_strict_and_preserves_explicit_tmpdir(
     ],
 )
 def test_run_miri_refuses_a_canary_that_proves_nothing(
-    monkeypatch, tmp_path: Path, canary_report: str | None, refusal: str
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    canary_report: str | None,
+    refusal: str,
 ) -> None:
     monkeypatch.setenv("TMPDIR", str(tmp_path))
     calls = _fake_miri(monkeypatch, canary_report)
