@@ -139,8 +139,10 @@ list: a crate is in the cell or out of it.
 - `molt-lang-obj-model`: the four failures above.
 
 `molt-scalar` is in the cell with no test, so it proves nothing yet. The sweeps of random
-words in `molt-codegen-abi` judge arithmetic. They took most of 489 s under Miri, so Miri
-runs 200 words of each sweep and the native test run keeps all 20,000.
+words in `molt-codegen-abi` judge arithmetic, so Miri runs 200 words of each sweep and
+the native test run keeps all 20,000. On the ARM host that took the crate from 486 s to
+354 s, in a cell of 442 s with a limit of 600 s. The cause of the other 354 s is not
+measured.
 
 The weekly hosted job still runs `molt-lang-obj-model` permissive. Delete that job when
 step 2 lands.
