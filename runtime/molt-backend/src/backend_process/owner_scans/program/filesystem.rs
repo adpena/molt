@@ -242,7 +242,6 @@ impl DiscoveredSources {
                             .into_string()
                             .map_err(|_| "non-UTF-8 provider path")?,
                         kind: match kind {
-                            ProviderPathKind::Unlisted => wire::ProgramLookupKind::Unlisted,
                             ProviderPathKind::Absent => wire::ProgramLookupKind::Absent,
                             ProviderPathKind::Directory => wire::ProgramLookupKind::Directory,
                             ProviderPathKind::File => wire::ProgramLookupKind::File,

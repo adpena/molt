@@ -1166,8 +1166,8 @@ fields = [
 
 [[enum]]
 name = "ProgramLookupKind"
-doc = "A provider candidate observed by the resolver. An unlisted directory precludes reuse."
-variants = ["absent", "file", "directory", "unlisted"]
+doc = "A provider candidate observed by the resolver."
+variants = ["absent", "file", "directory"]
 
 [[struct]]
 name = "ProgramProviderLookup"

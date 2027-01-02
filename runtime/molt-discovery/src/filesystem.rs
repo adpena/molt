@@ -10,11 +10,11 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use molt_source_capture::host::{self, Host, HostFault, Kind};
 use ruff_db::files::{
     File, FileError, Files, directory_listing, system_path_to_directory, system_path_to_file,
 };
-use ruff_db::system::FileType;
-use ruff_db::system::{OsSystem, System, SystemPath, SystemPathBuf};
+use ruff_db::system::{FileType, System, SystemPath, SystemPathBuf};
 use ruff_db::vendored::VendoredFileSystem;
 pub use ty_module_resolver::ModuleName;
 use ty_module_resolver::{FallibleStrategy, SearchPathSettings, SearchPathSettingsError};
@@ -22,13 +22,16 @@ use ty_module_resolver::{FallibleStrategy, SearchPathSettings, SearchPathSetting
 use crate::TargetMinor;
 
 mod frozen_sources_generated;
+mod molt_system;
+
+use molt_system::{MoltSystem, Store};
 
 #[salsa::db]
 #[derive(Clone)]
 struct ResolverDb {
     storage: salsa::Storage<Self>,
     files: Files,
-    system: OsSystem,
+    system: MoltSystem,
 }
 
 #[salsa::db]
@@ -52,15 +55,45 @@ impl ruff_db::Db for ResolverDb {
 #[salsa::db]
 impl ty_module_resolver::Db for ResolverDb {}
 
+impl ResolverDb {
+    fn new(system: MoltSystem) -> Self {
+        Self {
+            storage: salsa::Storage::default(),
+            files: Files::default(),
+            system,
+        }
+    }
+
+    /// Ruff's answer for `path` is one of the host, and no fault.
+    fn answered(&self, path: &SystemPath, owner: RootOwner) -> Result<(), LookupError> {
+        match self.system.fault(path) {
+            Some(fault) => Err(LookupError::Unread { owner, fault }),
+            None => Ok(()),
+        }
+    }
+
+    fn path_kind(
+        &self,
+        path: &SystemPath,
+        owner: RootOwner,
+    ) -> Result<ProviderPathKind, LookupError> {
+        let found = system_path_to_file(self, path);
+        self.answered(path, owner)?;
+        Ok(match found {
+            Ok(_) => ProviderPathKind::File,
+            Err(FileError::IsADirectory) => ProviderPathKind::Directory,
+            Err(FileError::NotFound) => ProviderPathKind::Absent,
+        })
+    }
+}
+
 /// Who supplies the files below a search root. The plan says it once for each
 /// root, and each answer of the search has the owner of the root that gave it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RootOwner {
-    /// The selected release or Molt. A file or a directory that the search
-    /// cannot read there is a fault of the installation.
+    /// The selected release or Molt.
     Toolchain,
-    /// The program. CPython does not see a directory that it cannot list.
     Program,
 }
 
@@ -135,14 +168,16 @@ pub enum LookupError {
         path: PathBuf,
     },
     NonUtf8Path(PathBuf),
-    EntryFile {
-        path: PathBuf,
-        error: std::io::Error,
-    },
+    /// The entry file is not there, or the host does not let it be read.
+    EntryFile(HostFault),
     /// A search root that is no directory.
     NoDirectory(SearchRoot),
-    /// A directory of the toolchain that is there and that the search cannot list.
-    Unlisted(PathBuf),
+    /// The host does not say what a path of this owner is. CPython goes on
+    /// without it at run time, but a build cannot know the program.
+    Unread {
+        owner: RootOwner,
+        fault: HostFault,
+    },
     SearchPaths(SearchPathSettingsError),
 }
 
@@ -158,14 +193,12 @@ impl fmt::Display for LookupError {
                 path.display()
             ),
             Self::NonUtf8Path(path) => write!(out, "non-UTF-8 resolver path {}", path.display()),
-            Self::EntryFile { path, error } => {
-                write!(out, "cannot select entry file {}: {error}", path.display())
-            }
+            Self::EntryFile(fault) => write!(out, "cannot select entry file {fault}"),
             Self::NoDirectory(root) => {
                 write!(out, "{} does not point to a directory", root.path.display())
             }
-            Self::Unlisted(path) => {
-                write!(out, "cannot list the directory {}", path.display())
+            Self::Unread { fault, .. } => {
+                write!(out, "the host does not let the build read {fault}")
             }
             Self::SearchPaths(error) => error.fmt(out),
         }
@@ -267,12 +300,7 @@ impl SearchPlan {
         lookups: Option<&ProviderLookups>,
     ) -> Result<FileEntry, LookupError> {
         let path = cwd.join(selector);
-        let file = path
-            .canonicalize()
-            .map_err(|error| LookupError::EntryFile {
-                path: path.clone(),
-                error,
-            })?;
+        let file = (host::physical(&path).required(&path)).map_err(LookupError::EntryFile)?;
         let filename = utf8_component(&file, file.file_name())?;
         let parent = utf8_component(&file, file.parent().and_then(Path::file_name))?;
         let is_package = filename == "__init__.py";
@@ -446,49 +474,18 @@ fn script_package_root(
     let mut root = None;
     for directory in file.ancestors().skip(1) {
         let initializer = directory.join("__init__.py");
-        match initializer.metadata() {
-            Ok(metadata) if metadata.is_file() => {
-                if let Some(lookups) = lookups {
-                    lookups.record(
-                        &initializer,
-                        ProviderCheck::Metadata,
-                        ProviderPathKind::File,
-                    );
-                }
-                root = Some(directory.to_owned());
-            }
-            Ok(_) => {
-                if let Some(lookups) = lookups {
-                    lookups.record(
-                        &initializer,
-                        ProviderCheck::Metadata,
-                        ProviderPathKind::Directory,
-                    );
-                }
-                break;
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) =>
-            {
-                if let Some(lookups) = lookups {
-                    lookups.record(
-                        &initializer,
-                        ProviderCheck::Metadata,
-                        ProviderPathKind::Absent,
-                    );
-                }
-                break;
-            }
-            Err(error) => {
-                return Err(LookupError::EntryFile {
-                    path: initializer,
-                    error,
-                });
-            }
+        let kind = ProviderPathKind::from(
+            host::kind(&initializer)
+                .found()
+                .map_err(LookupError::EntryFile)?,
+        );
+        if let Some(lookups) = lookups {
+            lookups.record(&initializer, ProviderCheck::Metadata, kind);
         }
+        if kind != ProviderPathKind::File {
+            break;
+        }
+        root = Some(directory.to_owned());
     }
     Ok(root)
 }
@@ -508,20 +505,18 @@ fn utf8_component<'a>(
 /// to the retained database: another request may use different search roots.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum ProviderPathKind {
-    /// Ruff could not enumerate a directory whose entries we needed. The
-    /// answer can be used for this build, but cannot certify a later one.
-    Unlisted,
     Absent,
     Directory,
     File,
 }
 
-impl ProviderPathKind {
-    fn at(db: &ResolverDb, path: &SystemPath) -> Self {
-        match system_path_to_file(db, path) {
-            Ok(_) => Self::File,
-            Err(FileError::IsADirectory) => Self::Directory,
-            Err(FileError::NotFound) => Self::Absent,
+impl From<Option<Kind>> for ProviderPathKind {
+    /// A pipe, a socket or a device supplies no module, as in CPython's finder.
+    fn from(found: Option<Kind>) -> Self {
+        match found {
+            Some(Kind::File) => Self::File,
+            Some(Kind::Directory) => Self::Directory,
+            Some(Kind::Other) | None => Self::Absent,
         }
     }
 }
@@ -557,11 +552,7 @@ impl FilesystemResolver {
     pub fn new(cwd: &Path, target: TargetMinor) -> Result<Self, LookupError> {
         let cwd = system_path(cwd)?;
         Ok(Self {
-            db: ResolverDb {
-                storage: salsa::Storage::default(),
-                files: Files::default(),
-                system: OsSystem::new(&cwd),
-            },
+            db: ResolverDb::new(MoltSystem::new(cwd, Store::Host)),
             target,
             contexts: RefCell::default(),
         })
@@ -576,10 +567,15 @@ impl FilesystemResolver {
                     .map(|path| SystemPath::absolute(&path, self.db.system.current_directory()))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if changed.iter().any(|path| self.may_replace_tree(path)) {
+        // A fault ends with the database that has it. Ruff has one status for an
+        // absent path and a refused one, so no change of it would show the repair.
+        if self.db.system.has_fault() || changed.iter().any(|path| self.may_replace_tree(path)) {
             // A tree replacement need not enumerate cached descendants or
             // change their directory mtimes. Only reset the filesystem database.
-            *self = Self::new(self.cwd(), self.target())?;
+            let cwd = self.db.system.current_directory().to_path_buf();
+            let store = self.db.system.store().clone();
+            self.db = ResolverDb::new(MoltSystem::new(cwd, store));
+            self.contexts.take();
         } else {
             for path in &changed {
                 File::sync_path(&mut self.db, path);
@@ -589,10 +585,16 @@ impl FilesystemResolver {
     }
 
     fn may_replace_tree(&self, path: &SystemPath) -> bool {
-        match std::fs::symlink_metadata(path.as_std_path()) {
-            Ok(metadata) if !metadata.is_file() => return true,
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return true,
-            _ => {}
+        let parent = path.as_std_path().parent();
+        let is_entry = match host::link_metadata(path.as_std_path()) {
+            Host::Present(metadata) => Kind::of(&metadata) == Kind::File,
+            // A parent that is no directory now was replaced with all of its tree.
+            Host::Absent => parent
+                .is_none_or(|parent| matches!(host::kind(parent), Host::Present(Kind::Directory))),
+            Host::Fault(_) => false,
+        };
+        if !is_entry {
+            return true;
         }
         // A removed root may have been admitted without creating an Astral
         // file input for the root itself.
@@ -624,6 +626,7 @@ impl FilesystemResolver {
                 let path = system_path(&root.path)?;
                 // ty refuses it too, and does not say whose it is.
                 if !self.db.system.is_directory(&path) {
+                    self.db.answered(&path, root.owner)?;
                     return Err(LookupError::NoDirectory(root.clone()));
                 }
                 roots.push(path);
@@ -903,28 +906,16 @@ impl FilesystemSearch<'_> {
         let kind = if check == ProviderCheck::Entry
             && let Some((parent, name)) = system.parent().zip(system.file_name())
         {
-            match directory_listing(db, parent) {
-                Ok(entries) => match entries.file_type(name) {
-                    Some(FileType::File) => ProviderPathKind::File,
-                    Some(FileType::Directory) => ProviderPathKind::Directory,
-                    Some(FileType::Symlink) => ProviderPathKind::at(db, system),
-                    None => ProviderPathKind::Absent,
-                },
-                Err(_) => {
-                    let is_there = ProviderPathKind::at(db, parent) == ProviderPathKind::Directory;
-                    if is_there && owner == RootOwner::Toolchain {
-                        return Err(LookupError::Unlisted(parent.as_std_path().to_owned()));
-                    }
-                    if let Some(lookups) = self.lookups
-                        && is_there
-                    {
-                        lookups.record(parent.as_std_path(), check, ProviderPathKind::Unlisted);
-                    }
-                    ProviderPathKind::Absent
-                }
+            let entries = directory_listing(db, parent);
+            db.answered(parent, owner)?;
+            match entries.ok().and_then(|entries| entries.file_type(name)) {
+                Some(FileType::File) => ProviderPathKind::File,
+                Some(FileType::Directory) => ProviderPathKind::Directory,
+                Some(FileType::Symlink) => db.path_kind(system, owner)?,
+                None => ProviderPathKind::Absent,
             }
         } else {
-            ProviderPathKind::at(db, system)
+            db.path_kind(system, owner)?
         };
         if let Some(lookups) = self.lookups {
             lookups.record(path, check, kind);
@@ -1441,24 +1432,111 @@ mod tests {
         system_path_to_directory(&resolver.db, &directory).unwrap();
         directory_listing(&resolver.db, &system_path(&cwd).unwrap()).unwrap();
         fs::remove_dir(&portion).unwrap();
-        // CPython cannot see such a directory of the program. One of the
-        // toolchain is a fault of the installation.
-        let toolchain = SearchPlan::new(vec![SearchRoot::toolchain(cwd.clone())]);
         assert!(matches!(
-            resolver.search_plan(&toolchain).resolve("pkg.child"),
-            Err(LookupError::Unlisted(path)) if path == portion
+            resolver.search_plan(&plan).resolve("pkg.child"),
+            Err(LookupError::Unread { fault, .. }) if fault.path() == portion
         ));
-        let lookups = ProviderLookups::default();
-        let search = resolver.search_plan(&plan).observing(Some(&lookups));
-        assert_eq!(
-            search.resolve("pkg.child").unwrap(),
-            FilesystemProvider::Absent
-        );
-        assert!(
-            lookups
-                .into_paths()
-                .any(|(path, _, kind)| path == portion && kind == ProviderPathKind::Unlisted)
-        );
+    }
+
+    /// Salsa asks once for a listing that it holds. The fault of one entry is the
+    /// answer of each later read too, until the revision moves.
+    #[test]
+    fn a_fault_lives_as_long_as_the_listing_that_has_it() {
+        use ruff_db::system::MemoryFileSystem;
+        use std::sync::{Arc, Mutex};
+        let cwd = SystemPathBuf::from("/program");
+        let files = MemoryFileSystem::with_current_directory(&cwd);
+        for file in ["good.py", "shut.py"] {
+            files.write_file_all(cwd.join(file), "").unwrap();
+        }
+        let shut = cwd.join("shut.py");
+        let refused = Arc::new(Mutex::new(BTreeSet::from([shut.clone()])));
+        let memory = molt_system::tests::Memory {
+            files,
+            refused: Arc::clone(&refused),
+        };
+        let mut resolver = FilesystemResolver {
+            db: ResolverDb::new(MoltSystem::new(cwd.clone(), Store::Memory(memory))),
+            target: TargetMinor::Py315,
+            contexts: RefCell::default(),
+        };
+        let plan = SearchPlan::of_program([cwd.as_std_path().to_owned()]);
+        for _ in 0..2 {
+            assert!(matches!(
+                resolver.search_plan(&plan).resolve("good"),
+                Err(LookupError::Unread { owner: RootOwner::Program, fault })
+                    if fault.path() == cwd.as_std_path()
+            ));
+        }
+        refused.lock().unwrap().clear();
+        assert!(resolver.search_plan(&plan).resolve("good").is_err());
+        (resolver.synchronize(&[shut.as_std_path().to_owned()])).unwrap();
+        for name in ["good", "shut"] {
+            assert!(matches!(
+                resolver.search_plan(&plan).resolve(name),
+                Ok(FilesystemProvider::Source { .. })
+            ));
+        }
+    }
+
+    /// A directory without rights. The host cannot remove one, so it opens again
+    /// when the test ends, and when the test fails.
+    #[cfg(unix)]
+    struct Closed(PathBuf);
+
+    #[cfg(unix)]
+    impl Closed {
+        fn new(directory: PathBuf) -> Self {
+            fs::create_dir(&directory).unwrap();
+            let closed = Self(directory);
+            closed.give(0o000).unwrap();
+            closed
+        }
+
+        fn give(&self, mode: u32) -> std::io::Result<()> {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&self.0, fs::Permissions::from_mode(mode))
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            let _ = self.give(0o700);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_the_host_refuses_is_a_fault_and_never_an_absent_module() {
+        use std::os::unix::fs::symlink;
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let _closed = ["pkg", "root"].map(|name| Closed::new(cwd.join(name)));
+        assert!(fs::read_dir(cwd.join("pkg")).is_err(), "this user is root");
+        symlink("looped.py", cwd.join("looped.py")).unwrap();
+        symlink("nothing", cwd.join("dangling.py")).unwrap();
+        for root in [SearchRoot::program(&cwd), SearchRoot::toolchain(&cwd)] {
+            let owner = root.owner;
+            let plan = SearchPlan::new(vec![root.clone()]);
+            let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
+            let search = resolver.search_plan(&plan);
+            for name in ["pkg", "pkg.child", "looped"] {
+                assert!(matches!(
+                    search.resolve(name),
+                    Err(LookupError::Unread { owner: of, .. }) if of == owner
+                ));
+            }
+            assert_eq!(
+                search.resolve("dangling").unwrap(),
+                FilesystemProvider::Absent
+            );
+            let plan = SearchPlan::new(vec![root.join("root")]);
+            assert!(matches!(
+                resolver.search_plan(&plan).resolve("any"),
+                Err(LookupError::Unread { owner: of, .. }) if of == owner
+            ));
+        }
     }
 
     #[test]

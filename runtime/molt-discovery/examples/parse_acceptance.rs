@@ -5,6 +5,8 @@
 //! parse-acceptance differential (tests/test_molt_discovery_parse_acceptance.py)
 //! compares these verdicts with each target minor's own `ast` parser.
 
+#![allow(clippy::disallowed_methods)] // A probe of a developer. No build runs it.
+
 use std::io::{self, BufRead, Write};
 
 use molt_discovery::{ParseRefusal, TargetMinor, parse_module};

@@ -573,6 +573,18 @@ fn what_the_host_or_the_request_lacks_is_a_fault() {
             "shut/more",
         ),
         (
+            "an unreadable module root",
+            none.clone(),
+            "import elsewhere\n",
+            &|root, _, request| {
+                fs::create_dir(root.join("shut")).unwrap();
+                close(&root.join("shut"));
+                request["module_roots"] = json!([root.join("shut")]);
+            },
+            "image:unsealed",
+            "shut",
+        ),
+        (
             "an absent module root",
             none.clone(),
             "",
@@ -664,6 +676,25 @@ fn what_the_host_or_the_request_lacks_is_a_fault() {
             },
             "toolchain:",
             "",
+        ),
+        (
+            "a module in an unreadable directory",
+            json!("shut.tool"),
+            "",
+            &|root, _, _| {
+                fs::create_dir(root.join("program/shut")).unwrap();
+                close(&root.join("program/shut"));
+            },
+            "image:unsealed",
+            "program/shut",
+        ),
+        (
+            "a module that is a link to itself",
+            json!("loop"),
+            "",
+            &|root, _, _| symlink("loop.py", root.join("program/loop.py")).unwrap(),
+            "image:unsealed",
+            "loop.py",
         ),
         (
             "an entry that Molt lost",

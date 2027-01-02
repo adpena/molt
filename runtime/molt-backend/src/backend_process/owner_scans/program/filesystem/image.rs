@@ -348,10 +348,6 @@ where
                 ProviderPathKind::Absent => Found::Absent,
                 ProviderPathKind::File => Found::of(Kind::File),
                 ProviderPathKind::Directory => Found::of(Kind::Directory),
-                ProviderPathKind::Unlisted => {
-                    reads.unreadable(&path, &"it cannot be listed");
-                    continue;
-                }
             };
             reads.lookup(&path, check == ProviderCheck::Entry, found);
         }
@@ -459,11 +455,8 @@ impl From<ProviderFailure> for ProviderGap {
                     owner: root.owner,
                     error,
                 },
-                LookupError::Unlisted(_) => ProviderFault::Unread {
-                    owner: RootOwner::Toolchain,
-                    error,
-                },
-                LookupError::EntryFile { .. } => ProviderFault::Unread {
+                LookupError::Unread { owner, .. } => ProviderFault::Unread { owner, error },
+                LookupError::EntryFile(_) => ProviderFault::Unread {
                     owner: RootOwner::Program,
                     error,
                 },
