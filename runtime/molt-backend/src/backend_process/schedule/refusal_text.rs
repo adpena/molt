@@ -66,6 +66,9 @@ impl Display for BuildFault {
             Self::NoEntry => {
                 f.write_str("neither the command nor the project's config names an entry")
             }
+            Self::EntryDirectory(path) => {
+                write!(f, "the script is a directory: {}", path.display())
+            }
             Self::Python { asked, have } => write!(
                 f,
                 "the toolchain has no Python {asked}: it has {}",

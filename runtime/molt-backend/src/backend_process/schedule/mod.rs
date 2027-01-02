@@ -15,7 +15,7 @@ mod sources;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Write};
+use std::io::{self, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output as ToolOutput, Stdio};
 use std::sync::Arc;
@@ -29,7 +29,7 @@ use molt_build_record::writer::{
     path_text,
 };
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
-use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
+use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_source_capture::SourceCapture;
 use molt_source_capture::host::{self, Host, HostFault, Kind};
@@ -295,43 +295,72 @@ enum CapabilityInput {
     },
 }
 
-pub(super) struct Capabilities {
-    input: CapabilityInput,
-    /// The file of the program that has them. None: the request has them itself.
-    file: Option<PathBuf>,
+/// Whose an input is, and so whose error it is if the input is wrong.
+#[derive(Clone)]
+enum InputOwner {
+    Request,
+    /// A file of the program.
+    File(PathBuf),
 }
 
-impl Capabilities {
+struct Capabilities {
+    input: CapabilityInput,
+    owner: InputOwner,
+}
+
+/// What a build knows of the capabilities of its program.
+#[derive(Default)]
+enum CapabilityRequest {
+    /// Nobody asks. The program has those of the toolchain step.
+    #[default]
+    Unasked,
+    Given(Capabilities),
+    /// Somebody asks, and a cause of this build says why it has none.
+    Lost,
+}
+
+impl CapabilityRequest {
+    /// `other` counts only if nobody asks here.
+    fn or(self, other: Self) -> Self {
+        match self {
+            Self::Unasked => other,
+            held => held,
+        }
+    }
+
     /// A text names a manifest if a file is there, or if it can only be a path: no
-    /// name of a capability has a separator. `file` has the text, or else the
-    /// request.
-    fn named(text: &str, base: &Path, file: Option<&Path>, inputs: &mut Inputs) -> Option<Self> {
+    /// name of a capability has a separator. `owner` has the text.
+    fn named(text: &str, base: &Path, owner: InputOwner, inputs: &mut Inputs) -> Self {
         let path = base.join(text);
         let is_path = text.contains(std::path::is_separator);
-        let place = match inputs.reads.look(&path) {
+        let kind = match inputs.reads.look(&path) {
             Host::Absent => None,
-            place => Some(inputs.answer(place)?),
+            Host::Present(place) => Some(place.kind),
+            Host::Fault(fault) => {
+                inputs.faults.push(BuildFault::Host(fault));
+                return Self::Lost;
+            }
         };
-        let content = match place.map(|place| place.kind) {
+        let content = match kind {
             // A directory can have the name of a capability.
             None | Some(Kind::Directory) if !is_path => {
                 let names = text.split(|c: char| c == ',' || c.is_whitespace());
                 let names = names.filter(|name| !name.is_empty()).map(str::to_owned);
-                return Some(Self {
+                return Self::Given(Capabilities {
                     input: CapabilityInput::Names(names.collect()),
-                    file: file.map(Path::to_owned),
+                    owner,
                 });
             }
             None => {
                 inputs.faults.push(BuildFault::MissingRoot(path));
-                return None;
+                return Self::Lost;
             }
             // A file that goes away after the look is a fault, and no name.
             Some(_) => match inputs.reads.read(&path).required(&path) {
                 Ok(content) => content,
                 Err(fault) => {
                     inputs.faults.push(BuildFault::Host(fault));
-                    return None;
+                    return Self::Lost;
                 }
             },
         };
@@ -339,9 +368,9 @@ impl Capabilities {
             .extension()
             .is_some_and(|suffix| suffix.eq_ignore_ascii_case("json"));
         match String::from_utf8(content) {
-            Ok(text) => Some(Self {
+            Ok(text) => Self::Given(Capabilities {
                 input: CapabilityInput::File { text, json },
-                file: Some(path),
+                owner: InputOwner::File(path),
             }),
             Err(error) => {
                 let refusal = CapabilityRefusal {
@@ -349,14 +378,9 @@ impl Capabilities {
                     cause: error.to_string(),
                 };
                 (inputs.refusals).push(BuildRefusal::Capabilities(refusal));
-                None
+                Self::Lost
             }
         }
-    }
-
-    /// As the command of the step takes them.
-    fn argument(&self) -> io::Result<String> {
-        Ok(serde_json::to_string(&self.input)?)
     }
 }
 
@@ -781,6 +805,8 @@ enum BuildFault {
     FixedCapabilities,
     /// Neither the request nor the project's config names an entry.
     NoEntry,
+    /// The request names a directory as the script.
+    EntryDirectory(#[serde(serialize_with = "path_text")] PathBuf),
     /// The toolchain has no Python of the version that the request or the config
     /// asks for.
     Python {
@@ -814,7 +840,8 @@ struct CapabilityRefusal {
 enum Source {
     /// An environment that also sees the packages of its base interpreter.
     SystemSitePackages,
-    /// CPython runs the `__main__.py` of a directory.
+    /// The project's config names a directory as the script. CPython runs the
+    /// `__main__.py` of one.
     EntryDirectory,
 }
 
@@ -1221,7 +1248,7 @@ fn build(
         let RuntimeStep::Provide(step) = &toolchain.runtime else {
             return Err(io::Error::other("the toolchain receipt has one runtime"));
         };
-        let receipt = toolchain.provide(step, profile, settings.capabilities.as_ref());
+        let receipt = toolchain.provide(step, profile, &settings.capabilities);
         let receipt = receipt.map_err(|error| {
             unprovided = Some(error);
             io::Error::other("the runtime step gave no runtime")
@@ -1474,8 +1501,8 @@ impl Toolchain {
             .stdlib_profile
             .filter(|requested| is_fixed && *requested != receipt)
             .map(|requested| BuildFault::Profile { requested, receipt });
-        let capabilities = settings.capabilities.as_ref().filter(|_| is_fixed);
-        let capabilities = capabilities.map(|_| BuildFault::FixedCapabilities);
+        let is_given = matches!(settings.capabilities, CapabilityRequest::Given(_));
+        let capabilities = (is_fixed && is_given).then_some(BuildFault::FixedCapabilities);
         build.into_iter().chain(stdlib).chain(capabilities)
     }
 
@@ -1494,9 +1521,7 @@ impl Toolchain {
         let provided = match &self.runtime {
             RuntimeStep::Product(product) => Provided::Ready(product),
             RuntimeStep::Provide(_) if profile == StdlibProfile::Auto => return Ok(None),
-            RuntimeStep::Provide(step) => {
-                self.provide(step, profile, settings.capabilities.as_ref())?
-            }
+            RuntimeStep::Provide(step) => self.provide(step, profile, &settings.capabilities)?,
         };
         // Code generation admits this file against its digest.
         let Callables { path, sha256 } = &provided.product().callables;
@@ -1520,13 +1545,23 @@ impl Toolchain {
 
     /// The runtime of `profile`, with `capabilities` or else those of this
     /// receipt. The receipt of the command has one place beside this one, so an
-    /// equal step finds its record.
+    /// equal step finds its record. The capabilities go to the step on its input,
+    /// because a host limits the length of an argument. Their digest is an argument,
+    /// so the key of the step's record has them.
     fn provide<'a>(
         &self,
         Provide { ready, command }: &'a Provide,
         profile: StdlibProfile,
-        capabilities: Option<&Capabilities>,
+        capabilities: &CapabilityRequest,
     ) -> Result<Provided<'a>, StepError> {
+        let capabilities = match capabilities {
+            CapabilityRequest::Unasked => None,
+            CapabilityRequest::Given(capabilities) => Some(capabilities),
+            CapabilityRequest::Lost => {
+                let error = "the capabilities are lost and no cause names them";
+                return Err(io::Error::other(error).into());
+            }
+        };
         if capabilities.is_none()
             && let Some(product) = ready.get(&profile)
         {
@@ -1536,11 +1571,19 @@ impl Toolchain {
         let name = name.as_str().expect("a profile is a name");
         let mut receipt = self.receipt.clone().into_os_string();
         receipt.push(format!(".{name}"));
-        let argument = capabilities.map(Capabilities::argument).transpose()?;
-        if let Some(argument) = &argument {
-            let mut key = CompilationCacheKey::new(b"molt-capabilities-v2");
-            key.field(b"input", argument.as_bytes());
-            receipt.push(format!(".{}", bytes_to_lower_hex(&key.finish_bytes()[..8])));
+        let sent = capabilities
+            .map(|capabilities| {
+                let content = serde_json::to_vec(&capabilities.input)?;
+                let digest = ContentIdentity::of_bytes(&content).sha256;
+                // A file has no end that a slow reader can wait for.
+                let mut input = tempfile::tempfile()?;
+                input.write_all(&content)?;
+                input.rewind()?;
+                Ok::<_, io::Error>((digest, input))
+            })
+            .transpose()?;
+        if let Some((digest, _)) = &sent {
+            receipt.push(format!(".{digest}"));
         }
         receipt.push(".json");
         let (program, arguments) = command
@@ -1551,19 +1594,23 @@ impl Toolchain {
             .args(arguments)
             .args(["--stdlib-profile", name, "--output"])
             .arg(&receipt);
-        if let Some(argument) = argument {
-            step.arg("--capability-input").arg(argument);
-        }
-        let result = step.stdin(Stdio::null()).output()?;
-        if let Some(Capabilities { file, .. }) = capabilities
+        let input = match sent {
+            Some((digest, input)) => {
+                step.arg("--capability-input").arg(digest);
+                input.into()
+            }
+            None => Stdio::null(),
+        };
+        let result = step.stdin(input).output()?;
+        if let Some(Capabilities { owner, .. }) = capabilities
             && result.status.code() == Some(REFUSED_CAPABILITIES)
         {
             let cause = String::from_utf8_lossy(&result.stderr)
                 .trim_end()
                 .to_owned();
-            return Err(match file.clone() {
-                Some(file) => StepError::Refused(CapabilityRefusal { file, cause }),
-                None => StepError::Request(cause),
+            return Err(match owner.clone() {
+                InputOwner::File(file) => StepError::Refused(CapabilityRefusal { file, cause }),
+                InputOwner::Request => StepError::Request(cause),
             });
         }
         finished("the runtime step", &result)?;
@@ -1634,7 +1681,8 @@ fn program_place(
     settings: &config::Settings<'_>,
     inputs: &mut Inputs,
 ) -> Option<PathBuf> {
-    let name = settings.entry.as_ref().and_then(Entry::program_name);
+    let entry = settings.entry.as_ref();
+    let name = entry.and_then(|(entry, _)| entry.program_name());
     let named = match request.output.executable.as_ref()? {
         Executable::At(path) => path.clone(),
         Executable::Unnamed { directory, bin } => {

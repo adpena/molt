@@ -39,9 +39,15 @@ class CapabilityFile:
         return json.loads(self.text) if self.json else tomllib.loads(self.text)
 
 
-def received_capability_input(text: str) -> CapabilityInput | CapabilityFile:
-    """The `CapabilityInput` that the compiler sends. It names no path."""
-    match json.loads(text):
+def received_capability_input(
+    content: bytes, sha256: str
+) -> CapabilityInput | CapabilityFile:
+    """The `CapabilityInput` that the compiler sends. It names no path.
+
+    The record of the step has the digest in its key, and not the content."""
+    if hashlib.sha256(content).hexdigest() != sha256:
+        raise ValueError("the capability input is not the one of its digest")
+    match json.loads(content):
         case {"names": list(names)}:
             return names
         case {"policy": dict(policy)}:

@@ -140,25 +140,27 @@ fn stable_sha256(path: &Path, current: &StatToken, buffer: &mut Vec<u8>) -> Opti
 }
 
 /// Validate the entire parent-before-child table and its expansion limits
-/// before consulting the filesystem. Only a demanded path needs its bytes.
-fn path_lengths(nodes: &[PathNode]) -> Option<Vec<u16>> {
+/// before consulting the filesystem. Only a demanded path needs its bytes. The
+/// writer asks here too, so no record has a path that a reader refuses. The error
+/// is the first node that breaks a rule.
+pub(super) fn path_lengths(nodes: &[PathNode]) -> Result<Vec<u16>, usize> {
     let mut lengths = Vec::with_capacity(nodes.len());
     let mut total = 0;
-    for node in nodes {
+    for (index, node) in nodes.iter().enumerate() {
         if node.name.iter().any(|&byte| byte == 0 || byte == b'/') {
-            return None;
+            return Err(index);
         }
         let mut len = node.name.len();
         if node.parent != NO_PATH {
-            len += usize::from(*lengths.get(node.parent as usize)?) + 1;
+            len += usize::from(*lengths.get(node.parent as usize).ok_or(index)?) + 1;
         }
         total += len;
         if len >= libc::PATH_MAX as usize || total > MAX_BUILD_RECORD_BYTES as usize * 4 {
-            return None;
+            return Err(index);
         }
-        lengths.push(u16::try_from(len).ok()?);
+        lengths.push(u16::try_from(len).map_err(|_| index)?);
     }
-    Some(lengths)
+    Ok(lengths)
 }
 
 fn listing(directory: &Path) -> Option<Vec<ListingEntry>> {
@@ -649,7 +651,7 @@ pub(super) fn open_record(
     if &*record.key != key {
         return Err(Miss::at(MissKind::KeyMismatch, None));
     }
-    let Some(path_lengths) = path_lengths(&record.paths) else {
+    let Ok(path_lengths) = path_lengths(&record.paths) else {
         return Err(unreadable());
     };
     Ok((

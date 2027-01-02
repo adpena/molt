@@ -128,7 +128,11 @@ def _dispatch_entrypoint_command(
             capabilities=(
                 args.capabilities
                 if args.capability_input is None
-                else [received_capability_input(args.capability_input)]
+                else [
+                    received_capability_input(
+                        sys.stdin.buffer.read(), args.capability_input
+                    )
+                ]
             ),
             main_stub=args.main_stub if args.capability_input is None else None,
             hides_source_lines=args.hides_source_lines,

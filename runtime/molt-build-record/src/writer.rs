@@ -48,6 +48,8 @@ pub enum Unrecorded {
     Product(#[serde(serialize_with = "path_text")] PathBuf),
     /// The record would be larger than the reader takes.
     Size,
+    /// The reader takes no path of this length.
+    Path(#[serde(serialize_with = "path_text")] PathBuf),
     /// The host has no port of the record's checks (HF-1040).
     Platform,
     /// The host did not take the file of the record.
@@ -81,6 +83,7 @@ impl std::fmt::Display for Unrecorded {
                 out,
                 "the record has more than {MAX_BUILD_RECORD_BYTES} bytes"
             ),
+            Self::Path(path) => write!(out, "a record cannot hold the path {}", path.display()),
             Self::Platform => write!(out, "this host has no check of a record (HF-1040)"),
             Self::Write(error) => write!(out, "cannot write the record: {error}"),
         }
@@ -434,11 +437,12 @@ impl Reads {
 #[cfg(unix)]
 mod encoding {
     use std::collections::HashMap;
-    use std::os::unix::ffi::OsStrExt;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
     use serde_bytes::{ByteArray, ByteBuf};
 
-    use super::super::reader::{EntryNames, now_ns, open_record};
+    use super::super::reader::{EntryNames, now_ns, open_record, path_lengths};
     use super::super::realpath::{ProbeMemo, ProbeOutcome, resolved_probe};
     use super::super::schema_generated::{
         BuildRecord, DirectoryRow, FileRow, FileValidation, ListingRow, NO_PATH, PathNode,
@@ -475,6 +479,16 @@ mod encoding {
         fn intern(&mut self, path: &[u8]) -> u32 {
             path.split(|&byte| byte == b'/')
                 .fold(NO_PATH, |parent, name| self.child(parent, name))
+        }
+
+        fn path(&self, mut index: usize) -> PathBuf {
+            let mut names = vec![self.nodes[index].name.as_slice()];
+            while self.nodes[index].parent != NO_PATH {
+                index = self.nodes[index].parent as usize;
+                names.push(self.nodes[index].name.as_slice());
+            }
+            names.reverse();
+            OsString::from_vec(names.join(&b'/')).into()
         }
     }
 
@@ -561,6 +575,8 @@ mod encoding {
         unique(&mut rows.directories, |row| row.path);
         unique(&mut rows.probes, |row| row.path);
         unique(&mut rows.listings, |row| row.path);
+        path_lengths(&rows.paths.nodes)
+            .map_err(|index| Unrecorded::Path(rows.paths.path(index)))?;
         let record = BuildRecord {
             schema_digest: ByteArray::new(SCHEMA_DIGEST),
             key: ByteArray::new(*key),
@@ -734,4 +750,25 @@ fn a_file_keeps_the_token_of_its_read_and_a_new_one_proves_nothing() {
     assert!(!reads.is_settled(&token));
     reads.began += RACY_WINDOW * 2;
     assert!(reads.is_settled(&token));
+}
+
+/// A reader takes no path that a host call cannot take, so a record with one is no record.
+#[cfg(all(test, unix))]
+#[test]
+fn a_record_has_no_path_that_its_reader_refuses() {
+    let limit = libc::PATH_MAX as usize;
+    let encode = |length: usize| {
+        let path = Path::new("/").join("a".repeat(length - 1));
+        let mut reads = Reads::default();
+        reads.lookup(&path, false, Found::Absent);
+        let product = Product {
+            path: PathBuf::from("/out"),
+            token: generation(Path::new("/")),
+        };
+        let encoded = reads.encode(&[0; 32], Path::new("/"), &[product], None, &[]);
+        (path, encoded)
+    };
+    assert!(encode(limit - 1).1.is_ok());
+    let (path, encoded) = encode(limit);
+    assert!(matches!(encoded, Err(Unrecorded::Path(named)) if named == path));
 }
