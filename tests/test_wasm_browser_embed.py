@@ -1375,7 +1375,7 @@ def test_browser_embed_delivers_manifest_policy_to_both_wasi_memories(
         "browser_probes": {"webgpu": {"required": False}},
     }
     expected = {
-        "MOLT_CAPABILITIES": grant,
+        "MOLT_CAPABILITIES": ",".join(filter(None, (grant, "random", "time.wall"))),
         "MOLT_CAPABILITY_TIER": "none",
         "MOLT_CAPABILITY_POLICY_DIGEST": policy.digest(),
         "MOLT_EXECUTION_TARGET": "browser",

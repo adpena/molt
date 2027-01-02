@@ -1425,7 +1425,7 @@ def test_all_backends_receive_one_explicit_untrusted_test_context(
         for name in retired_overrides
         if name in context.environment
     } == (retired_overrides if inherited_target_overrides else {})
-    assert context.environment["MOLT_CAPABILITY_TIER"] == "none"
+    assert context.environment["MOLT_CAPABILITY_TIER"] == "base"
     assert context.capabilities == "net"
     assert "poison.inherited" not in context.capabilities
 
