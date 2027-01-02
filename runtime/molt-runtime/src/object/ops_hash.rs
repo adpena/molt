@@ -72,10 +72,21 @@ fn init_hash_secret(_py: &PyToken<'_>) -> HashSecret {
     }
 }
 
-/// The number that C's `strtoul` reads, with its leading white space.
+/// The number that C's `strtoul` reads: white space, one sign and digits. A
+/// minus sign wraps the number, so `-0` is 0 and `-1` is out of range.
 fn hash_seed(text: &str) -> Option<u32> {
-    let blank = |c: char| matches!(c, ' ' | '\t'..='\r');
-    text.trim_start_matches(blank).parse().ok()
+    let text = text.trim_start_matches(|c| matches!(c, ' ' | '\t'..='\r'));
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if !digits.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let number: u64 = digits.parse().ok()?;
+    let wrapped = if text.starts_with('-') {
+        number.wrapping_neg()
+    } else {
+        number
+    };
+    u32::try_from(wrapped).ok()
 }
 
 fn seeded_hash_secret(seed: u32) -> HashSecret {

@@ -2587,7 +2587,14 @@ def test_native_os_env_snapshot_executes(tmp_path: Path) -> None:
 
 def test_native_hash_seed_matches_cpython(tmp_path: Path) -> None:
     """One key feeds the hashes and ``sys.flags``, and only a seed repeats it."""
-    source = "import sys\nprint(sys.flags.hash_randomization, hash('a'), hash(b'a'))\n"
+    source = (
+        "import sys\n"
+        "print(sys.flags.hash_randomization, hash('a'), hash(b'a'))\n"
+        # A table that a build hashed with another key would lose its items.
+        "word = ''.join(['ke', 'y'])\n"
+        "assert {'key': 1, b'key': 2}[word] == 1 and word in {'key', 'other'}\n"
+        "assert word in frozenset(('key', 'other'))\n"
+    )
     oracle = tmp_path / "oracle.py"
     oracle.write_text(source, encoding="utf-8")
 
@@ -2616,12 +2623,12 @@ def test_native_hash_seed_matches_cpython(tmp_path: Path) -> None:
 
     binary, env = program("base")
     cpython = [sys.executable, "-S", "-B", str(oracle)]
-    for seed in ("0", "1", " 5", "+5", "4294967295"):
+    for seed in ("0", "-0", "1", " 5", "+5", "4294967295"):
         expected = said(cpython, env, seed)
         assert expected[0] == 0, expected
         assert said([str(binary)], env, seed)[:2] == expected[:2], seed
     refusal = 'PYTHONHASHSEED must be "random" or an integer in range [0; 4294967295]'
-    for seed in ("5x", "4294967296"):
+    for seed in ("5x", "-1", "+-5", "4294967296"):
         for command in (cpython, [str(binary)]):
             code, _, error = said(command, env, seed)
             assert (code, refusal in error) == (1, True), (seed, error)
