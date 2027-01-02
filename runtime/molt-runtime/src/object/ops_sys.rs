@@ -2075,8 +2075,12 @@ pub(crate) const PROGRAM_NO_SITE: bool = true;
 
 pub(crate) fn molt_sys_flags_payload_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        if runtime_target_at_least(_py, 3, 13) {
-            molt_runtime_core::cpu_count_config::resolve_cpu_count_config();
+        if runtime_target_at_least(_py, 3, 13)
+            && let Err(message) = molt_runtime_core::cpu_count_config::resolve_cpu_count_config()
+        {
+            eprintln!("Fatal Python error: {message}");
+            eprintln!("Python runtime state: preinitialized");
+            crate::state::runtime_state::exit_process(1);
         }
         // The sequence fields plus every named non-sequence field any supported
         // target exposes; sys.py publishes the extras by target version.

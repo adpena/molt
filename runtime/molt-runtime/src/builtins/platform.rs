@@ -120,18 +120,18 @@ pub(crate) fn initialize_startup_encoding(state: &crate::state::RuntimeState) {
     let mut policy =
         molt_runtime_platform::env_support::startup_encoding().unwrap_or_else(|error| {
             eprintln!("Fatal Python error: startup encoding: {error}");
-            std::process::exit(1);
+            crate::state::runtime_state::exit_process(1);
         });
     // Configuration selects actual encodings. Resolve their codec identity
     // once before publication, never independently in sys or path consumers.
     for label in [&mut policy.filesystem_encoding, &mut policy.stdio_encoding] {
         let Some(codec) = molt_stdlib_text::codec_registry::normalize_encoding(label) else {
             eprintln!("Fatal Python error: startup encoding: unknown encoding: {label}");
-            std::process::exit(1);
+            crate::state::runtime_state::exit_process(1);
         };
         if codec.text_class().is_none() {
             eprintln!("Fatal Python error: startup encoding: {label} is not a text encoding");
-            std::process::exit(1);
+            crate::state::runtime_state::exit_process(1);
         }
     }
     // CPython canonicalizes the filesystem codec name; stdio retains the

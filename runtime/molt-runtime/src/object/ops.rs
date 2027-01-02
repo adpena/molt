@@ -1054,7 +1054,7 @@ pub(crate) fn assert_no_leak_at_exit(_py: &PyToken<'_>) {
         allocs,
         deallocs,
     );
-    std::process::exit(137);
+    crate::state::runtime_state::exit_process(137);
 }
 
 /// Post-teardown TRUE-LEAK gauge (ownership_lattice_phase0.md §2.4).
@@ -1087,7 +1087,7 @@ pub(crate) fn assert_no_true_leak_post_teardown(_py: &PyToken<'_>) {
         return;
     }
     emit_leak_breakdown("MOLT_ASSERT_NO_TRUE_LEAK", live, limit, allocs, deallocs);
-    std::process::exit(137);
+    crate::state::runtime_state::exit_process(137);
 }
 
 /// Shared per-type leak diagnostic emission — one authority for both the

@@ -948,13 +948,13 @@ pub extern "C" fn molt_module_registry_install(
                     "molt: fatal: module registry re-install with a different digest \
                      (two application images in one process?)"
                 );
-                std::process::exit(70);
+                crate::state::runtime_state::exit_process(70);
             }
             0
         }
         Err(err) => {
             eprintln!("molt: fatal: {err}");
-            std::process::exit(70);
+            crate::state::runtime_state::exit_process(70);
         }
     }
 }

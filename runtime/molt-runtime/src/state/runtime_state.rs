@@ -1915,13 +1915,22 @@ fn runtime_exit(code_bits: u64) -> u64 {
 }
 
 fn leave_process(code: i32) -> ! {
-    {
-        use std::io::Write;
-        let _ = std::io::stdout().flush();
-        let _ = std::io::stderr().flush();
-    }
-    let code = crate::builtins::signal_ext::signal_exit_status_after_finalization(code);
+    flush_standard_streams();
+    exit_process(crate::builtins::signal_ext::signal_exit_status_after_finalization(code))
+}
+
+/// End the process without the C teardown. That teardown drops thread-local
+/// runtime state, and a caller that stops the process can hold the runtime lock,
+/// so the exit status would become an abort.
+pub(crate) fn exit_process(code: i32) -> ! {
+    flush_standard_streams();
     unsafe { libc::_exit(code) }
+}
+
+fn flush_standard_streams() {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
 }
 
 fn initialize_runtime_state(

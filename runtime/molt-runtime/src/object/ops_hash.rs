@@ -105,26 +105,26 @@ fn fatal_hash_seed(value: &str) -> ! {
         "Fatal Python error: PYTHONHASHSEED must be \"random\" or an integer in range [0; {PY_HASHSEED_MAX}]"
     );
     eprintln!("PYTHONHASHSEED={value}");
-    std::process::exit(1);
+    crate::state::runtime_state::exit_process(1);
 }
 
 fn fatal_hash_seed_unavailable() -> ! {
     eprintln!("Fatal Python error: PYTHONHASHSEED=random is unavailable on wasm-freestanding");
     eprintln!("Use PYTHONHASHSEED=0 or an explicit integer seed.");
-    std::process::exit(1);
+    crate::state::runtime_state::exit_process(1);
 }
 
 fn fatal_hash_seed_capability_denied() -> ! {
     eprintln!("Fatal Python error: PYTHONHASHSEED=random requires the 'random' capability");
     eprintln!("Grant MOLT_CAPABILITIES=random or select MOLT_CAPABILITY_TIER=base.");
-    std::process::exit(1);
+    crate::state::runtime_state::exit_process(1);
 }
 
 fn random_hash_secret() -> HashSecret {
     let mut bytes = [0u8; 16];
     if let Err(err) = fill_os_random(&mut bytes) {
         eprintln!("Failed to initialize hash seed: {err}");
-        std::process::exit(1);
+        crate::state::runtime_state::exit_process(1);
     }
     HashSecret {
         k0: u64::from_ne_bytes(bytes[..8].try_into().unwrap()),
