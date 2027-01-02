@@ -30,6 +30,8 @@ from molt._runtime_feature_gates import (
     features_unsupported_on_target,
     runtime_symbol_available_on_target,
 )
+from molt.cli.build_toolchain import _least_profiles
+from molt.native_target import resolve_native_target_spec
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_CRATE = ROOT / "runtime" / "molt-runtime"
@@ -148,6 +150,35 @@ def _assert_windows_locale_availability(target, expected: bool) -> None:
         "molt_locale_constants",
     ):
         assert runtime_symbol_available_on_target(symbol, target=target)
+
+
+@pytest.mark.parametrize(
+    "triple,networking",
+    [
+        ("x86_64-unknown-linux-gnu", "server"),
+        ("aarch64-apple-darwin", "server"),
+        ("x86_64-pc-windows-msvc", None),
+        ("aarch64-pc-windows-msvc", None),
+    ],
+)
+def test_a_receipt_names_the_least_profile_of_each_entry(
+    triple: str, networking: str | None
+) -> None:
+    """The compiler takes the runtime of ``auto`` and each refusal from these."""
+    least = _least_profiles(resolve_native_target_spec(triple))
+    expected = {
+        "molt_capabilities_has": None,
+        "molt_asyncio_event_new": "micro",
+        "molt_re_compile": "edge",
+        "molt_unicodedata_category": "standard",
+        "molt_hash_new": "server",
+        "molt_socketpair": networking,
+        "molt_sqlite3_connect": "full",
+        "molt_unicodedata_lookup": "full",
+        "molt_unicodedata_name": "full",
+        "molt_locale_getdefaultlocale": None,
+    }
+    assert {symbol: least.get(symbol) for symbol in expected} == expected
 
 
 def test_high_level_gpu_intrinsics_require_gpu_primitives() -> None:

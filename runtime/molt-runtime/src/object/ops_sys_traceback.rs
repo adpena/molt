@@ -360,10 +360,10 @@ fn read_host_source(path: &str) -> Result<Vec<u8>, SourceRead> {
 /// run Python, as it does in CPython. A codec that the program does not have
 /// gives no text. No Python exception is left behind.
 fn decode_declared(py: &PyToken<'_>, mut bytes: Vec<u8>) -> Option<String> {
-    use molt_stdlib_text::tokenize::{decode_source, detect_source_encoding};
+    use molt_stdlib_text::tokenize::{SourceDecodeError, decode_source, detect_source_encoding};
     match decode_source(&mut bytes) {
         Ok((text, _)) => return Some(text),
-        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {}
+        Err(SourceDecodeError::Unsupported(_)) => {}
         Err(_) => return None,
     }
     let mut lines = bytes.split_inclusive(|byte| *byte == b'\n');

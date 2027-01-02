@@ -1,5 +1,6 @@
 //! The link of one program, and what the linker read.
 
+use molt_source_capture::host;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -132,7 +133,7 @@ impl Link {
         let digests = program.directory.path().join("source_digests.o");
         std::fs::write(
             &digests,
-            source_digests_object(&std::fs::read(&object)?, source_digests)?,
+            source_digests_object(&host::read(&object).required(&object)?, source_digests)?,
         )?;
         let list = program.directory.path().join("reads");
         let before: BTreeMap<_, _> = self
@@ -168,6 +169,12 @@ impl Link {
         let mut command = Command::new(linker);
         let result = command.args(arguments).stdin(Stdio::null()).output()?;
         finished("the linker", &result)?;
+        // The linker opened the archive by its path, and a maker can replace it.
+        if let Some(library) = library
+            && !library.has_its_archive()?
+        {
+            return Err(io::Error::other("the library changed before its link"));
+        }
         for tool in &self.tools {
             reads.tool_file(tool, None);
         }
@@ -175,12 +182,12 @@ impl Link {
             reads.refuse(Unrecorded::Linker);
             return Ok(());
         };
-        let rows = format.parse(&std::fs::read(&list)?)?;
+        let rows = format.parse(&host::read(&list).required(&list)?)?;
         // The linker can spell a directory in another way than this build does.
-        let made = object.canonicalize()?;
-        let digests = digests.canonicalize()?;
+        let made = host::physical(&object).required(&object)?;
+        let digests = host::physical(&digests).required(&digests)?;
         let archive = library
-            .map(|library| library.archive.canonicalize())
+            .map(|library| host::physical(&library.archive).required(&library.archive))
             .transpose()?;
         let mut has_object = false;
         for (path, found) in rows {
@@ -189,7 +196,7 @@ impl Link {
                 reads.lookup(&path, false, Found::Absent);
                 continue;
             }
-            let physical = path.canonicalize()?;
+            let physical = host::physical(&path).required(&path)?;
             if physical == made {
                 has_object = true;
             } else if physical != digests && Some(&physical) != archive.as_ref() {

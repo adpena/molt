@@ -334,7 +334,8 @@ impl Compiler<'_> {
             Admission::Held(plan) => plan,
             Admission::Providers(_) => return Err("expected a file or module entry".into()),
             Admission::NoEntry(gap) => return Err(gap.to_string()),
-            Admission::Rejected(entry) => {
+            Admission::Unprovided { module, gap } => return Err(gap.text(&module)),
+            Admission::Rejected(entry, _) => {
                 self.shared.clear();
                 program.diagnostics.push(Diagnostic::Rejected(entry));
                 return Ok(());

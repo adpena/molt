@@ -99,19 +99,50 @@ pub fn detect_source_encoding(first_bytes: &[u8], second_bytes: &[u8]) -> Encodi
     }
 }
 
+/// Why the bytes of a source are no text.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SourceDecodeError {
+    /// The byte order mark says UTF-8, and the declaration says another one.
+    BomConflict,
+    /// This registry has no codec of the name.
+    Unsupported(String),
+    NotUtf8(std::str::Utf8Error),
+    NotAscii,
+    Unmapped {
+        encoding: &'static str,
+        byte: u8,
+        position: usize,
+    },
+}
+
+impl std::fmt::Display for SourceDecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BomConflict => {
+                f.write_str("UTF-8 BOM conflicts with the source encoding declaration")
+            }
+            Self::Unsupported(name) => write!(f, "unsupported source encoding {name}"),
+            Self::NotUtf8(error) => error.fmt(f),
+            Self::NotAscii => f.write_str("source is not ASCII"),
+            Self::Unmapped {
+                encoding,
+                byte,
+                position,
+            } => write!(
+                f,
+                "cannot decode source as {encoding}: byte 0x{byte:02x} at position {position} maps to <undefined>"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SourceDecodeError {}
+
 /// Decode an admitted source buffer using the CPython-style source cookie
 /// and the same codec registry as text I/O. Errors preserve the original bytes
 /// for diagnostics. The bool records whether the text matches those bytes.
-pub fn decode_source(contents: &mut Vec<u8>) -> std::io::Result<(String, bool)> {
-    use std::io::{Error, ErrorKind};
-
-    let invalid = |message| Error::new(ErrorKind::InvalidData, message);
-    let unsupported = |name| {
-        Error::new(
-            ErrorKind::Unsupported,
-            format!("unsupported source encoding {name}"),
-        )
-    };
+pub fn decode_source(contents: &mut Vec<u8>) -> Result<(String, bool), SourceDecodeError> {
+    let unsupported = |name: &str| SourceDecodeError::Unsupported(name.to_owned());
     let bom = contents.starts_with(UTF8_BOM);
     let mut lines =
         contents[usize::from(bom) * UTF8_BOM.len()..].split_inclusive(|&byte| byte == b'\n');
@@ -121,9 +152,7 @@ pub fn decode_source(contents: &mut Vec<u8>) -> std::io::Result<(String, bool)> 
     )
     .map(canonical_cookie);
     if bom && cookie.is_some_and(|encoding| encoding != "utf-8") {
-        return Err(invalid(
-            "UTF-8 BOM conflicts with the source encoding declaration".to_owned(),
-        ));
+        return Err(SourceDecodeError::BomConflict);
     }
     let encoding = match cookie {
         None | Some("utf-8") => EncodingKind::Utf8,
@@ -137,30 +166,31 @@ pub fn decode_source(contents: &mut Vec<u8>) -> std::io::Result<(String, bool)> 
         match String::from_utf8(std::mem::take(contents)) {
             Ok(text) => text,
             Err(error) => {
-                let cause = invalid(error.utf8_error().to_string());
+                let cause = SourceDecodeError::NotUtf8(error.utf8_error());
                 *contents = error.into_bytes();
                 return Err(cause);
             }
         }
     } else {
         match encoding {
-            EncodingKind::Ascii => return Err(invalid("source is not ASCII".to_owned())),
+            EncodingKind::Ascii => return Err(SourceDecodeError::NotAscii),
             EncodingKind::Latin1 => {
                 return Ok((contents.iter().copied().map(char::from).collect(), false));
             }
             _ if let Some(table) = single_byte_charmap(encoding) => {
                 let text = contents
-                .iter()
-                .enumerate()
-                .map(|(position, &byte)| {
-                    table.decode(byte).and_then(char::from_u32).ok_or_else(|| {
-                        invalid(format!(
-                            "cannot decode source as {}: byte 0x{byte:02x} at position {position} maps to <undefined>",
-                            encoding.name()
-                        ))
+                    .iter()
+                    .enumerate()
+                    .map(|(position, &byte)| {
+                        table.decode(byte).and_then(char::from_u32).ok_or_else(|| {
+                            SourceDecodeError::Unmapped {
+                                encoding: encoding.name(),
+                                byte,
+                                position,
+                            }
+                        })
                     })
-                })
-                .collect::<Result<String, _>>()?;
+                    .collect::<Result<String, _>>()?;
                 let unchanged = text.as_bytes() == *contents;
                 return Ok((text, unchanged));
             }
@@ -270,7 +300,7 @@ mod tests {
         let utf7 = b"# coding: utf-7\nvalue = '+AOk-'\n";
         let mut bytes = utf7.to_vec();
         let error = decode_source(&mut bytes).unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        assert!(matches!(error, SourceDecodeError::Unsupported(_)));
         assert_eq!(bytes, utf7);
     }
 }

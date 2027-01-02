@@ -1,5 +1,6 @@
 //! Real inspector tests; captured LLVM objects and adversarial writer fixtures
 //! have separate provenance in tests/tools/fixtures/native_size_facts.json.
+#![allow(clippy::disallowed_methods)]
 #[path = "support/backend_child.rs"]
 mod backend_child;
 

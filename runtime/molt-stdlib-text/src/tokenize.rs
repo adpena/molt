@@ -8,7 +8,7 @@
 use crate::token_metadata_generated::{TokenConstant as Kind, TokenTable, token_table};
 use molt_obj_model::unicode::UnicodeData;
 pub use molt_python_codec::source_encoding::{
-    EncodingDetection, decode_source, detect_source_encoding,
+    EncodingDetection, SourceDecodeError, decode_source, detect_source_encoding,
 };
 use std::borrow::Cow;
 

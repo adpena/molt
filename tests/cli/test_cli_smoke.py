@@ -2781,3 +2781,83 @@ def test_cli_test_refuses_a_selection_its_suite_would_ignore(argv: list[str]) ->
     result = _run_cli_with_timeout(argv, 60)
     assert result.returncode != 0
     assert "molt diff PATH" in result.stdout + result.stderr
+
+
+def test_the_compiler_reads_a_capabilities_file_and_its_step_reads_none(
+    tmp_path: Path,
+) -> None:
+    """Who has the wrong capabilities decides the status: 1 for a file of the
+    program, and 2 for the request. The step of the toolchain is the real one."""
+    from tools.compat import image_route
+
+    (tmp_path / "secret").write_text("read", encoding="utf-8")
+    (tmp_path / "app.py").write_text(
+        "try:\n"
+        f"    print(open({str(tmp_path / 'secret')!r}).read())\n"
+        "except PermissionError:\n"
+        "    print('denied')\n",
+        encoding="utf-8",
+    )
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pyproject.toml").write_text(
+        "[tool.molt]\ncapabilities = 'Fs'\n", encoding="utf-8"
+    )
+    key = image_route.ToolchainKey.select({"MOLT_CAPABILITY_TIER": "none"}, "")
+    env = _base_env()
+
+    def build(toolchain: image_route.Toolchain, **fields: object) -> tuple[int, dict]:
+        request = {
+            "toolchain": str(toolchain.receipt),
+            "cwd": str(tmp_path),
+            "entry": {"script": str(tmp_path / "app.py")},
+            "project_root": None,
+            "store": str(tmp_path / "store"),
+            "build_profile": "dev",
+            "stdlib_profile": key.stdlib_profile,
+            "output": {"executable": str(tmp_path / "app")},
+            **fields,
+        }
+        done = run_cli_test_process(
+            [toolchain.compiler, "--build"],
+            input=json.dumps(request),
+            env=dict(toolchain.environment),
+            capture_output=True,
+            text=True,
+            timeout=_cli_timeout(),
+        )
+        return done.returncode, json.loads(done.stdout)
+
+    def said(toolchain: image_route.Toolchain, capabilities: str) -> str:
+        status, reply = build(toolchain, capabilities=capabilities)
+        assert status == 0, reply
+        run = run_cli_test_process(
+            [str(tmp_path / "app")],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=_cli_timeout(),
+        )
+        assert run.returncode == 0, run.stdout + run.stderr
+        return run.stdout.strip()
+
+    with image_route.toolchains([key], sys.executable, env, "dev") as made:
+        toolchain = made[key]
+        # No file has this name, so it is the name of a grant.
+        assert said(toolchain, "rights") == "denied"
+        rights = tmp_path / "rights"
+        rights.write_text("[capabilities]\nallow = ['fs.read']\n", encoding="utf-8")
+        assert said(toolchain, "rights") == "read"
+        (tmp_path / "wrong.toml").write_text("[", encoding="utf-8")
+        (tmp_path / "bytes.toml").write_bytes(b"\xff")
+        for fields, status, causes, kind in (
+            ({"capabilities": "./absent.json"}, 2, "faults", "missing_root"),
+            ({"capabilities": "Fs"}, 2, "faults", "capabilities"),
+            ({"project_root": str(project)}, 1, "refusals", "capabilities"),
+            ({"capabilities": "wrong.toml"}, 1, "refusals", "capabilities"),
+            ({"capabilities": "bytes.toml"}, 1, "refusals", "capabilities"),
+        ):
+            found, reply = build(toolchain, **fields)
+            assert found == status, (fields, reply)
+            assert [cause["kind"] for cause in reply[causes]] == [kind], (fields, reply)

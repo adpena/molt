@@ -203,7 +203,9 @@ CPython and Molt reject alike ends as `source_rejected`. With two different
 errors it ends as `different`. Neither counts as a refusal. `image.refusals` has, for each refusal kind, the `refused` programs that
 it stops (`programs`) and those that nothing else stops (`only`).
 `image.failures` has the `failed` programs for each stage that the compiler
-names. `reached` of the row names the last stage that the program entered:
+names. The compiler refuses only the content of a program. An error of the
+request, the toolchain or the host ends as `failed`. `reached` of the row
+names the last stage that the program entered:
 `none`, `admit`, `image_bind`, `seal`, `published` or `judged`. The compiler's
 reply stays in the row unchanged, with every refusal. `image.stages` counts
 programs and modules for each stage. A refused program is uncalibrated, and the run is red. It is never

@@ -16,7 +16,7 @@ use std::time::Duration;
 use molt_discovery::TargetMinor;
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::filesystem::{
-    FilesystemProvider, FilesystemResolver, LookupError, PlannedSearch, SearchPlan,
+    FilesystemProvider, FilesystemResolver, LookupError, PlannedSearch, RootOwner, SearchPlan,
 };
 use molt_discovery::flow::solve::image::{Image, ImageRefusal, ModuleId};
 use molt_discovery::flow::solve::{
@@ -125,9 +125,9 @@ impl Sources for Directories<'_> {
             }
         }
         match self.resolve(name) {
-            Ok(FilesystemProvider::Source { file, is_package }) => {
-                self.parse(name, file, is_package)
-            }
+            Ok(FilesystemProvider::Source {
+                file, is_package, ..
+            }) => self.parse(name, file, is_package),
             Ok(FilesystemProvider::Namespace(_)) => Load::Namespace,
             Ok(FilesystemProvider::Extension(_)) => Load::Invalid,
             Ok(FilesystemProvider::Absent) => Load::Absent,
@@ -146,6 +146,7 @@ impl Directories<'_> {
                     FilesystemProvider::Source {
                         file: file.clone(),
                         is_package: false,
+                        owner: RootOwner::Program,
                     }
                 }));
         }
@@ -201,14 +202,13 @@ fn bind(
     let root = if entry.is_some() { "__main__" } else { name };
     let cwd = std::env::current_dir().expect("current directory");
     let sdk = cwd.join(&roots.paths[0]);
-    let mut plan = SearchPlan::new(
+    let mut plan = SearchPlan::of_program(
         entry
             .as_deref()
             .and_then(Path::parent)
             .into_iter()
             .chain(roots.paths.iter().map(PathBuf::as_path))
-            .map(|root| cwd.join(root))
-            .collect(),
+            .map(|root| cwd.join(root)),
     );
     if let Some(lib) = &roots.upstream {
         plan.install_frozen_sources(TargetMinor::Py315, &cwd.join(lib))

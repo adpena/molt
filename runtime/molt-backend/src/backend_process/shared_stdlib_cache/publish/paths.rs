@@ -1,3 +1,4 @@
+use molt_source_capture::host;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -93,12 +94,8 @@ pub(crate) fn resolved_archive_path(path: &Path) -> io::Result<PathBuf> {
             std::path::Component::CurDir => {}
             other => {
                 resolved.push(other.as_os_str());
-                match std::fs::symlink_metadata(&resolved) {
-                    Ok(_) => {
-                        resolved = std::fs::canonicalize(&resolved)?;
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error),
+                if host::link_metadata(&resolved).found()?.is_some() {
+                    resolved = host::physical(&resolved).required(&resolved)?;
                 }
             }
         }
