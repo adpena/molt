@@ -1354,7 +1354,8 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
                 .frames
                 .last()
                 .is_some_and(|frame| frame.identities.contains_key(&id)),
-            Source::Stable | Source::CInitializer => true,
+            Source::Stable => true,
+            Source::CInitializer => false,
             Source::PollReceiver => self.poll.is_some(),
             Source::StaticCell { module, index } => Image::current(|image| {
                 Ok(image
@@ -1404,9 +1405,8 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
                 Source::StaticCell { .. } => "replaced static cell value",
                 Source::ActivationSlot(_) => "expired activation slot",
                 Source::PollReceiver => "expired poll receiver",
-                Source::Stable | Source::CInitializer => {
-                    unreachable!("stable values are always live")
-                }
+                Source::CInitializer => "use of a C initializer outside the call that runs it",
+                Source::Stable => unreachable!("stable values are always live"),
             }
             .into())
         }
@@ -1977,8 +1977,18 @@ impl ExecutionHost for Invocation<'_, '_> {
         use crate::builtins::{exceptions, frames};
         use molt_ir::tir::op_kinds_generated::RefcountBalanceRole;
         use molt_ir::{OpKind, frame_entry::FrameEntryKind};
+        // Every other use of an initializer is refused with its operand.
+        let initializer = match (op.runtime, args) {
+            (
+                Some(RuntimeFn::CpythonAbiRunStaticExtensionInit),
+                &[Object(at, Source::CInitializer), ..],
+            ) => Some(at),
+            _ => None,
+        };
         for (index, &arg) in args.iter().enumerate() {
-            self.validate_operand(op, index, arg)?;
+            if index > 0 || initializer.is_none() {
+                self.validate_operand(op, index, arg)?;
+            }
         }
         use molt_ir::tir::op_kinds_generated::{ActivationSlot, activation_slot};
         if let Some(ActivationSlot::Reserve) = activation_slot(op.opcode) {
@@ -2049,16 +2059,11 @@ impl ExecutionHost for Invocation<'_, '_> {
                 .ok_or_else(|| format!("this judge links no C module with {symbol}"))?;
             return Ok(Effect::One(Object(at as u64, Source::CInitializer)));
         }
-        // An edge of a pending exception also carries the address. It reads nothing.
-        if op.runtime.is_some() && args.iter().any(|arg| arg.1 == Source::CInitializer) {
-            let (
-                Some(RuntimeFn::CpythonAbiRunStaticExtensionInit),
-                [Object(at, Source::CInitializer), name, spec, module],
-            ) = (op.runtime, args)
-            else {
-                return Err(format!("{:?} takes no C initializer", op.runtime));
+        if let Some(at) = initializer {
+            let [_, name, spec, module] = args else {
+                return Err("the call of a C initializer takes four operands".into());
             };
-            let (_, initializer) = C_INITIALIZERS[*at as usize];
+            let (_, initializer) = C_INITIALIZERS[at as usize];
             // The entry reads back an address that compiled code passes in a word.
             let address = crate::provenance::abi::expose_address(initializer as *const ());
             let bits =
@@ -3348,6 +3353,66 @@ fn boxed_loop_exit_preserves_pending_exception() {
         assert_eq!(tests, 2);
         assert_eq!(words.len(), 1);
         assert_eq!(words[0].0, inputs[1].0);
+    });
+}
+
+// HF-1652. The word of a C initializer is a position in a table. Read as an
+// object it is a small float, so each use but its call must be refused.
+#[test]
+fn a_c_initializer_has_one_use() {
+    let mut body = TirFunction::new(
+        molt_ir::PROGRAM_ENTRY_SYMBOL.into(),
+        vec![TirType::DynBox; 4],
+        TirType::DynBox,
+        molt_ir::FunctionReturnAbi::Value,
+    );
+    let result = body.fresh_value();
+    let operand = molt_ir::tir::ValueId;
+    RuntimeTestTransaction::with_explicit_capabilities("", |py| {
+        let slots = Default::default();
+        let literals = Default::default();
+        let mut host = Invocation::new(py, &slots, &literals);
+        let address = Object(0, Source::CInitializer);
+        let none = Object(MoltObject::none().bits(), Source::Stable);
+        let refused = |answer: Result<(), String>| {
+            let error = answer.expect_err("a use of the address as an object");
+            assert!(error.contains("outside the call that runs it"), "{error}");
+        };
+        for opcode in [
+            OpCode::BoxVal,
+            OpCode::UnboxVal,
+            OpCode::IncRef,
+            OpCode::DecRef,
+            OpCode::Bool,
+            OpCode::CheckException,
+        ] {
+            let op = TirOp::new(opcode, vec![operand(0)], vec![result]);
+            refused(host.apply(&body, &op, &[address]).map(drop));
+        }
+        for opcode in [OpCode::And, OpCode::Or] {
+            let op = TirOp::new(opcode, vec![operand(0), operand(1)], vec![result]);
+            refused(host.apply(&body, &op, &[address, none]).map(drop));
+            refused(host.apply(&body, &op, &[none, address]).map(drop));
+        }
+        let len = TirOp::new(OpCode::CallRuntime, vec![operand(0)], vec![result])
+            .with_runtime(RuntimeFn::Len);
+        refused(host.apply(&body, &len, &[address]).map(drop));
+        let run = TirOp::new(
+            OpCode::CallRuntime,
+            (0..4).map(operand).collect(),
+            vec![result],
+        )
+        .with_runtime(RuntimeFn::CpythonAbiRunStaticExtensionInit);
+        refused(
+            host.apply(&body, &run, &[none, address, none, none])
+                .map(drop),
+        );
+        let copy = TirOp::new(OpCode::Copy, vec![operand(0)], vec![result]);
+        refused(host.copy_value(&copy, &address).map(drop));
+        refused(host.export_results(&body, &mut [address]));
+        refused(host.discard_result(address));
+        assert_eq!(host.predicate(&address), None);
+        assert_eq!(host.switch_key(&address), None);
     });
 }
 
