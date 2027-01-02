@@ -347,3 +347,9 @@ def test_an_order_that_names_a_finding_carries_its_records(
     assert answer("SendMessage", {"to": "worker", "message": "No key here."}) == ""
     assert answer("Agent", {"prompt": "HF-90001"}, agent_id="worker-1") == ""
     assert answer("SendMessage", output["updatedInput"]) == ""
+    # A key with no record still gets the contract, once.
+    bare = {"to": "worker", "message": "Start HF-90002."}
+    sent = json.loads(answer("SendMessage", bare))["hookSpecificOutput"]
+    assert sent["updatedInput"]["message"].count("[contract of this order]") == 1
+    assert block.count("[contract of this order]") == 1
+    assert answer("SendMessage", sent["updatedInput"]) == ""
