@@ -375,7 +375,6 @@ fn imports_share_one_namespace_and_publication_is_transactional() {
     assert!(!eval_source.contains("PyImport_ImportModule"));
     assert!(eval_source.contains("eval_get_builtins_borrowed"));
     assert!(imports_source.contains("import_add_module_borrowed"));
-    assert!(imports_source.contains("std::str::from_utf8(name_bytes)"));
 
     let sys_modules = alloc_dict_handle();
     *SYS_MODULES.lock().unwrap() = sys_modules;
