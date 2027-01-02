@@ -147,7 +147,9 @@ data["other"] = 2
 """,
         encoding="utf-8",
     )
-    findings = check_typed_facts.check(repo, "HEAD", (path,))
+    findings = check_typed_facts.check(
+        repo, check_typed_facts.added_lines(repo, "HEAD"), (path,)
+    )
     assert [(f.line, f.rule, f.severity) for f in findings] == [
         (6, "TYPED-ANY", Severity.BLOCKING),
         (8, "TYPED-ANY", Severity.BLOCKING),
@@ -159,7 +161,8 @@ data["other"] = 2
 
 def test_non_python_change_needs_no_python_manifest_or_git(tmp_path: Path) -> None:
     paths = check_typed_facts.checked_python_paths(tmp_path, ["README.md"])
-    assert check_typed_facts.check(tmp_path, "absent", paths) == ()
+    nothing = check_typed_facts.AddedLines(tmp_path, {}, frozenset())
+    assert check_typed_facts.check(tmp_path, nothing, paths) == ()
 
 
 def test_excluded_and_generated_files_are_not_checked(repo: Path) -> None:
