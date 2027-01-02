@@ -75,6 +75,19 @@ change. Other roadmaps link there. Check owner, evidence and closure before resc
 
 ## One architecture
 
+**Make invalid states unrepresentable and prove each invariant once.** Apply this to
+compiler, runtime, build tools, CI and tests. Validate external data at entry. Carry
+named immutable records, closed variants and typed transitions internally. Keep
+wire keys at serialization boundaries and use maps for genuinely dynamic keys.
+When a defect recurs, extend the owning type or add a focused rule to an existing
+checker. Ratchet new violations on changed lines and prove the rule rejects the
+known failure. Never erase a type to satisfy the checker.
+
+Before removing CI work, name the exact obligation, show that the static check
+covers every affected input and measure selected work before and after. Keep the
+executable oracle for uncovered semantics, performance and platform behavior.
+Missing proof or uncertain impact requires the full affected check.
+
 **One authority per fact, transition, owner, protocol or table. Incomplete migration
 blocks landing.** Follow the invariant beyond the initial search within authorized scope.
 Trace producers, readers and backend, profile and platform siblings.

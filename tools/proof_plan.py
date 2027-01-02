@@ -6186,7 +6186,7 @@ def execute_commands(
     )
 
 
-def replay_recent_commits(plan: ProofPlan, count: int) -> dict[str, Any]:
+def replay_recent_commits(plan: ProofPlan, count: int) -> _proof_plan_cli.ReplayReport:
     return _proof_plan_cli.replay_recent_commits(
         plan,
         count,

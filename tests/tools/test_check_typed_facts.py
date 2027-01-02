@@ -117,6 +117,51 @@ def test_an_identity_shaped_str_is_advisory_and_other_strings_are_not(
     assert advisory == {(6, "TYPED-IDENTITY"), (8, "TYPED-IDENTITY")}
 
 
+def test_new_type_erasure_blocks_but_record_metadata_and_old_debt_do_not(
+    repo: Path,
+) -> None:
+    path = Path("lib.py")
+    source = """import typing as t
+from typing import Any as Dynamic, cast as convert
+old: Dynamic
+pair: tuple[
+    Dynamic,
+    int,
+]
+"""
+    (repo / path).write_text(source, encoding="utf-8")
+    _git(repo, "commit", "-am", "existing debt")
+    (repo / path).write_text(
+        source.replace("    int,", "    t.Any,")
+        + """row: 'dict[str, Dynamic]' = {}
+value = convert(list[Dynamic], row)
+other = t.cast(t.Any, row)
+label: t.Literal["Any"]
+amount: t.Annotated[int, "Any"]
+counts: dict[str, int] = {}
+counts["name"] = 1
+data = {}
+data["name"] = value
+data = counts
+data["other"] = 2
+""",
+        encoding="utf-8",
+    )
+    findings = check_typed_facts.check(repo, "HEAD", (path,))
+    assert [(f.line, f.rule, f.severity) for f in findings] == [
+        (6, "TYPED-ANY", Severity.BLOCKING),
+        (8, "TYPED-ANY", Severity.BLOCKING),
+        (9, "TYPED-CAST", Severity.BLOCKING),
+        (10, "TYPED-CAST", Severity.BLOCKING),
+        (16, "TYPED-FIELD", Severity.ADVISORY),
+    ]
+
+
+def test_non_python_change_needs_no_python_manifest_or_git(tmp_path: Path) -> None:
+    paths = check_typed_facts.checked_python_paths(tmp_path, ["README.md"])
+    assert check_typed_facts.check(tmp_path, "absent", paths) == ()
+
+
 def test_excluded_and_generated_files_are_not_checked(repo: Path) -> None:
     (repo / "vendored").mkdir()
     for path in ("vendored/mirror.py", "generated.py", "lib.py"):

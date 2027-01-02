@@ -13,9 +13,11 @@ Classes of finding:
   (ANN001, ANN002, ANN003, ANN201, ANN202), ``Any`` in a signature (ANN401),
   and a ``type: ignore`` without a rule code (PGH003).
 * **Blocking** (TYPED-BOX-ABI): a second definition of a generated ABI fact.
+* **Blocking** (AST): variable annotations and typing casts containing Any.
 * **Advisory** (AST): an identity-shaped name (``kind``, ``role``, ``mode``,
-  ``state``, ``status``, ``tier``, ``surface`` ...) annotated as plain ``str``,
-  and ``Any`` in a variable annotation. A closed type (a generated ``Literal``
+  ``state``, ``status``, ``tier``, ``surface`` ...) annotated as plain ``str``.
+  Literal field writes to inferred empty dictionaries are advisory too.
+  A closed type (a generated ``Literal``
   or an enum from the fact's one authority) is the default; the advisory asks
   for one or for the reason a string is necessary.
 
@@ -105,12 +107,15 @@ def generated_outputs(root: Path) -> frozenset[str]:
 
 def checked_python_paths(root: Path, paths: Iterable[str]) -> tuple[Path, ...]:
     """The existing, type-checked, hand-written Python files among *paths*."""
+    paths = tuple(raw for raw in paths if raw.endswith(".py"))
+    if not paths:
+        return ()
     exclusions = untyped_exclusions(root)
     generated = generated_outputs(root)
     selected: list[Path] = []
     for raw in paths:
         posix = Path(raw).as_posix()
-        if not posix.endswith(".py") or posix in generated:
+        if posix in generated:
             continue
         if any(fnmatch(posix, pattern) for pattern in exclusions):
             continue
@@ -244,18 +249,60 @@ def _is_plain_str(annotation: ast.expr) -> bool:
     return False
 
 
-def _mentions_any(annotation: ast.expr) -> bool:
-    return any(
-        (isinstance(node, ast.Name) and node.id == "Any")
-        or (isinstance(node, ast.Attribute) and node.attr == "Any")
-        for node in ast.walk(annotation)
-    )
+def _any_line(
+    annotation: ast.expr,
+    names: set[str],
+    modules: set[str],
+    lines: frozenset[int] | None = None,
+) -> int | None:
+    """Locate the type leaf, including quoted forward references."""
+    if (
+        isinstance(annotation, (ast.Name, ast.Attribute, ast.Constant))
+        and lines is not None
+        and annotation.lineno not in lines
+    ):
+        return None
+    if isinstance(annotation, ast.Name):
+        return annotation.lineno if annotation.id in names else None
+    if isinstance(annotation, ast.Attribute):
+        if (
+            annotation.attr == "Any"
+            and isinstance(annotation.value, ast.Name)
+            and annotation.value.id in modules
+        ):
+            return annotation.lineno
+        return None
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+        try:
+            inner = ast.parse(annotation.value, mode="eval").body
+        except SyntaxError:
+            return None
+        return annotation.lineno if _any_line(inner, names, modules) else None
+    if isinstance(annotation, ast.Subscript):
+        owner = annotation.value
+        kind = owner.id if isinstance(owner, ast.Name) else getattr(owner, "attr", None)
+        if kind == "Literal":
+            return None
+        if (
+            kind == "Annotated"
+            and isinstance(annotation.slice, ast.Tuple)
+            and annotation.slice.elts
+        ):
+            return _any_line(annotation.slice.elts[0], names, modules, lines)
+    for child in ast.iter_child_nodes(annotation):
+        if isinstance(child, ast.expr) and (
+            line := _any_line(child, names, modules, lines)
+        ):
+            return line
+    return None
 
 
-def advisory_findings(
+def annotation_findings(
     root: Path, path: Path, lines: frozenset[int]
 ) -> tuple[Finding, ...]:
-    """Identity-shaped ``str`` and variable ``Any`` on *lines* of *path*."""
+    """Check new type erasure without charging existing debt to unrelated edits."""
+    if not lines:
+        return ()
     try:
         tree = ast.parse(
             (root / path).read_text(encoding="utf-8"), filename=path.as_posix()
@@ -263,7 +310,91 @@ def advisory_findings(
     except SyntaxError:
         return ()
     findings: list[Finding] = []
+    modules = {"typing", "typing_extensions"}
+    names = {"Any"}
+    casts: set[str] = set()
     for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(
+                alias.asname
+                for alias in node.names
+                if alias.name in {"typing", "typing_extensions"} and alias.asname
+            )
+        elif isinstance(node, ast.ImportFrom) and node.module in {
+            "typing",
+            "typing_extensions",
+        }:
+            for alias in node.names:
+                if alias.name == "Any":
+                    names.add(alias.asname or alias.name)
+                elif alias.name == "cast":
+                    casts.add(alias.asname or alias.name)
+
+    for node in ast.walk(tree):
+        if isinstance(
+            node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        ):
+            builders: set[str] = set()
+            for statement in node.body:
+                if not isinstance(statement, ast.Assign):
+                    continue
+                for target in statement.targets:
+                    if isinstance(target, ast.Name):
+                        if (
+                            isinstance(statement.value, ast.Dict)
+                            and not statement.value.keys
+                        ):
+                            builders.add(target.id)
+                        else:
+                            builders.discard(target.id)
+                    elif (
+                        isinstance(target, ast.Subscript)
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id in builders
+                        and isinstance(target.slice, ast.Constant)
+                        and isinstance(target.slice.value, str)
+                        and target.lineno in lines
+                    ):
+                        findings.append(
+                            Finding(
+                                path,
+                                target.lineno,
+                                "TYPED-FIELD",
+                                "use a named record for fixed fields or annotate the dynamic map",
+                                Severity.ADVISORY,
+                            )
+                        )
+        if isinstance(node, (ast.AnnAssign, ast.Call)):
+            if isinstance(node, ast.Call):
+                fn = node.func
+                if not node.args or not (
+                    (isinstance(fn, ast.Name) and fn.id in casts)
+                    or (
+                        isinstance(fn, ast.Attribute)
+                        and fn.attr == "cast"
+                        and isinstance(fn.value, ast.Name)
+                        and fn.value.id in modules
+                    )
+                ):
+                    continue
+                annotation = node.args[0]
+                rule = "TYPED-CAST"
+            else:
+                annotation = node.annotation
+                rule = "TYPED-ANY"
+            line = _any_line(
+                annotation, names, modules, None if node.lineno in lines else lines
+            )
+            if line is not None:
+                findings.append(
+                    Finding(
+                        path,
+                        line if line in lines else node.lineno,
+                        rule,
+                        "replace Any with the domain type or validate unknown input from object",
+                        Severity.BLOCKING,
+                    )
+                )
         if isinstance(node, ast.AnnAssign) and node.lineno in lines:
             name = (
                 node.target.id
@@ -274,16 +405,6 @@ def advisory_findings(
             )
             if IDENTITY_NAME.search(name) and _is_plain_str(node.annotation):
                 findings.append(_identity_finding(path, node.lineno, name))
-            elif _mentions_any(node.annotation):
-                findings.append(
-                    Finding(
-                        path,
-                        node.lineno,
-                        "TYPED-ANY",
-                        f"`{name or 'value'}` is annotated with Any; name its real type",
-                        Severity.ADVISORY,
-                    )
-                )
         elif isinstance(node, ast.arg) and node.lineno in lines and node.annotation:
             if IDENTITY_NAME.search(node.arg) and _is_plain_str(node.annotation):
                 findings.append(_identity_finding(path, node.lineno, node.arg))
@@ -310,7 +431,7 @@ def check(root: Path, change: AddedLines, paths: Sequence[Path]) -> tuple[Findin
         if finding.line in added.get(finding.path, frozenset())
     ]
     for path in paths:
-        findings.extend(advisory_findings(root, path, added[path]))
+        findings.extend(annotation_findings(root, path, added[path]))
     return tuple(sorted(findings, key=lambda f: (f.path.as_posix(), f.line, f.rule)))
 
 
