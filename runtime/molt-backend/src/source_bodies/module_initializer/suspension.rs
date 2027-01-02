@@ -307,8 +307,8 @@ impl<'t> Emitter<'t> {
         pos: Option<Position>,
     ) -> Operand {
         let value = self.task_value(offset, pos);
-        // A callback with a frame proxy can unbind even a parameter that was
-        // live at entry. A fresh body-local slot begins as the missing value.
+        // A suspended body does not use the binding facts of its homes, so
+        // each read checks. A fresh body-local slot begins as the missing value.
         self.check_local(&value, name, pos);
         value
     }
