@@ -17,11 +17,12 @@ async def main():
     try:
         await it.aclose()
         print("closed", "ok")
-    except Exception as exc:
-        print("closed", type(exc).__name__)
+    except BaseException as exc:
+        print("closed", type(exc).__name__, exc)
     try:
-        await it.__anext__()
-    except Exception as exc:
+        print("after_close", await it.__anext__())
+    except BaseException as exc:
+        # The generator still waits in its `finally`, whose end raises GeneratorExit again.
         print("after_close", type(exc).__name__)
 
 

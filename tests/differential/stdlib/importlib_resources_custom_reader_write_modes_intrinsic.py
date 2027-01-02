@@ -62,19 +62,14 @@ root_view = importlib.resources.files(module)
 disk_entry = root_view.joinpath("disk.txt")
 virtual_entry = root_view.joinpath("virtual.txt")
 
-with disk_entry.open("w", encoding="utf-8") as handle:
-    handle.write("disk-new\n")
-
-disk_after = disk_entry.read_text().strip()
-disk_binary_after = disk_entry.read_bytes()
-
-virtual_write_error = "none"
-try:
-    with virtual_entry.open("w", encoding="utf-8") as handle:
-        handle.write("x")
-except BaseException as exc:
-    virtual_write_error = exc.__class__.__name__
-
-print(disk_after == "disk-new")
-print(disk_binary_after == b"disk-new\n")
-print(virtual_write_error in {"UnsupportedOperation", "FileNotFoundError"})
+for entry in (disk_entry, virtual_entry):
+    # CPython reads through a ResourceReader and never writes, even where it has a path.
+    for mode in ("w", "wb", "a"):
+        try:
+            entry.open(mode)
+        except ValueError as exc:
+            print(entry.name, type(exc).__name__, exc)
+    with entry.open("r", encoding="utf-8") as handle:
+        print(entry.name, repr(handle.read()))
+    with entry.open("rb") as handle:
+        print(entry.name, handle.read())
