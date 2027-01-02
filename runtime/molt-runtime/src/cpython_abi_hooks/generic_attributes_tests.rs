@@ -1300,7 +1300,7 @@ fn managed_generic_numeric_subclasses_share_logical_attribute_identity() {
             (
                 classes.int,
                 crate::int_bits_from_i128(py, 1i128 << 80),
-                2_f64.powi(80),
+                molt_obj_model::float_bits::pow2(80),
             ),
             (classes.float, MoltObject::from_float(1.25).bits(), 1.25),
             (

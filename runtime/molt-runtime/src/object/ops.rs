@@ -77,7 +77,7 @@ pub(crate) use dict_set_tables::{
     set_find_entry, set_find_entry_in_place_with_hash, set_pin_next, set_pop_owned,
     set_publish_staged,
 };
-pub(super) use dict_set_tables::{concat_bytes_like, fill_repeated_bytes, simd_bytes_eq};
+pub(super) use dict_set_tables::{concat_bytes_like, fill_repeated_bytes, same_bytes};
 pub(super) use equality::{
     call_binary_dunder, call_inplace_dunder, call_numeric_dunder, call_numeric_dunder_sides,
     call_sequence_dunder, eq_bool_from_bits,
@@ -1135,174 +1135,33 @@ fn emit_leak_breakdown(label: &str, live: u64, limit: u64, allocs: u64, deallocs
     let _ = std::io::stderr().flush();
 }
 
-// ---------------------------------------------------------------------------
-// SIMD-accelerated sequence element identity comparison
-// Batch-compare NaN-boxed u64 arrays to quickly find first mismatch index.
-// ---------------------------------------------------------------------------
-
-/// Compare two u64 slices for element-wise bitwise equality using SIMD.
-/// Returns the index of the first mismatch, or `len` if all elements match.
-/// This is an identity check (bits ==), not rich semantic equality.
-pub(super) fn simd_find_first_mismatch(lhs: &[u64], rhs: &[u64]) -> usize {
+/// The first index at which two runs of handles differ bit for bit, or the
+/// shorter length. This is identity, not equality. Plain integers: the compiler
+/// selects the vector form, so no processor feature has to be named or checked.
+pub(super) fn first_handle_mismatch(lhs: &[u64], rhs: &[u64]) -> usize {
     let len = lhs.len().min(rhs.len());
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("avx2") {
-            return unsafe { find_first_mismatch_avx2(lhs, rhs, len) };
-        }
-        if std::arch::is_x86_feature_detected!("sse2") {
-            return unsafe { find_first_mismatch_sse2(lhs, rhs, len) };
-        }
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        if std::arch::is_aarch64_feature_detected!("neon") {
-            return unsafe { find_first_mismatch_neon(lhs, rhs, len) };
-        }
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        return unsafe { find_first_mismatch_wasm32(lhs, rhs, len) };
-    }
-    find_first_mismatch_scalar(lhs, rhs, len)
+    let (lhs, rhs) = (&lhs[..len], &rhs[..len]);
+    let differs =
+        |a: &[u64; 4], b: &[u64; 4]| a.iter().zip(b).fold(0, |bits, (a, b)| bits | (a ^ b)) != 0;
+    let blocks = lhs.as_chunks().0.iter().zip(rhs.as_chunks().0);
+    let from = 4 * blocks.take_while(|(a, b)| !differs(a, b)).count();
+    (from..len).find(|&i| lhs[i] != rhs[i]).unwrap_or(len)
 }
 
-#[cfg(target_arch = "wasm32")]
-unsafe fn find_first_mismatch_wasm32(lhs: &[u64], rhs: &[u64], len: usize) -> usize {
-    unsafe {
-        use std::arch::wasm32::*;
-        let mut i = 0usize;
-        while i + 2 <= len {
-            let l_vec = v128_load(lhs.as_ptr().add(i) as *const v128);
-            let r_vec = v128_load(rhs.as_ptr().add(i) as *const v128);
-            let cmp = u8x16_eq(l_vec, r_vec);
-            if u8x16_bitmask(cmp) != 0xFFFF {
-                if lhs[i] != rhs[i] {
-                    return i;
-                }
-                return i + 1;
-            }
-            i += 2;
-        }
-        for j in i..len {
-            if lhs[j] != rhs[j] {
-                return j;
-            }
-        }
-        len
-    }
-}
+#[cfg(test)]
+mod kernel_tests {
+    use super::*;
 
-fn find_first_mismatch_scalar(lhs: &[u64], rhs: &[u64], len: usize) -> usize {
-    for i in 0..len {
-        if lhs[i] != rhs[i] {
-            return i;
-        }
-    }
-    len
-}
-
-#[cfg(target_arch = "x86_64")]
-unsafe fn find_first_mismatch_sse2(lhs: &[u64], rhs: &[u64], len: usize) -> usize {
-    unsafe {
-        use std::arch::x86_64::*;
-        let mut i = 0usize;
-        // Process 2 u64s (128 bits) per iteration
-        while i + 2 <= len {
-            let l_vec = _mm_loadu_si128(lhs.as_ptr().add(i) as *const __m128i);
-            let r_vec = _mm_loadu_si128(rhs.as_ptr().add(i) as *const __m128i);
-            let cmp = _mm_cmpeq_epi8(l_vec, r_vec);
-            let mask = _mm_movemask_epi8(cmp);
-            if mask != 0xFFFF {
-                // Mismatch in this 128-bit block — find which u64
-                if lhs[i] != rhs[i] {
-                    return i;
-                }
-                return i + 1;
-            }
-            i += 2;
-        }
-        // Remainder
-        for j in i..len {
-            if lhs[j] != rhs[j] {
-                return j;
-            }
-        }
-        len
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-unsafe fn find_first_mismatch_avx2(lhs: &[u64], rhs: &[u64], len: usize) -> usize {
-    unsafe {
-        use std::arch::x86_64::*;
-        let mut i = 0usize;
-        // Process 4 u64s (256 bits) per iteration
-        while i + 4 <= len {
-            let l_vec = _mm256_loadu_si256(lhs.as_ptr().add(i) as *const __m256i);
-            let r_vec = _mm256_loadu_si256(rhs.as_ptr().add(i) as *const __m256i);
-            let cmp = _mm256_cmpeq_epi64(l_vec, r_vec);
-            let mask = _mm256_movemask_epi8(cmp);
-            if mask != -1i32 {
-                // Mismatch in this 256-bit block — find which u64
-                for j in 0..4 {
-                    if lhs[i + j] != rhs[i + j] {
-                        return i + j;
-                    }
-                }
-            }
-            i += 4;
-        }
-        // Remainder with SSE2
-        while i + 2 <= len {
-            let l_vec = _mm_loadu_si128(lhs.as_ptr().add(i) as *const __m128i);
-            let r_vec = _mm_loadu_si128(rhs.as_ptr().add(i) as *const __m128i);
-            let cmp = _mm_cmpeq_epi8(l_vec, r_vec);
-            let mask = _mm_movemask_epi8(cmp);
-            if mask != 0xFFFF {
-                if lhs[i] != rhs[i] {
-                    return i;
-                }
-                return i + 1;
-            }
-            i += 2;
-        }
-        for j in i..len {
-            if lhs[j] != rhs[j] {
-                return j;
-            }
-        }
-        len
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-unsafe fn find_first_mismatch_neon(lhs: &[u64], rhs: &[u64], len: usize) -> usize {
-    unsafe {
-        use std::arch::aarch64::*;
-        let mut i = 0usize;
-        // Process 2 u64s (128 bits) per iteration
-        while i + 2 <= len {
-            let l_vec = vld1q_u64(lhs.as_ptr().add(i));
-            let r_vec = vld1q_u64(rhs.as_ptr().add(i));
-            let cmp = vceqq_u64(l_vec, r_vec);
-            // Both lanes must be all-ones (0xFFFFFFFFFFFFFFFF) for equality
-            let lane0 = vgetq_lane_u64(cmp, 0);
-            let lane1 = vgetq_lane_u64(cmp, 1);
-            if lane0 != u64::MAX {
-                return i;
-            }
-            if lane1 != u64::MAX {
-                return i + 1;
-            }
-            i += 2;
-        }
-        for j in i..len {
-            if lhs[j] != rhs[j] {
-                return j;
-            }
-        }
-        len
+    #[test]
+    fn the_mismatch_scan_matches_one_word_at_a_time() {
+        // Words that differ in the lowest byte, in the highest byte, in all.
+        crate::kernel_cases::for_each_case(&[0, 1, 1 << 63, u64::MAX], |lhs, rhs| {
+            let expected = lhs.iter().zip(rhs).position(|(a, b)| a != b);
+            assert_eq!(
+                first_handle_mismatch(lhs, rhs),
+                expected.unwrap_or(lhs.len())
+            );
+        });
     }
 }
 

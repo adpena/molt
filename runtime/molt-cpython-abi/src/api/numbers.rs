@@ -9,7 +9,7 @@ use crate::hooks::hooks_or_stubs;
 use molt_codegen_abi::NameId;
 use molt_codegen_abi::{CPYTHON_LONG_DIGIT_BITS, CPYTHON_LONG_SMALL_MAX, CPYTHON_LONG_SMALL_MIN};
 use molt_lang_obj_model::float_bits::{
-    FloatNarrowError, f16_bits_to_f64, f32_bits_to_f64, f64_to_f16_bits, f64_to_f32_bits,
+    FloatNarrowError, f16_bits_to_f64, f32_bits_to_f64, f64_to_f16_bits, f64_to_f32_bits, pow2,
 };
 use molt_lang_obj_model::int_literal::{
     IntLiteralErrorKind, ScannedIntLiteral, scan_int_literal_with_limit,
@@ -1266,7 +1266,7 @@ unsafe fn layout_long_to_f64_rounded(op: *mut PyObject, tag: CLongShape) -> f64 
     let mut value = if shift > 1023 {
         f64::INFINITY
     } else {
-        (significand as f64) * 2f64.powi(shift as i32)
+        (significand as f64) * pow2(shift as i32)
     };
     if tag.sign.as_number() < 0 {
         value = -value;

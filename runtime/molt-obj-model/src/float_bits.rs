@@ -6,19 +6,22 @@ pub enum FloatNarrowError {
     FiniteOverflow,
 }
 
-/// Exact `2^exp` for the f64 normal range, built from the bit pattern.
+/// `2^exp`, correctly rounded for every exponent, built from the bit pattern:
+/// exact from -1074 to 1023, zero below that range and infinity above it.
 ///
 /// `powi` is a floating-point intrinsic whose result is not required to be
 /// exact (Miri models that latitude deliberately); a determinism authority
-/// may not depend on it. Every power of two this module needs is a normal
-/// f64, so the encoding is a plain exponent field.
+/// may not depend on it. The one owner for every crate that scales by a power
+/// of two.
 #[inline]
-fn pow2(exp: i32) -> f64 {
-    debug_assert!(
-        (-1022..=1023).contains(&exp),
-        "pow2 exponent out of normal range"
-    );
-    f64::from_bits(((exp + 1023) as u64) << 52)
+pub const fn pow2(exp: i32) -> f64 {
+    f64::from_bits(match exp {
+        ..=-1075 => 0,
+        // A subnormal has one bit in the fraction field.
+        -1074..=-1023 => 1 << (exp + 1074),
+        -1022..=1023 => ((exp + 1023) as u64) << 52,
+        1024.. => return f64::INFINITY,
+    })
 }
 
 #[inline]
@@ -131,7 +134,7 @@ mod tests {
     }
 
     #[test]
-    fn pow2_is_exact_across_the_normal_range() {
+    fn pow2_is_exact_for_every_exponent() {
         assert_eq!(pow2(0), 1.0);
         assert_eq!(pow2(-24).to_bits(), (1.0f64 / 16_777_216.0).to_bits());
         assert_eq!(pow2(1023).to_bits(), 0x7fe0_0000_0000_0000);
@@ -139,8 +142,16 @@ mod tests {
         for exp in -1022..=1022 {
             assert_eq!(pow2(exp) * pow2(-exp), 1.0, "2^{exp} * 2^-{exp}");
         }
-        for exp in -1021..=1023 {
+        // Doubling is exact, also from a subnormal, and 2 * 2^1023 is infinity.
+        for exp in -1073..=1024 {
             assert_eq!(pow2(exp), 2.0 * pow2(exp - 1), "2^{exp} doubling");
+        }
+        assert_eq!(pow2(-1074).to_bits(), 1);
+        for exp in [i32::MIN, -1076, -1075] {
+            assert_eq!(pow2(exp).to_bits(), 0, "2^{exp}");
+        }
+        for exp in [1024, 1025, i32::MAX] {
+            assert_eq!(pow2(exp), f64::INFINITY, "2^{exp}");
         }
     }
 }

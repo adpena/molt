@@ -31710,6 +31710,7 @@ RUNTIME_EXECUTION_ABIS: dict[str, RuntimeExecutionAbi] = {
     '__molt_math_to_bigint': RuntimeExecutionAbi('Boundary', '__molt_math_to_bigint'),
     '__molt_math_to_f64': RuntimeExecutionAbi('Boundary', '__molt_math_to_f64'),
     '__molt_math_to_i64': RuntimeExecutionAbi('Boundary', '__molt_math_to_i64'),
+    '__molt_math_tuple_snapshot': RuntimeExecutionAbi('Attached', '__molt_math_tuple_snapshot__molt_context_5d2e1fc649266208'),
     '__molt_math_type_name': RuntimeExecutionAbi('Attached', '__molt_math_type_name__molt_context_5d2e1fc649266208'),
     '__molt_native_reference_complete': RuntimeExecutionAbi('Boundary', '__molt_native_reference_complete'),
     '__molt_path_alloc_bytes': RuntimeExecutionAbi('Attached', '__molt_path_alloc_bytes__molt_context_5d2e1fc649266208'),

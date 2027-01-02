@@ -262,220 +262,32 @@ pub(crate) fn hash_string_bytes(_py: &PyToken<'_>, bytes: &[u8]) -> i64 {
     if bytes.is_empty() {
         return 0;
     }
-    let secret = hash_secret(_py);
-    let Ok(text) = std::str::from_utf8(bytes) else {
+    hash_text_with_secret(bytes, hash_secret(_py))
+}
+
+/// CPython hashes the code points of a `str`, lone surrogates too, in the width
+/// of the widest one.
+fn hash_text_with_secret(bytes: &[u8], secret: &HashSecret) -> i64 {
+    if bytes.is_ascii() {
         return hash_bytes_with_secret(bytes, secret);
-    };
-    // SIMD fast path: if all bytes < 0x80, all codepoints are ASCII (max_codepoint ≤ 0x7F).
-    // Use SIMD to check this in bulk rather than iterating char-by-char.
-    let max_codepoint = simd_max_byte_value(bytes);
+    }
+    let code_points = || molt_obj_model::text_storage::code_points(bytes);
+    let widest = code_points().max().unwrap_or(0);
     let mut hasher = SipHasher13::new(secret.k0, secret.k1);
-    if max_codepoint <= 0x7f {
-        // Pure ASCII: each byte is a codepoint, hash as u8 directly
-        hasher.update(bytes);
-    } else if max_codepoint <= 0xff {
-        for ch in text.chars() {
-            hasher.update(&[ch as u8]);
+    if widest <= 0xff {
+        for code in code_points() {
+            hasher.update(&[code as u8]);
         }
-    } else if max_codepoint <= 0xffff {
-        for ch in text.chars() {
-            let bytes = (ch as u16).to_ne_bytes();
-            hasher.update(&bytes);
+    } else if widest <= 0xffff {
+        for code in code_points() {
+            hasher.update(&(code as u16).to_ne_bytes());
         }
     } else {
-        for ch in text.chars() {
-            let bytes = (ch as u32).to_ne_bytes();
-            hasher.update(&bytes);
+        for code in code_points() {
+            hasher.update(&code.to_ne_bytes());
         }
     }
     fix_hash(hasher.finish() as i64)
-}
-
-/// SIMD-accelerated max byte value scan. Returns the maximum byte value in the slice.
-/// Used to quickly determine string encoding width (ASCII, Latin-1, BMP, full Unicode).
-#[inline]
-fn simd_max_byte_value(bytes: &[u8]) -> u32 {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if bytes.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
-            return unsafe { simd_max_byte_avx2(bytes) };
-        }
-        if bytes.len() >= 16 && std::arch::is_x86_feature_detected!("sse2") {
-            return unsafe { simd_max_byte_sse2(bytes) };
-        }
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        if bytes.len() >= 16 && std::arch::is_aarch64_feature_detected!("neon") {
-            return unsafe { simd_max_byte_neon(bytes) };
-        }
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        if bytes.len() >= 16 {
-            return unsafe { simd_max_byte_wasm32(bytes) };
-        }
-    }
-    // Scalar fallback — also handles short strings and decodes actual codepoints
-    let mut max = 0u32;
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        for ch in text.chars() {
-            max = max.max(ch as u32);
-        }
-    } else {
-        for &b in bytes {
-            max = max.max(b as u32);
-        }
-    }
-    max
-}
-
-#[cfg(target_arch = "x86_64")]
-unsafe fn simd_max_byte_sse2(bytes: &[u8]) -> u32 {
-    unsafe {
-        use std::arch::x86_64::*;
-        let mut i = 0usize;
-        let mut vmax = _mm_setzero_si128();
-        while i + 16 <= bytes.len() {
-            let v = _mm_loadu_si128(bytes.as_ptr().add(i) as *const __m128i);
-            vmax = _mm_max_epu8(vmax, v);
-            i += 16;
-        }
-        // Horizontal max: fold 128 bits down to a single max byte
-        let hi64 = _mm_srli_si128(vmax, 8);
-        vmax = _mm_max_epu8(vmax, hi64);
-        let hi32 = _mm_srli_si128(vmax, 4);
-        vmax = _mm_max_epu8(vmax, hi32);
-        let hi16 = _mm_srli_si128(vmax, 2);
-        vmax = _mm_max_epu8(vmax, hi16);
-        let hi8 = _mm_srli_si128(vmax, 1);
-        vmax = _mm_max_epu8(vmax, hi8);
-        let mut max = (_mm_extract_epi8(vmax, 0) & 0xFF) as u32;
-        // Tail bytes
-        for &b in &bytes[i..] {
-            max = max.max(b as u32);
-        }
-        // If all bytes < 0x80, return the byte max directly (it's ASCII, so codepoint == byte)
-        // If any byte >= 0x80, fall back to full codepoint scan since UTF-8 multi-byte chars
-        // could have codepoints > 0xFF
-        if max >= 0x80 {
-            let mut cp_max = 0u32;
-            if let Ok(text) = std::str::from_utf8(bytes) {
-                for ch in text.chars() {
-                    cp_max = cp_max.max(ch as u32);
-                }
-            }
-            return cp_max;
-        }
-        max
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-unsafe fn simd_max_byte_avx2(bytes: &[u8]) -> u32 {
-    unsafe {
-        use std::arch::x86_64::*;
-        let mut i = 0usize;
-        let mut vmax = _mm256_setzero_si256();
-        while i + 32 <= bytes.len() {
-            let v = _mm256_loadu_si256(bytes.as_ptr().add(i) as *const __m256i);
-            vmax = _mm256_max_epu8(vmax, v);
-            i += 32;
-        }
-        // Fold 256 to 128
-        let lo = _mm256_castsi256_si128(vmax);
-        let hi = _mm256_extracti128_si256(vmax, 1);
-        let mut v128 = _mm_max_epu8(lo, hi);
-        // Fold 128 to single byte
-        let hi64 = _mm_srli_si128(v128, 8);
-        v128 = _mm_max_epu8(v128, hi64);
-        let hi32 = _mm_srli_si128(v128, 4);
-        v128 = _mm_max_epu8(v128, hi32);
-        let hi16 = _mm_srli_si128(v128, 2);
-        v128 = _mm_max_epu8(v128, hi16);
-        let hi8 = _mm_srli_si128(v128, 1);
-        v128 = _mm_max_epu8(v128, hi8);
-        let mut max = (_mm_extract_epi8(v128, 0) & 0xFF) as u32;
-        for &b in &bytes[i..] {
-            max = max.max(b as u32);
-        }
-        if max >= 0x80 {
-            let mut cp_max = 0u32;
-            if let Ok(text) = std::str::from_utf8(bytes) {
-                for ch in text.chars() {
-                    cp_max = cp_max.max(ch as u32);
-                }
-            }
-            return cp_max;
-        }
-        max
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-unsafe fn simd_max_byte_neon(bytes: &[u8]) -> u32 {
-    unsafe {
-        use std::arch::aarch64::*;
-        let mut i = 0usize;
-        let mut vmax = vdupq_n_u8(0);
-        while i + 16 <= bytes.len() {
-            let v = vld1q_u8(bytes.as_ptr().add(i));
-            vmax = vmaxq_u8(vmax, v);
-            i += 16;
-        }
-        let mut max = vmaxvq_u8(vmax) as u32;
-        for &b in &bytes[i..] {
-            max = max.max(b as u32);
-        }
-        if max >= 0x80 {
-            let mut cp_max = 0u32;
-            if let Ok(text) = std::str::from_utf8(bytes) {
-                for ch in text.chars() {
-                    cp_max = cp_max.max(ch as u32);
-                }
-            }
-            return cp_max;
-        }
-        max
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-unsafe fn simd_max_byte_wasm32(bytes: &[u8]) -> u32 {
-    unsafe {
-        use std::arch::wasm32::*;
-        let mut i = 0usize;
-        let mut vmax = u8x16_splat(0);
-        while i + 16 <= bytes.len() {
-            let v = v128_load(bytes.as_ptr().add(i) as *const v128);
-            vmax = u8x16_max(vmax, v);
-            i += 16;
-        }
-        // Horizontal max: fold 128 bits down to single byte
-        let hi64 =
-            u8x16_shuffle::<8, 9, 10, 11, 12, 13, 14, 15, 0, 0, 0, 0, 0, 0, 0, 0>(vmax, vmax);
-        vmax = u8x16_max(vmax, hi64);
-        let hi32 = u8x16_shuffle::<4, 5, 6, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>(vmax, vmax);
-        vmax = u8x16_max(vmax, hi32);
-        let hi16 = u8x16_shuffle::<2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>(vmax, vmax);
-        vmax = u8x16_max(vmax, hi16);
-        let hi8 = u8x16_shuffle::<1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>(vmax, vmax);
-        vmax = u8x16_max(vmax, hi8);
-        let mut max = u8x16_extract_lane::<0>(vmax) as u32;
-        for &b in &bytes[i..] {
-            max = max.max(b as u32);
-        }
-        if max >= 0x80 {
-            let mut cp_max = 0u32;
-            if let Ok(text) = std::str::from_utf8(bytes) {
-                for ch in text.chars() {
-                    cp_max = cp_max.max(ch as u32);
-                }
-            }
-            return cp_max;
-        }
-        max
-    }
 }
 
 // Object consumers may call this only after proving the exact str hash
@@ -1461,6 +1273,21 @@ mod numeric_hash_tests {
             expected,
         );
         assert_eq!(hash_bytes_with_secret(b"", &HashSecret { k0: 0, k1: 0 }), 0);
+        // `hash(text)` of CPython 3.12 and 3.15 with PYTHONHASHSEED=0.
+        for (text, expected) in [
+            ("a".as_bytes().to_vec(), 4644417185603328019),
+            ("é".repeat(20).into_bytes(), 3972893850819891460),
+            (b"\xed\xa0\x80".to_vec(), 5926611903945376553),
+            (b"x\xed\xb3\xbf".repeat(12), 3441721703200753320),
+            ("€".repeat(20).into_bytes(), 6350542991716242911),
+            ("😀".repeat(9).into_bytes(), -594680023936881545),
+        ] {
+            assert_eq!(
+                super::hash_text_with_secret(&text, &HashSecret { k0: 0, k1: 0 }),
+                fix_hash(expected),
+                "{text:x?}",
+            );
+        }
         assert_eq!(
             super::hash_complex(0.0, 3000.0),
             if PY_HASH_WIDTH == 64 {

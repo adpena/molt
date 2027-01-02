@@ -12,6 +12,9 @@ pub mod bridge;
 #[cfg(test)]
 #[path = "../../molt-runtime-core/src/bridge_test_stubs.rs"]
 mod bridge_test_stubs;
+#[cfg(test)]
+#[path = "../../test_support/kernel_cases.rs"]
+mod kernel_cases;
 
 pub mod cmath_mod;
 pub mod fractions;

@@ -19,6 +19,24 @@ pub fn code_points(bytes: &[u8]) -> CodePoints<'_> {
     }
 }
 
+/// How many bytes at the start of `bytes` are ASCII. It tests 16 bytes at a time
+/// in plain integers, so every processor runs this one kernel.
+pub fn ascii_prefix_len(bytes: &[u8]) -> usize {
+    const HIGH_BITS: u128 = u128::from_ne_bytes([0x80; 16]);
+    let (blocks, _) = bytes.as_chunks::<16>();
+    let whole = blocks
+        .iter()
+        .take_while(|block| u128::from_ne_bytes(**block) & HIGH_BITS == 0)
+        .count()
+        * 16;
+    let tail = &bytes[whole..];
+    whole
+        + tail
+            .iter()
+            .position(|byte| !byte.is_ascii())
+            .unwrap_or(tail.len())
+}
+
 /// Bytes of the code point whose first byte is `first`; one for a byte that
 /// starts none, so a scan always advances.
 pub const fn code_point_width(first: u8) -> usize {
@@ -174,6 +192,9 @@ pub fn push_backslash_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     }
 }
 
+#[cfg(test)]
+#[path = "../../test_support/kernel_cases.rs"]
+mod kernel_cases;
 #[cfg(test)]
 #[path = "text_storage_tests.rs"]
 mod text_storage_tests;

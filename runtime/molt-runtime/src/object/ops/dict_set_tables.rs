@@ -755,7 +755,7 @@ pub(crate) unsafe fn dict_exact_string_lookup(
                     };
                     if key.len() == token.len()
                         && (key.as_ptr() == token.as_ptr()
-                            || simd_bytes_eq(key.as_ptr(), token.as_ptr(), token.len()))
+                            || same_bytes(key.as_ptr(), token.as_ptr(), token.len()))
                     {
                         return ExactStringLookup::Found(index);
                     }
@@ -1555,223 +1555,41 @@ pub(crate) unsafe fn dict_find_entry(
     }
 }
 
-// ---------------------------------------------------------------------------
-// SIMD-accelerated byte-level equality for string/bytes comparisons.
-// For short strings (< 32 bytes), the compiler-generated memcmp is fast enough.
-// For longer strings, explicit SIMD provides measurable wins especially on
-// Apple Silicon where NEON is always available with no runtime detection cost.
-// ---------------------------------------------------------------------------
-
-/// SIMD byte equality: returns true if `a[..len] == b[..len]`.
-/// Precondition: both pointers are valid for `len` bytes.
+/// Whether two byte spans of one length are equal. Dictionary keys are short, so
+/// up to 31 bytes take two loads that overlap. Longer spans use the kernels of
+/// `byte_compare`.
+///
+/// # Safety
+/// Both pointers are valid for `len` bytes.
 #[inline(always)]
-pub(in crate::object) unsafe fn simd_bytes_eq(a: *const u8, b: *const u8, len: usize) -> bool {
-    unsafe {
-        // Tiny strings (<=8 bytes): direct comparison, no SIMD overhead.
-        if len <= 8 {
-            if len == 0 {
-                return true;
-            }
-            return std::slice::from_raw_parts(a, len) == std::slice::from_raw_parts(b, len);
-        }
-
-        // Short strings (9-15 bytes): compare overlapping 8-byte windows.
-        // This covers the full range without underflowing the tail pointer.
-        if len < 16 {
-            return simd_bytes_eq_short_u64(a, b, len);
-        }
-
-        // Short strings (16-31 bytes): use NEON/SSE2 16-byte loads instead of
-        // scalar memcmp. Two overlapping 16-byte loads cover any length in
-        // 16..31 without a loop, which is measurably faster for dict-key
-        // comparisons where keys are typically short identifiers (< 32 bytes).
-        #[cfg(target_arch = "aarch64")]
-        if len < 32 {
-            return simd_bytes_eq_short_neon(a, b, len);
-        }
-        #[cfg(target_arch = "x86_64")]
-        if len < 32 {
-            if std::arch::is_x86_feature_detected!("sse2") {
-                return simd_bytes_eq_short_sse2(a, b, len);
-            }
-            return std::slice::from_raw_parts(a, len) == std::slice::from_raw_parts(b, len);
-        }
-        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-        if len < 32 {
-            return std::slice::from_raw_parts(a, len) == std::slice::from_raw_parts(b, len);
-        }
-
-        // Long strings (>= 32 bytes): full SIMD loops.
-        #[cfg(target_arch = "x86_64")]
-        {
-            if std::arch::is_x86_feature_detected!("avx2") {
-                return simd_bytes_eq_avx2(a, b, len);
-            }
-            return simd_bytes_eq_sse2(a, b, len);
-        }
-        #[cfg(target_arch = "aarch64")]
-        {
-            return simd_bytes_eq_neon(a, b, len);
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            return simd_bytes_eq_wasm32(a, b, len);
-        }
-        #[allow(unreachable_code)]
-        {
-            std::slice::from_raw_parts(a, len) == std::slice::from_raw_parts(b, len)
+pub(in crate::object) unsafe fn same_bytes(a: *const u8, b: *const u8, len: usize) -> bool {
+    /// The first and the last word of a span that has at least one.
+    unsafe fn ends<T: Copy>(ptr: *const u8, len: usize) -> [T; 2] {
+        // SAFETY: the caller's span has `len` bytes, at least one `T`.
+        unsafe {
+            [
+                ptr.cast::<T>().read_unaligned(),
+                ptr.add(len - size_of::<T>()).cast::<T>().read_unaligned(),
+            ]
         }
     }
-}
-
-/// Short-string equality for 9-15 bytes: overlapping unaligned 8-byte loads.
-#[inline(always)]
-unsafe fn simd_bytes_eq_short_u64(a: *const u8, b: *const u8, len: usize) -> bool {
-    debug_assert!((9..16).contains(&len));
+    // SAFETY: the caller's contract; each arm gives `ends` a word that fits.
     unsafe {
-        let head_a = std::ptr::read_unaligned(a as *const u64);
-        let head_b = std::ptr::read_unaligned(b as *const u64);
-        if head_a != head_b {
-            return false;
-        }
-        let tail_a = std::ptr::read_unaligned(a.add(len - 8) as *const u64);
-        let tail_b = std::ptr::read_unaligned(b.add(len - 8) as *const u64);
-        tail_a == tail_b
-    }
-}
-
-/// NEON short-string equality for 16-31 bytes: two overlapping 16-byte loads.
-#[cfg(target_arch = "aarch64")]
-#[inline(always)]
-unsafe fn simd_bytes_eq_short_neon(a: *const u8, b: *const u8, len: usize) -> bool {
-    use std::arch::aarch64::*;
-    debug_assert!((16..32).contains(&len));
-    unsafe {
-        // Load from the start
-        let va0 = vld1q_u8(a);
-        let vb0 = vld1q_u8(b);
-        let cmp0 = vceqq_u8(va0, vb0);
-        // Load from (end - 16), overlapping with the first load for short strings
-        let va1 = vld1q_u8(a.add(len - 16));
-        let vb1 = vld1q_u8(b.add(len - 16));
-        let cmp1 = vceqq_u8(va1, vb1);
-        // Both loads must match: AND the comparison results and check all-0xFF
-        let combined = vandq_u8(cmp0, cmp1);
-        vminvq_u8(combined) == 0xFF
-    }
-}
-
-/// SSE2 short-string equality for 16-31 bytes: two overlapping 16-byte loads.
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-unsafe fn simd_bytes_eq_short_sse2(a: *const u8, b: *const u8, len: usize) -> bool {
-    unsafe {
-        use std::arch::x86_64::*;
-        debug_assert!((16..32).contains(&len));
-        // Load from the start
-        let va0 = _mm_loadu_si128(a as *const __m128i);
-        let vb0 = _mm_loadu_si128(b as *const __m128i);
-        let cmp0 = _mm_cmpeq_epi8(va0, vb0);
-        // Load from (end - 16), overlapping with the first load
-        let va1 = _mm_loadu_si128(a.add(len - 16) as *const __m128i);
-        let vb1 = _mm_loadu_si128(b.add(len - 16) as *const __m128i);
-        let cmp1 = _mm_cmpeq_epi8(va1, vb1);
-        // Both must be all-equal: AND the masks
-        let mask0 = _mm_movemask_epi8(cmp0);
-        let mask1 = _mm_movemask_epi8(cmp1);
-        (mask0 & mask1) == 0xFFFF
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-#[inline]
-unsafe fn simd_bytes_eq_wasm32(a: *const u8, b: *const u8, len: usize) -> bool {
-    unsafe {
-        use std::arch::wasm32::*;
-        let mut i = 0usize;
-        while i + 16 <= len {
-            let va = v128_load(a.add(i) as *const v128);
-            let vb = v128_load(b.add(i) as *const v128);
-            let cmp = u8x16_eq(va, vb);
-            if u8x16_bitmask(cmp) != 0xFFFF {
-                return false;
+        match len {
+            0 => true,
+            1 => *a == *b,
+            2..4 => ends::<u16>(a, len) == ends::<u16>(b, len),
+            4..8 => ends::<u32>(a, len) == ends::<u32>(b, len),
+            8..16 => ends::<u64>(a, len) == ends::<u64>(b, len),
+            16..32 => ends::<u128>(a, len) == ends::<u128>(b, len),
+            _ => {
+                let (a, b) = (
+                    std::slice::from_raw_parts(a, len),
+                    std::slice::from_raw_parts(b, len),
+                );
+                molt_obj_model::byte_compare::first_difference(a, b) == len
             }
-            i += 16;
         }
-        std::slice::from_raw_parts(a.add(i), len - i)
-            == std::slice::from_raw_parts(b.add(i), len - i)
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[inline]
-unsafe fn simd_bytes_eq_sse2(a: *const u8, b: *const u8, len: usize) -> bool {
-    unsafe {
-        use std::arch::x86_64::*;
-        let mut i = 0usize;
-        while i + 16 <= len {
-            let va = _mm_loadu_si128(a.add(i) as *const __m128i);
-            let vb = _mm_loadu_si128(b.add(i) as *const __m128i);
-            let cmp = _mm_cmpeq_epi8(va, vb);
-            if _mm_movemask_epi8(cmp) != 0xFFFF {
-                return false;
-            }
-            i += 16;
-        }
-        // Tail: compare remaining bytes
-        std::slice::from_raw_parts(a.add(i), len - i)
-            == std::slice::from_raw_parts(b.add(i), len - i)
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[inline]
-unsafe fn simd_bytes_eq_avx2(a: *const u8, b: *const u8, len: usize) -> bool {
-    unsafe {
-        use std::arch::x86_64::*;
-        let mut i = 0usize;
-        while i + 32 <= len {
-            let va = _mm256_loadu_si256(a.add(i) as *const __m256i);
-            let vb = _mm256_loadu_si256(b.add(i) as *const __m256i);
-            let cmp = _mm256_cmpeq_epi8(va, vb);
-            if _mm256_movemask_epi8(cmp) != -1i32 {
-                return false;
-            }
-            i += 32;
-        }
-        // SSE2 tail for 16-byte remainder
-        if i + 16 <= len {
-            let va = _mm_loadu_si128(a.add(i) as *const __m128i);
-            let vb = _mm_loadu_si128(b.add(i) as *const __m128i);
-            let cmp = _mm_cmpeq_epi8(va, vb);
-            if _mm_movemask_epi8(cmp) != 0xFFFF {
-                return false;
-            }
-            i += 16;
-        }
-        std::slice::from_raw_parts(a.add(i), len - i)
-            == std::slice::from_raw_parts(b.add(i), len - i)
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-#[inline]
-unsafe fn simd_bytes_eq_neon(a: *const u8, b: *const u8, len: usize) -> bool {
-    unsafe {
-        use std::arch::aarch64::*;
-        let mut i = 0usize;
-        while i + 16 <= len {
-            let va = vld1q_u8(a.add(i));
-            let vb = vld1q_u8(b.add(i));
-            let cmp = vceqq_u8(va, vb);
-            // vminvq_u8 returns 0xFF if all lanes equal, < 0xFF if any differ
-            if vminvq_u8(cmp) != 0xFF {
-                return false;
-            }
-            i += 16;
-        }
-        std::slice::from_raw_parts(a.add(i), len - i)
-            == std::slice::from_raw_parts(b.add(i), len - i)
     }
 }
 
@@ -1798,11 +1616,7 @@ unsafe fn string_bits_eq(_py: &PyToken<'_>, a_bits: u64, b_bits: u64) -> Option<
         if a_len != b_len {
             return Some(false);
         }
-        Some(simd_bytes_eq(
-            string_bytes(a_ptr),
-            string_bytes(b_ptr),
-            a_len,
-        ))
+        Some(same_bytes(string_bytes(a_ptr), string_bytes(b_ptr), a_len))
     }
 }
 
@@ -2835,7 +2649,7 @@ pub(crate) unsafe fn dict_physical_string_row(
                     && let Some(key_ptr) = obj_from_bits(row.key).as_ptr()
                     && object_type_id(key_ptr) == TYPE_ID_STRING
                     && string_len(key_ptr) == key.len()
-                    && simd_bytes_eq(string_bytes(key_ptr), key.as_ptr(), key.len())
+                    && same_bytes(string_bytes(key_ptr), key.as_ptr(), key.len())
                 {
                     return Some(index - 1);
                 }
@@ -3280,3 +3094,17 @@ pub(crate) unsafe fn dict_wipe_module_names(py: &PyToken<'_>, ptr: *mut u8) {
 }
 
 include!("../../attached_exports_generated/object/ops/dict_set_tables.rs");
+
+#[cfg(test)]
+mod kernel_tests {
+    use super::*;
+
+    #[test]
+    fn byte_equality_matches_slice_equality() {
+        crate::kernel_cases::for_each_case(&[0x00, 0x7f, 0x80, 0xff], |a, b| {
+            // SAFETY: both pointers are valid for `a.len()` bytes.
+            let equal = unsafe { same_bytes(a.as_ptr(), b.as_ptr(), a.len()) };
+            assert_eq!(equal, a == b, "{a:x?} {b:x?}");
+        });
+    }
+}
