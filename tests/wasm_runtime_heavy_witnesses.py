@@ -354,6 +354,8 @@ def missing_grants_source(root: Path, tmp_path: Path) -> Path:
     src.write_text(
         textwrap.dedent(
             """\
+            import time
+
             from _intrinsics import require_intrinsic
 
             require_operation = require_intrinsic("molt_capabilities_require_operation")
@@ -373,6 +375,21 @@ def missing_grants_source(root: Path, tmp_path: Path) -> Path:
                     print(type(exc).__name__, str(exc))
                 else:
                     print("unexpected operation admission")
+
+            clocks = (
+                time.time,
+                time.time_ns,
+                time.localtime,
+                time.gmtime,
+                lambda: time.get_clock_info("time"),
+            )
+            for read in clocks:
+                try:
+                    read()
+                except PermissionError as exc:
+                    print(str(exc))
+                else:
+                    print("unexpected clock")
             """
         ),
         encoding="utf-8",
