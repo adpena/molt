@@ -19436,6 +19436,7 @@ def test_run_script_replays_build_messages_and_warnings_in_non_json_mode(
             "consumer_output": str(consumer_output),
             "build_products": reported_launch_products(consumer_output),
             "messages": [f"Successfully built {consumer_output}"],
+            "stdout": "linker note\n",
             "compile_diagnostics": {"total_sec": 0.125, "module_count": 1},
         },
         warnings=["cache reused"],
@@ -19471,6 +19472,9 @@ def test_run_script_replays_build_messages_and_warnings_in_non_json_mode(
     assert f"Successfully built {consumer_output}" in captured.err
     assert "Warning: cache reused" in captured.err
     assert "Build diagnostics:" in captured.err
+    # Standard output belongs to the program that runs.
+    assert "linker note" in captured.err
+    assert captured.out == ""
 
 
 def test_run_script_surfaces_nested_build_error_detail_in_non_json_mode(

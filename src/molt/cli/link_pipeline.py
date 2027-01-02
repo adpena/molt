@@ -669,6 +669,9 @@ def _prepare_native_link(
                         stderr=link_process.stderr,
                         output=link_selection_candidate,
                     )
+                    if selection.arguments:
+                        # The receipt now holds the trace that the build asked for.
+                        link_process.stdout = ""
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
             with contextlib.suppress(OSError):
                 link_output.unlink()
