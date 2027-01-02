@@ -2228,13 +2228,9 @@ fn tuple_items<'py>(
     _py: &'py PyToken,
     bits: u64,
 ) -> Option<molt_runtime_core::RuntimeValueCollection<'py>> {
-    let Some(ptr) = obj_from_bits(bits)
-        .as_ptr()
-        .filter(|&ptr| unsafe { object_type_id(ptr) } == TYPE_ID_TUPLE)
-    else {
+    let Some(items) = tuple_snapshot(_py, bits).ok()? else {
         return collect_values_vec(_py, bits);
     };
-    let items = unsafe { seq_snapshot(_py, ptr) }?;
     let mut out = molt_runtime_core::RuntimeValueCollection::with_capacity(_py, items.len());
     for &item in items.iter() {
         out.push(OwnedRuntimeValue::retain(_py, item));

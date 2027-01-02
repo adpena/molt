@@ -12893,6 +12893,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Boundary,
             physical_symbol: "__molt_math_to_i64",
         },
+        "__molt_math_tuple_snapshot" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "__molt_math_tuple_snapshot__molt_context_5d2e1fc649266208",
+        },
         "__molt_math_type_name" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "__molt_math_type_name__molt_context_5d2e1fc649266208",
