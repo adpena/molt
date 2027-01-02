@@ -48,6 +48,7 @@ __all__ = [
     "Verdict",
     "canonicalize_stdout",
     "normalize_relaxed",
+    "error_text",
     "extract_exception_signature",
     "stderr_matches",
     "stdout_matches",
@@ -178,6 +179,40 @@ def extract_exception_signature(stderr: str) -> tuple[str, str] | None:
         message = match.group("message") or ""
         return etype, message
     return None
+
+
+_TRACEBACK_HEADER_RE = re.compile(
+    r"(?P<margin> *(?:[|+] )?)(?:Exception Group )?"
+    r"Traceback \(most recent call last\):"
+)
+_FRAME_RE = re.compile(r'File "(?P<path>.*)", line \d+, in (?P<function>.*)')
+
+
+def error_text(stderr: str, *, root: str) -> str | None:
+    """What a program wrote to stderr, or None for an empty stderr, in the form
+    that two checkouts and two library versions share.
+
+    Each traceback keeps its exception, with every line of the message, and the
+    function and file name of its innermost frame. The other frames, the line
+    numbers and the source lines go. All other text stays, and a path under
+    ``root`` loses that prefix."""
+    lines = stderr.removesuffix("\n").split("\n") if stderr else []
+    kept: list[str] = []
+    at = 0
+    while at < len(lines):
+        header = _TRACEBACK_HEADER_RE.fullmatch(lines[at])
+        kept.append(lines[at])
+        at += 1
+        if header is None:
+            continue
+        margin = header["margin"].replace("+", "|")
+        # The frames are indented below the margin, and the exception is not.
+        while at < len(lines) and lines[at].startswith(f"{margin}  "):
+            if frame := _FRAME_RE.fullmatch(lines[at].removeprefix(margin).strip()):
+                name = re.split(r"[/\\]", frame["path"])[-1]
+                kept[-1] = f"{margin}at {frame['function']} in {name}"
+            at += 1
+    return "\n".join(kept).replace(root.rstrip("/") + "/", "") if lines else None
 
 
 def stderr_matches(cpython_stderr: str, molt_stderr: str, mode: str) -> bool:

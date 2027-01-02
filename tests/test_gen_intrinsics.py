@@ -28,7 +28,7 @@ def test_public_object_declaration_matches_cpython_census(version: str) -> None:
     assert fixture["implementation"] == "cpython"
     assert fixture["version"][:2] == [int(part) for part in version.split(".")]
     for symbol, identity in load_public_objects().items():
-        if fixture["version"][1] < identity.min_python_minor:
+        if not identity.available(fixture["version"][1]):
             continue
         expected = {
             "kind": identity.kind.value,
@@ -113,7 +113,7 @@ def test_public_math_signatures_match_the_independent_host_binder() -> None:
         if (
             identity.module != "math"
             or identity.call is None
-            or sys.version_info.minor < identity.min_python_minor
+            or not identity.available(sys.version_info.minor)
         ):
             continue
         declaration = identity.call
@@ -865,7 +865,6 @@ def test_serial_resolvers_are_leaf_owned() -> None:
     leaf_index = (leaf_root / "mod.rs").read_text(encoding="utf-8")
 
     cases = {
-        "base64": ("stdlib_serial", "base64_mod", "molt_base64_b64encode"),
         "binascii": ("stdlib_serial", "binascii", "molt_binascii_crc32"),
         "configparser": (
             "stdlib_serial",

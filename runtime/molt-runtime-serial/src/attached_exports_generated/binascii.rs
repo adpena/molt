@@ -19,6 +19,16 @@ pub unsafe extern "C" fn molt_binascii_incomplete_type(__context: u64) -> u64 {
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_binascii_incomplete_type_attached_body(_py)
 }
+#[unsafe(export_name = "molt_binascii_alphabets__molt_context_5d2e1fc649266208")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_binascii_alphabets(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_binascii_alphabets,
+    );
+    let _py: &molt_runtime_core::PyToken =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_binascii_alphabets_attached_body(_py)
+}
 #[unsafe(export_name = "molt_binascii_a2b_base64__molt_context_5d2e1fc649266208")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_binascii_a2b_base64(
@@ -33,15 +43,195 @@ pub unsafe extern "C" fn molt_binascii_a2b_base64(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_binascii_a2b_base64_attached_body(_py, data_bits, strict_bits)
 }
+#[unsafe(export_name = "molt_binascii_a2b_base64_315__molt_context_5d2e1fc649266208")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_binascii_a2b_base64_315(
+    __context: u64,
+    data_bits: u64,
+    strict_bits: u64,
+    padded_bits: u64,
+    alphabet_bits: u64,
+    ignorechars_bits: u64,
+    canonical_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_binascii_a2b_base64_315,
+    );
+    let _py: &molt_runtime_core::PyToken =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_binascii_a2b_base64_315_attached_body(
+        _py,
+        data_bits,
+        strict_bits,
+        padded_bits,
+        alphabet_bits,
+        ignorechars_bits,
+        canonical_bits,
+    )
+}
 #[unsafe(export_name = "molt_binascii_b2a_base64__molt_context_5d2e1fc649266208")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_binascii_b2a_base64(__context: u64, data_bits: u64) -> u64 {
+pub unsafe extern "C" fn molt_binascii_b2a_base64(
+    __context: u64,
+    data_bits: u64,
+    newline_bits: u64,
+) -> u64 {
     molt_runtime_core::call_census::hit(
         molt_runtime_core::call_census::id::molt_binascii_b2a_base64,
     );
     let _py: &molt_runtime_core::PyToken =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_binascii_b2a_base64_attached_body(_py, data_bits)
+    molt_binascii_b2a_base64_attached_body(_py, data_bits, newline_bits)
+}
+#[unsafe(export_name = "molt_binascii_b2a_base64_315__molt_context_5d2e1fc649266208")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_binascii_b2a_base64_315(
+    __context: u64,
+    data_bits: u64,
+    padded_bits: u64,
+    wrapcol_bits: u64,
+    newline_bits: u64,
+    alphabet_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_binascii_b2a_base64_315,
+    );
+    let _py: &molt_runtime_core::PyToken =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_binascii_b2a_base64_315_attached_body(
+        _py,
+        data_bits,
+        padded_bits,
+        wrapcol_bits,
+        newline_bits,
+        alphabet_bits,
+    )
+}
+#[unsafe(export_name = "molt_binascii_a2b_base32__molt_context_5d2e1fc649266208")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_binascii_a2b_base32(
+    __context: u64,
+    data_bits: u64,
+    padded_bits: u64,
+    alphabet_bits: u64,
+    ignorechars_bits: u64,
+    canonical_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_binascii_a2b_base32,
+    );
+    let _py: &molt_runtime_core::PyToken =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_binascii_a2b_base32_attached_body(
+        _py,
+        data_bits,
+        padded_bits,
+        alphabet_bits,
+        ignorechars_bits,
+        canonical_bits,
+    )
+}
+#[unsafe(export_name = "molt_binascii_b2a_base32__molt_context_5d2e1fc649266208")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_binascii_b2a_base32(
+    __context: u64,
+    data_bits: u64,
+    padded_bits: u64,
+    wrapcol_bits: u64,
+    alphabet_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_binascii_b2a_base32,
+    );
+    let _py: &molt_runtime_core::PyToken =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_binascii_b2a_base32_attached_body(_py, data_bits, padded_bits, wrapcol_bits, alphabet_bits)
+}
+#[unsafe(export_name = "molt_binascii_a2b_base85__molt_context_5d2e1fc649266208")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_binascii_a2b_base85(
+    __context: u64,
+    data_bits: u64,
+    alphabet_bits: u64,
+    ignorechars_bits: u64,
+    canonical_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_binascii_a2b_base85,
+    );
+    let _py: &molt_runtime_core::PyToken =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_binascii_a2b_base85_attached_body(
+        _py,
+        data_bits,
+        alphabet_bits,
+        ignorechars_bits,
+        canonical_bits,
+    )
+}
+#[unsafe(export_name = "molt_binascii_b2a_base85__molt_context_5d2e1fc649266208")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_binascii_b2a_base85(
+    __context: u64,
+    data_bits: u64,
+    pad_bits: u64,
+    wrapcol_bits: u64,
+    alphabet_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_binascii_b2a_base85,
+    );
+    let _py: &molt_runtime_core::PyToken =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_binascii_b2a_base85_attached_body(_py, data_bits, pad_bits, wrapcol_bits, alphabet_bits)
+}
+#[unsafe(export_name = "molt_binascii_a2b_ascii85__molt_context_5d2e1fc649266208")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_binascii_a2b_ascii85(
+    __context: u64,
+    data_bits: u64,
+    foldspaces_bits: u64,
+    adobe_bits: u64,
+    ignorechars_bits: u64,
+    canonical_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_binascii_a2b_ascii85,
+    );
+    let _py: &molt_runtime_core::PyToken =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_binascii_a2b_ascii85_attached_body(
+        _py,
+        data_bits,
+        foldspaces_bits,
+        adobe_bits,
+        ignorechars_bits,
+        canonical_bits,
+    )
+}
+#[unsafe(export_name = "molt_binascii_b2a_ascii85__molt_context_5d2e1fc649266208")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_binascii_b2a_ascii85(
+    __context: u64,
+    data_bits: u64,
+    foldspaces_bits: u64,
+    wrapcol_bits: u64,
+    pad_bits: u64,
+    adobe_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_binascii_b2a_ascii85,
+    );
+    let _py: &molt_runtime_core::PyToken =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_binascii_b2a_ascii85_attached_body(
+        _py,
+        data_bits,
+        foldspaces_bits,
+        wrapcol_bits,
+        pad_bits,
+        adobe_bits,
+    )
 }
 #[unsafe(export_name = "molt_binascii_a2b_hex__molt_context_5d2e1fc649266208")]
 #[allow(clippy::missing_safety_doc)]
@@ -51,29 +241,58 @@ pub unsafe extern "C" fn molt_binascii_a2b_hex(__context: u64, data_bits: u64) -
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_binascii_a2b_hex_attached_body(_py, data_bits)
 }
+#[unsafe(export_name = "molt_binascii_a2b_hex_315__molt_context_5d2e1fc649266208")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_binascii_a2b_hex_315(
+    __context: u64,
+    data_bits: u64,
+    ignorechars_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_binascii_a2b_hex_315,
+    );
+    let _py: &molt_runtime_core::PyToken =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_binascii_a2b_hex_315_attached_body(_py, data_bits, ignorechars_bits)
+}
 #[unsafe(export_name = "molt_binascii_b2a_hex__molt_context_5d2e1fc649266208")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_binascii_b2a_hex(__context: u64, data_bits: u64) -> u64 {
+pub unsafe extern "C" fn molt_binascii_b2a_hex(
+    __context: u64,
+    data_bits: u64,
+    sep_bits: u64,
+    bytes_per_sep_bits: u64,
+) -> u64 {
     molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_binascii_b2a_hex);
     let _py: &molt_runtime_core::PyToken =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_binascii_b2a_hex_attached_body(_py, data_bits)
+    molt_binascii_b2a_hex_attached_body(_py, data_bits, sep_bits, bytes_per_sep_bits)
 }
 #[unsafe(export_name = "molt_binascii_a2b_qp__molt_context_5d2e1fc649266208")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_binascii_a2b_qp(__context: u64, data_bits: u64) -> u64 {
+pub unsafe extern "C" fn molt_binascii_a2b_qp(
+    __context: u64,
+    data_bits: u64,
+    header_bits: u64,
+) -> u64 {
     molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_binascii_a2b_qp);
     let _py: &molt_runtime_core::PyToken =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_binascii_a2b_qp_attached_body(_py, data_bits)
+    molt_binascii_a2b_qp_attached_body(_py, data_bits, header_bits)
 }
 #[unsafe(export_name = "molt_binascii_b2a_qp__molt_context_5d2e1fc649266208")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_binascii_b2a_qp(__context: u64, data_bits: u64) -> u64 {
+pub unsafe extern "C" fn molt_binascii_b2a_qp(
+    __context: u64,
+    data_bits: u64,
+    quotetabs_bits: u64,
+    istext_bits: u64,
+    header_bits: u64,
+) -> u64 {
     molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_binascii_b2a_qp);
     let _py: &molt_runtime_core::PyToken =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_binascii_b2a_qp_attached_body(_py, data_bits)
+    molt_binascii_b2a_qp_attached_body(_py, data_bits, quotetabs_bits, istext_bits, header_bits)
 }
 #[unsafe(export_name = "molt_binascii_a2b_uu__molt_context_5d2e1fc649266208")]
 #[allow(clippy::missing_safety_doc)]
@@ -85,11 +304,15 @@ pub unsafe extern "C" fn molt_binascii_a2b_uu(__context: u64, data_bits: u64) ->
 }
 #[unsafe(export_name = "molt_binascii_b2a_uu__molt_context_5d2e1fc649266208")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_binascii_b2a_uu(__context: u64, data_bits: u64) -> u64 {
+pub unsafe extern "C" fn molt_binascii_b2a_uu(
+    __context: u64,
+    data_bits: u64,
+    backtick_bits: u64,
+) -> u64 {
     molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_binascii_b2a_uu);
     let _py: &molt_runtime_core::PyToken =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_binascii_b2a_uu_attached_body(_py, data_bits)
+    molt_binascii_b2a_uu_attached_body(_py, data_bits, backtick_bits)
 }
 #[unsafe(export_name = "molt_binascii_crc32__molt_context_5d2e1fc649266208")]
 #[allow(clippy::missing_safety_doc)]
