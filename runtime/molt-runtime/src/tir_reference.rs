@@ -595,11 +595,14 @@ fn callback_result(
     run: impl FnOnce(&Image<'_>) -> Result<u64, String>,
 ) -> u64 {
     let result = Image::current(|image| {
-        // Static calls use the stepper's explicit stack. Reentrant runtime
-        // callbacks, however, consume the libtest thread stack even if
-        // Python has raised its recursion limit. Bound these independently
-        // and unwind through the existing error channel before exhausting it.
-        const MAX_HOST_CALLBACKS: usize = 16;
+        // Static calls use the stepper's explicit stack. A reentrant runtime
+        // callback uses the machine stack, so it gets a new segment when the
+        // one of this thread has less room than one callback can need. The
+        // count is CPython's default recursion limit. It ends a program that
+        // raised its own limit, before the segments fill the memory.
+        const MAX_HOST_CALLBACKS: usize = 1000;
+        const CALLBACK_ROOM: usize = 1 << 20;
+        const SEGMENT: usize = 8 << 20;
         let depth = image.callback_depth.get();
         let caller = image.last_step.get();
         if depth >= MAX_HOST_CALLBACKS {
@@ -611,7 +614,8 @@ fn callback_result(
             })
         } else {
             image.callback_depth.set(depth + 1);
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(image)))
+            let work = || stacker::maybe_grow(CALLBACK_ROOM, SEGMENT, || run(image));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
                 .unwrap_or_else(|_| {
                     Err(match image.last_step.get() {
                         Some(site) => format!("callback failed after entering {site}"),

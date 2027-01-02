@@ -807,8 +807,16 @@ fn an_equal_build_does_no_work() {
 fn a_reply_says_if_the_build_made_its_library() {
     let scene = scene(Value::Null, "import helper\n", &|root, receipt, request| {
         with_runtime(root, receipt);
-        // The library starts at `os`.
-        fs::write(root.join("Lib/os.py"), "x = 1\n").unwrap();
+        // The library starts at `os`. The pinned Lib admits only the file of
+        // CPython, so this one is of the SDK.
+        let text = "x = 1\n";
+        fs::write(root.join("toolchain/molt/stdlib/os.py"), text).unwrap();
+        let sha256: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(text).into();
+        let member = json!({"relative_path": "os.py", "sha256": sha256.to_vec()});
+        receipt["sdk"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(member);
         receipt["pythons"][0]["search"]["stdlib_modules"] = json!(["_io", "builtins", "os", "sys"]);
         receipt["library_store"] = json!(root.join("libraries"));
         let link = &mut receipt["runtime"]["product"]["link"];
