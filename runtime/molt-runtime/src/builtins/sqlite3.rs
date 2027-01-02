@@ -41,11 +41,10 @@ use molt_db::{SqliteConn, SqliteOpenMode, rusqlite};
 use rusqlite::ErrorCode;
 use rusqlite::ffi;
 use rusqlite::types::{Value as SqlValue, ValueRef};
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int};
 use std::path::Path;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 // ---------------------------------------------------------------------------
@@ -184,37 +183,68 @@ fn sqlite_state(_py: &PyToken<'_>) -> &'static SqliteRuntimeState {
 // Host files
 // ---------------------------------------------------------------------------
 
-type HostOpen = unsafe extern "C" fn(
-    *mut ffi::sqlite3_vfs,
-    *const c_char,
-    *mut ffi::sqlite3_file,
-    c_int,
-    *mut c_int,
-) -> c_int;
-
-static HOST_OPEN: OnceLock<HostOpen> = OnceLock::new();
-
-thread_local! {
-    /// The open that `open_host_file` refused last on this thread.
-    static REFUSED_OPEN: Cell<Option<crate::OperationId>> = const { Cell::new(None) };
+/// The functions of the host VFS that take a path. Every host VFS of SQLite has
+/// these same four.
+struct HostFiles {
+    /// The address of the VFS that a name without `vfs=` selects.
+    default: usize,
+    open: unsafe extern "C" fn(
+        *mut ffi::sqlite3_vfs,
+        *const c_char,
+        *mut ffi::sqlite3_file,
+        c_int,
+        *mut c_int,
+    ) -> c_int,
+    delete: unsafe extern "C" fn(*mut ffi::sqlite3_vfs, *const c_char, c_int) -> c_int,
+    access: unsafe extern "C" fn(*mut ffi::sqlite3_vfs, *const c_char, c_int, *mut c_int) -> c_int,
+    full_path:
+        unsafe extern "C" fn(*mut ffi::sqlite3_vfs, *const c_char, c_int, *mut c_char) -> c_int,
 }
 
-/// Put the file permission of the program before the one function through which
-/// SQLite opens a host file: a database, `ATTACH`, `VACUUM INTO`, a `file:` URI,
-/// a journal or a temporary file.
+static HOST_FILES: OnceLock<HostFiles> = OnceLock::new();
+
+// The grants of the program, which never change after its start. SQLite calls a
+// VFS also from its own sort threads, while the thread that holds the runtime
+// lock waits for them. So these functions read the grants here and take no lock.
+static READ_GRANTED: AtomicBool = AtomicBool::new(false);
+static WRITE_GRANTED: AtomicBool = AtomicBool::new(false);
+
+// A refusal is an extended code of `SQLITE_AUTH`. SQLite carries it from each of
+// its threads to the caller. Nothing else gives these codes.
+const REFUSED_READ: c_int = ffi::SQLITE_AUTH | (2 << 8);
+const REFUSED_WRITE: c_int = ffi::SQLITE_AUTH | (3 << 8);
+
+/// Put the file permission of the program before the functions through which
+/// SQLite reaches a host path: a database, `ATTACH`, `VACUUM INTO`, a `file:`
+/// URI, a journal, a temporary file or a directory in a pragma.
 ///
 /// A URI can select any registered VFS by name, so each one that opens host
 /// files gets the check. `memdb` opens none.
-fn guard_host_files() {
-    HOST_OPEN.get_or_init(|| {
+fn guard_host_files(py: &PyToken<'_>) {
+    READ_GRANTED.store(
+        crate::has_capability(py, crate::CapabilityId::FsRead),
+        Ordering::Relaxed,
+    );
+    WRITE_GRANTED.store(
+        crate::has_capability(py, crate::CapabilityId::FsWrite),
+        Ordering::Relaxed,
+    );
+    HOST_FILES.get_or_init(|| {
         // SAFETY: SQLite owns each object of its VFS list for the whole process.
         // The list changes only through register and unregister, and an object is
-        // written only while it is not registered. No connection is open yet.
+        // written only while it is not registered. `connect` alone opens a
+        // connection in this process and it waits here, so none is open yet.
         unsafe {
-            let host = ffi::sqlite3_vfs_find(std::ptr::null());
-            let open = (*host).xOpen.expect("the host VFS opens files");
+            let default = ffi::sqlite3_vfs_find(std::ptr::null());
+            let host = HostFiles {
+                default: default as usize,
+                open: (*default).xOpen.expect("the host VFS opens files"),
+                delete: (*default).xDelete.expect("the host VFS deletes files"),
+                access: (*default).xAccess.expect("the host VFS tests paths"),
+                full_path: (*default).xFullPathname.expect("the host VFS names paths"),
+            };
             let mut registered = Vec::new();
-            let mut next = host;
+            let mut next = default;
             while !next.is_null() {
                 registered.push(next);
                 next = (*next).pNext;
@@ -226,20 +256,36 @@ fn guard_host_files() {
                     assert!(
                         (*vfs)
                             .xOpen
-                            .is_some_and(|other| std::ptr::fn_addr_eq(other, open)),
-                        "a VFS of SQLite opens host files through a second function"
+                            .is_some_and(|other| std::ptr::fn_addr_eq(other, host.open))
+                            && (*vfs)
+                                .xDelete
+                                .is_some_and(|other| std::ptr::fn_addr_eq(other, host.delete))
+                            && (*vfs)
+                                .xAccess
+                                .is_some_and(|other| std::ptr::fn_addr_eq(other, host.access))
+                            && (*vfs)
+                                .xFullPathname
+                                .is_some_and(|other| std::ptr::fn_addr_eq(other, host.full_path)),
+                        "a VFS of SQLite reaches host files through a second function"
                     );
                     (*vfs).xOpen = Some(open_host_file);
+                    (*vfs).xDelete = Some(delete_host_file);
+                    (*vfs).xAccess = Some(test_host_path);
+                    (*vfs).xFullPathname = Some(name_host_path);
                 }
                 assert_eq!(ffi::sqlite3_vfs_register(vfs, 1), ffi::SQLITE_OK);
             }
-            open
+            host
         }
     });
 }
 
-/// SQLite calls this while the connection table is locked, so a refusal only
-/// leaves its operation here. `raise_refused_open` raises it after the lock.
+fn host_files() -> &'static HostFiles {
+    HOST_FILES
+        .get()
+        .expect("the guard holds the host functions")
+}
+
 unsafe extern "C" fn open_host_file(
     vfs: *mut ffi::sqlite3_vfs,
     name: *const c_char,
@@ -247,31 +293,75 @@ unsafe extern "C" fn open_host_file(
     flags: c_int,
     out_flags: *mut c_int,
 ) -> c_int {
-    let reads_only = flags & ffi::SQLITE_OPEN_READONLY != 0;
-    let granted = crate::concurrency::gil::with_gil(|py| {
-        crate::has_capability(py, crate::CapabilityId::FsRead)
-            && (reads_only || crate::has_capability(py, crate::CapabilityId::FsWrite))
-    });
-    if !granted {
-        REFUSED_OPEN.set(Some(if reads_only {
-            crate::OperationId::IoOpenRead
-        } else {
-            crate::OperationId::IoOpenReadwrite
-        }));
-        unsafe { (*file).pMethods = std::ptr::null() };
-        return ffi::SQLITE_AUTH;
-    }
-    let open = HOST_OPEN.get().expect("the guard holds the host open");
-    unsafe { open(vfs, name, file, flags, out_flags) }
+    let host = host_files();
+    // The default VFS locks a file that it reads without a change on the host.
+    // Another one can make a lock file or a lock directory.
+    let reads_only = flags & ffi::SQLITE_OPEN_READONLY != 0 && vfs as usize == host.default;
+    let read = READ_GRANTED.load(Ordering::Relaxed);
+    let refused = if reads_only && !read {
+        REFUSED_READ
+    } else if !reads_only && !(read && WRITE_GRANTED.load(Ordering::Relaxed)) {
+        REFUSED_WRITE
+    } else {
+        return unsafe { (host.open)(vfs, name, file, flags, out_flags) };
+    };
+    unsafe { (*file).pMethods = std::ptr::null() };
+    refused
 }
 
-/// Raise the `PermissionError` of an open that the program may not do. Only
-/// `open_host_file` gives this code: no connection has an authorizer.
-fn raise_refused_open(py: &PyToken<'_>, err: &rusqlite::Error) -> Option<u64> {
-    if err.sqlite_error_code() != Some(ErrorCode::AuthorizationForStatementDenied) {
-        return None;
+/// Recovery deletes a journal also for a connection that only reads.
+unsafe extern "C" fn delete_host_file(
+    vfs: *mut ffi::sqlite3_vfs,
+    name: *const c_char,
+    sync_directory: c_int,
+) -> c_int {
+    if !WRITE_GRANTED.load(Ordering::Relaxed) {
+        return REFUSED_WRITE;
     }
-    let operation = REFUSED_OPEN.take()?;
+    unsafe { (host_files().delete)(vfs, name, sync_directory) }
+}
+
+unsafe extern "C" fn test_host_path(
+    vfs: *mut ffi::sqlite3_vfs,
+    name: *const c_char,
+    flags: c_int,
+    result: *mut c_int,
+) -> c_int {
+    if !READ_GRANTED.load(Ordering::Relaxed) {
+        return REFUSED_READ;
+    }
+    unsafe { (host_files().access)(vfs, name, flags, result) }
+}
+
+/// SQLite follows the links of a path before it opens the path. Without the
+/// permission the name stays as it is, and the open gives the refusal.
+unsafe extern "C" fn name_host_path(
+    vfs: *mut ffi::sqlite3_vfs,
+    name: *const c_char,
+    size: c_int,
+    out: *mut c_char,
+) -> c_int {
+    if READ_GRANTED.load(Ordering::Relaxed) {
+        return unsafe { (host_files().full_path)(vfs, name, size, out) };
+    }
+    // SAFETY: SQLite gives a C string and a buffer of `size` bytes.
+    unsafe {
+        let name = std::ffi::CStr::from_ptr(name).to_bytes_with_nul();
+        if name.len() > size as usize {
+            return ffi::SQLITE_CANTOPEN;
+        }
+        std::ptr::copy_nonoverlapping(name.as_ptr().cast(), out, name.len());
+    }
+    ffi::SQLITE_OK
+}
+
+/// Raise the `PermissionError` of a host path that the program may not reach.
+fn raise_refused_path(py: &PyToken<'_>, err: &rusqlite::Error) -> Option<u64> {
+    let operation = match err.sqlite_extended_error_code()? {
+        REFUSED_READ => crate::OperationId::IoOpenRead,
+        REFUSED_WRITE => crate::OperationId::IoOpenReadwrite,
+        _ => return None,
+    };
     crate::require_operation::<u64>(py, operation, crate::audit::AuditArgs::None).err()
 }
 
@@ -312,7 +402,7 @@ fn classify_sqlite_error(err: &rusqlite::Error) -> (&'static str, String) {
 }
 
 fn raise_sqlite_error(_py: &PyToken<'_>, err: &rusqlite::Error) -> u64 {
-    if let Some(refused) = raise_refused_open(_py, err) {
+    if let Some(refused) = raise_refused_path(_py, err) {
         return refused;
     }
     let (kind, msg) = classify_sqlite_error(err);
@@ -638,12 +728,12 @@ pub(crate) fn molt_sqlite3_connect_attached_body(
             }
         };
 
-        guard_host_files();
+        guard_host_files(_py);
         let path = Path::new(&path_str);
         let conn = match SqliteConn::open(path, SqliteOpenMode::ReadWrite) {
             Ok(c) => c,
             Err(e) => {
-                if let Some(refused) = raise_refused_open(_py, &e) {
+                if let Some(refused) = raise_refused_path(_py, &e) {
                     return refused;
                 }
                 let (kind, msg) = classify_sqlite_error(&e);
@@ -1506,17 +1596,17 @@ mod tests {
         MoltObject::from_ptr(alloc_string(py, text.as_bytes())).bits()
     }
 
-    /// The text of the pending `PermissionError`, or nothing.
+    /// The text of the pending `PermissionError`, or nothing. Another error has
+    /// `other: ` before its text.
     fn refusal(py: &PyToken<'_>) -> Option<String> {
         if !crate::exception_pending(py) {
             return None;
         }
         let error = molt_exception_last_pending_attached_body(py);
-        let message = format_exception_message(py, obj_from_bits(error).as_ptr().unwrap());
-        assert!(
-            exception_matches_kind(py, error, BuiltinExc::PermissionError),
-            "{message}"
-        );
+        let mut message = format_exception_message(py, obj_from_bits(error).as_ptr().unwrap());
+        if !exception_matches_kind(py, error, BuiltinExc::PermissionError) {
+            message.insert_str(0, "other: ");
+        }
         molt_exception_clear_attached_body(py);
         dec_ref_bits(py, error);
         Some(message)
@@ -1537,6 +1627,14 @@ mod tests {
         refusal(py).map_or(Ok(()), Err)
     }
 
+    /// A sort that a second thread writes to a temporary file.
+    const THREADED_SORT: &str = "pragma temp_store = file; pragma cache_size = 10;
+        pragma threads = 2; create table big(a);
+        with recursive n(i) as (select 1 union all select i + 1 from n where i < 8000)
+        insert into big select hex(randomblob(400)) from n;
+        create index big_a on big(a)";
+
+    const WRITE: &str = "missing [fs.write] capabilities for 'io.open.readwrite'";
     const NEITHER: &str = "missing [fs.read, fs.write] capabilities for 'io.open.readwrite'";
 
     #[test]
@@ -1548,6 +1646,7 @@ mod tests {
                 format!("{root}/plain.db"),
                 format!("file:{root}/uri.db"),
                 format!("file:{root}/other.db?vfs=unix-none"),
+                format!("{root}/absent/part/plain.db"),
             ] {
                 assert_eq!(connect(py, &name), Err(NEITHER.to_owned()), "{name}");
             }
@@ -1567,6 +1666,14 @@ mod tests {
             ] {
                 assert_eq!(run(py, memory, &sql), Err(NEITHER.to_owned()), "{sql}");
             }
+            assert_eq!(run(py, memory, THREADED_SORT), Err(NEITHER.to_owned()));
+            // The answer does not tell which directory is on the host.
+            let answers = [root, "/no/such/directory"].map(|path| {
+                let sql = format!("pragma temp_store_directory = '{path}'");
+                run(py, memory, &sql)
+            });
+            assert!(answers[0].is_err());
+            assert_eq!(answers[0], answers[1]);
             run(py, memory, "insert into t values (2)").unwrap();
             molt_sqlite3_close_attached_body(py, memory);
         });
@@ -1587,6 +1694,7 @@ mod tests {
             .unwrap();
             let sql = format!("attach '{root}/attached.db' as one; create table one.t(a)");
             run(py, connection, &sql).unwrap();
+            run(py, connection, THREADED_SORT).unwrap();
             molt_sqlite3_close_attached_body(py, connection);
         });
         assert!(
@@ -1601,8 +1709,25 @@ mod tests {
             molt_sqlite3_close_attached_body(py, connection);
             assert_eq!(
                 connect(py, &format!("{root}/plain.db")),
-                Err("missing [fs.write] capabilities for 'io.open.readwrite'".to_owned())
+                Err(WRITE.to_owned())
             );
+            // This VFS locks a database with a directory beside it.
+            #[cfg(unix)]
+            assert_eq!(
+                connect(
+                    py,
+                    &format!("file:{root}/plain.db?mode=ro&vfs=unix-dotfile")
+                ),
+                Err(WRITE.to_owned())
+            );
+            // The log of an empty database is stale, and the first read deletes it.
+            let log = format!("{root}/empty.db-wal");
+            std::fs::write(format!("{root}/empty.db"), "").unwrap();
+            std::fs::write(&log, "log").unwrap();
+            let empty = connect(py, &format!("file:{root}/empty.db?mode=ro"))
+                .and_then(|empty| run(py, empty, "select * from sqlite_master"));
+            assert_eq!(empty, Err(WRITE.to_owned()));
+            assert!(std::fs::exists(&log).unwrap());
         });
     }
 }
