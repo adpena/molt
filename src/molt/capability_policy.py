@@ -34,6 +34,8 @@ class CapabilityInputResolution:
     errors: tuple[str, ...]
     policy: CapabilityPolicy | None
     resolution: CapabilityResolution | None
+    # Set when the host did not let the file be read, so its content is no cause.
+    unread: OSError | None = None
 
 
 @dataclass
@@ -660,7 +662,8 @@ def parse_capability_input(
                     if path.suffix.casefold() == ".json"
                     else tomllib.loads(text)
                 )
-            except (OSError, json.JSONDecodeError, tomllib.TOMLDecodeError):
+            # Each parser, and the decoder of the text, raises a ValueError.
+            except (OSError, ValueError) as error:
                 return CapabilityInputResolution(
                     None,
                     (),
@@ -668,6 +671,7 @@ def parse_capability_input(
                     ("failed to load capabilities file",),
                     None,
                     None,
+                    error if isinstance(error, OSError) else None,
                 )
         else:
             source = "inline"

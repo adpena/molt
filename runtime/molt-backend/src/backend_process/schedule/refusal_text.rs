@@ -23,9 +23,6 @@ impl Display for BuildRefusal {
                 "a file of the environment is not UTF-8, or a .pth file names an archive: {}",
                 path.display()
             ),
-            Self::Output { path, error } => {
-                write!(f, "no output can be made at {}: {error}", path.display())
-            }
             Self::NoOutput => f.write_str("the build request names no output"),
             Self::FinalRowsAlone => {
                 f.write_str("the build request asks for the final rows of no program")

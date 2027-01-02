@@ -50,9 +50,8 @@ fn whole_answer(
     };
     let settings = config::Settings::read(&request, &pythons, &mut inputs);
     sources::roots(&request, &settings, &mut inputs);
-    let Ok((_, program)) = outputs(&request, &settings, &mut inputs) else {
-        panic!("a fault of the host")
-    };
+    let (_, program) = outputs(&request, &settings, &mut inputs);
+    assert!(inputs.faults.is_empty(), "{:?}", inputs.faults);
     let refusals = serde_json::to_value(&inputs.refusals).unwrap();
     (
         settings.python.map(TargetPython::version),

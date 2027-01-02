@@ -120,6 +120,8 @@ def _capability_policy(capabilities: CapabilityInput | None) -> ResolvedRuntimeP
         # The text names a file only when one exists there.
         input_report.report_probe(Path(capabilities).absolute())
     parsed = parse_capability_input(capabilities)
+    if parsed.unread is not None:
+        raise parsed.unread
     if parsed.errors:
         raise _CapabilityInputError("invalid capabilities: " + ", ".join(parsed.errors))
     tier = os.environ.get("MOLT_CAPABILITY_TIER", DEFAULT_CAPABILITY_TIER)

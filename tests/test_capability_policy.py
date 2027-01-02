@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from molt.capability_manifest import (
     CapabilityManifest,
     PackageCapabilities,
@@ -111,6 +113,22 @@ def test_absent_effect_policy_stays_unconstrained_across_manifest_and_cli(
         "MOLT_CAPABILITY_TIER": EXPLICIT_CAPABILITY_TIER,
         "MOLT_CAPABILITY_POLICY_DIGEST": manifest.resolved_policy_digest(),
     }
+
+
+def test_the_toolchain_step_refuses_only_the_content_of_a_capabilities_file(
+    tmp_path: Path,
+) -> None:
+    """The compiler ends with 1 for the first error and with 2 for the second."""
+    from molt.cli.build_toolchain import _capability_policy, _CapabilityInputError
+
+    content = tmp_path / "capabilities.toml"
+    for text in (b"[", b"\xff"):
+        content.write_bytes(text)
+        with pytest.raises(_CapabilityInputError):
+            _capability_policy(str(content))
+    # A directory exists, and no host gives its bytes.
+    with pytest.raises(OSError):
+        _capability_policy(str(tmp_path))
 
 
 def test_manifest_decode_and_integrity_check_share_one_byte_snapshot(

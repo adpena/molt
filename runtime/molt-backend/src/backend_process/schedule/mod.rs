@@ -676,11 +676,6 @@ enum BuildRefusal {
     /// A file of an environment that is not UTF-8, or the archive that a
     /// `.pth` file names.
     PathEntry(#[serde(serialize_with = "path_text")] PathBuf),
-    /// No file of this build can be at the path that the request names.
-    Output {
-        path: PathBuf,
-        error: String,
-    },
     /// The request names no file to make.
     NoOutput,
     /// The final rows are the TIR of a program, and the request names no program.
@@ -733,7 +728,8 @@ enum Source {
 struct Inputs {
     reads: Reads,
     refusals: Vec<BuildRefusal>,
-    /// The host did not let this build read these. No refusal tells of a read.
+    /// What the host did not let this build read or make. No refusal holds an
+    /// error of the host.
     faults: Vec<String>,
     notes: Vec<BuildNote>,
 }
@@ -1002,7 +998,7 @@ fn build(
         eprintln!("{note}");
     }
     inputs.refusals.extend(toolchain.conflicts(&settings));
-    let (rows, program) = outputs(request, &settings, &mut inputs)?;
+    let (rows, program) = outputs(request, &settings, &mut inputs);
     let Inputs {
         mut reads,
         refusals,
@@ -1434,19 +1430,19 @@ fn outputs(
     request: &BuildRequest,
     settings: &config::Settings<'_>,
     inputs: &mut Inputs,
-) -> Result<(Option<Staged>, Option<Staged>), BuildReply> {
+) -> (Option<Staged>, Option<Staged>) {
     let rows = Staged::admit(
         request.output.rows.as_ref().map(|rows| rows.path().clone()),
         inputs,
-    )?;
-    let program = Staged::admit(program_place(request, settings, inputs), inputs)?;
+    );
+    let program = Staged::admit(program_place(request, settings, inputs), inputs);
     if let (Some(rows), Some(program)) = (&rows, &program)
         && place(&rows.output).is_some_and(|rows| Some(rows) == place(&program.output))
     {
         let same = rows.output.clone();
         inputs.refusals.push(BuildRefusal::SameOutput(same));
     }
-    Ok((rows, program))
+    (rows, program)
 }
 
 /// The file of the program. None: the request wants no program, or a refusal
@@ -1504,39 +1500,19 @@ impl Staged {
         })
     }
 
-    /// The caller chose the place, so a place that takes no file is its cause.
-    fn admit(output: Option<PathBuf>, inputs: &mut Inputs) -> Result<Option<Self>, BuildReply> {
-        use io::ErrorKind::{
-            AlreadyExists, IsADirectory, NotADirectory, NotFound, PermissionDenied,
-            ReadOnlyFilesystem,
-        };
-        // A refused request makes no directory.
+    /// A place that takes no file is a fault of the host, also when the caller
+    /// chose it.
+    fn admit(output: Option<PathBuf>, inputs: &mut Inputs) -> Option<Self> {
+        // A stopped request makes no directory.
         let is_absent = |output: &PathBuf| !output.parent().is_some_and(Path::is_dir);
-        let refused = !(inputs.refusals.is_empty() && inputs.faults.is_empty());
-        let Some(output) = output.filter(|output| !(refused && is_absent(output))) else {
-            return Ok(None);
-        };
-        match Self::beside(output.clone()) {
-            Ok(staged) => Ok(Some(staged)),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    AlreadyExists
-                        | IsADirectory
-                        | NotADirectory
-                        | NotFound
-                        | PermissionDenied
-                        | ReadOnlyFilesystem
-                ) =>
-            {
-                inputs.refusals.push(BuildRefusal::Output {
-                    path: output,
-                    error: error.to_string(),
-                });
-                Ok(None)
-            }
-            Err(error) => Err(BuildReply::failed(Stage::Sources, error)),
-        }
+        let stopped = !(inputs.refusals.is_empty() && inputs.faults.is_empty());
+        let output = output.filter(|output| !(stopped && is_absent(output)))?;
+        Self::beside(output.clone())
+            .map_err(|error| {
+                let path = output.display();
+                (inputs.faults).push(format!("no output can be made at {path}: {error}"));
+            })
+            .ok()
     }
 
     fn object(&self) -> PathBuf {

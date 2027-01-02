@@ -396,6 +396,13 @@ fn a_build_refuses_only_the_content_of_the_program() {
             "{row}: {reply}"
         );
     }
+    // The place of the rows takes no file. That is a fault before the image.
+    let taken = |root: &Path| fs::create_dir(root.join("rows")).unwrap();
+    let (status, reply) = run(script.clone(), "", &taken);
+    assert_eq!(status, Some(2), "{reply}");
+    assert_eq!(reply["stage"], "sources", "{reply}");
+    let error = reply["error"].as_str().unwrap();
+    assert!(error.starts_with("no output can be made at "), "{reply}");
     let (status, reply) = run(script, "import broken\n", &keep);
     assert_eq!(status, Some(1), "{reply}");
     assert_eq!(reply["image"]["refusals"][0]["kind"], "source", "{reply}");
