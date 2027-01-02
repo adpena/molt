@@ -119,12 +119,18 @@ macro_rules! bind_targets {
 
 attached_word_targets!(bind_targets);
 
+// The C modules that this image links: the symbol and the address of each.
+include!(concat!(env!("OUT_DIR"), "/test_c_initializers.rs"));
+
 #[derive(Clone, Copy)]
 struct Object(u64, Source);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     ActivationSlot(molt_ir::tir::ValueId),
+    /// The word is a position in `C_INITIALIZERS`. Only the call that runs an
+    /// initializer takes it.
+    CInitializer,
     Stable,
     /// The scheduler pins the poll receiver for this invocation. That loan
     /// permits reads. Only a separate retain pays for a transfer or drop.
@@ -159,6 +165,7 @@ impl Source {
             Self::Credit(_) => "owned",
             Self::SavedHome { .. } => "saved binding",
             Self::ActivationSlot(_) => "activation slot",
+            Self::CInitializer => "C initializer",
             Self::Stable => "stable",
             Self::PollReceiver => "poll receiver",
         }
@@ -1343,7 +1350,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
                 .frames
                 .last()
                 .is_some_and(|frame| frame.identities.contains_key(&id)),
-            Source::Stable => true,
+            Source::Stable | Source::CInitializer => true,
             Source::PollReceiver => self.poll.is_some(),
             Source::StaticCell { module, index } => Image::current(|image| {
                 Ok(image
@@ -1393,7 +1400,9 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
                 Source::StaticCell { .. } => "replaced static cell value",
                 Source::ActivationSlot(_) => "expired activation slot",
                 Source::PollReceiver => "expired poll receiver",
-                Source::Stable => unreachable!("stable values are always live"),
+                Source::Stable | Source::CInitializer => {
+                    unreachable!("stable values are always live")
+                }
             }
             .into())
         }
@@ -2023,6 +2032,35 @@ impl ExecutionHost for Invocation<'_, '_> {
             .any(|arg| matches!(arg.1, Source::ActivationSlot(_)))
         {
             return Err("activation slot escaped its borrower".into());
+        }
+        if op.opcode == OpCode::NativeSymbolAddr {
+            let symbol = op
+                .routing()
+                .native_callable_symbol
+                .map(|name| body.names().resolve(name))
+                .ok_or("a symbol address without its symbol")?;
+            let at = C_INITIALIZERS
+                .iter()
+                .position(|(name, _)| *name == symbol)
+                .ok_or_else(|| format!("this judge links no C module with {symbol}"))?;
+            return Ok(Effect::One(Object(at as u64, Source::CInitializer)));
+        }
+        if args.iter().any(|arg| arg.1 == Source::CInitializer) {
+            let (
+                Some(RuntimeFn::CpythonAbiRunStaticExtensionInit),
+                [Object(at, Source::CInitializer), name, spec, module],
+            ) = (op.runtime, args)
+            else {
+                return Err(format!("{:?} takes no C initializer", op.runtime));
+            };
+            let (_, initializer) = C_INITIALIZERS[*at as usize];
+            // The entry reads back an address that compiled code passes in a word.
+            let address = crate::provenance::abi::expose_address(initializer as *const ());
+            let bits =
+                crate::cpython_abi_hooks::molt_cpython_abi_run_static_extension_init_attached_body(
+                    self.py, address, name.0, spec.0, module.0,
+                );
+            return self.finish_call(op, bits);
         }
         if matches!(
             op.runtime,
