@@ -168,6 +168,7 @@ impl ResolvedJobTarget {
                     explicit_stdlib_modules: explicit_stdlib_modules.as_ref(),
                     log_prefix,
                     module_registry: None,
+                    callables: None,
                     code_slots: Default::default(),
                 };
                 let (ir, compile_options) = match document {

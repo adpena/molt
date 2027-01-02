@@ -151,10 +151,10 @@ fn project_links<'a, I: Iterator<Item = (usize, FunctionId)>>(
         references.push((edges, intrinsic_symbols));
     }
 
-    let registry_roots = registry
-        .as_ref()
-        .map(|registry| registry.initializer_roots(|symbol| defined.get(symbol).copied()))
-        .unwrap_or_default();
+    // A source document has no resolver manifest, so it names no body for a host.
+    let program_roots = molt_ir::ir::application_roots(registry.as_ref(), [], |symbol| {
+        defined.get(symbol).copied()
+    });
     let closure = |roots: &FunctionSet| {
         reachable_from_entries(functions.iter().map(|row| row.entry), roots, |id, visit| {
             for &target in &references[id.index()].0 {
@@ -162,7 +162,7 @@ fn project_links<'a, I: Iterator<Item = (usize, FunctionId)>>(
             }
         })
     };
-    let runtime_entries = closure(&registry_roots)
+    let runtime_entries = closure(&program_roots)
         .iter()
         .flat_map(|id| references[id.index()].1.iter().copied())
         .collect();

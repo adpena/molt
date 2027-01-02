@@ -695,6 +695,47 @@ impl NativeFinalFunctions {
         Ok(Self::from_final_tir(ir, bodies))
     }
 
+    /// Every entry that another object defines has the ABI of its provider:
+    /// each declaration, and each body that only the metadata names. That ABI is
+    /// the one of the registry row when the runtime starts the body.
+    pub(super) fn admit_providers<'a>(
+        &'a self,
+        context: Option<&NativeBackendModuleContext>,
+        addressed: impl Iterator<Item = &'a str>,
+        registry: Option<&ModuleRegistryIR>,
+    ) -> Result<(), molt_ir::function_table::FunctionReferenceError> {
+        use molt_ir::function_table::FunctionReferenceError;
+        let provided = |name: &str| {
+            context.is_some_and(|context| context.function_linkage_abi(name).is_some())
+        };
+        let ids = molt_ir::function_table::function_ids_by_symbol(&self.ir.functions);
+        let declared = self.ir.functions.iter().zip(&self.rows);
+        let declared = declared
+            .filter(|(function, _)| function.is_extern && !provided(&function.name))
+            .filter(|(function, row)| row.local_linkage(function).is_none())
+            .map(|(function, _)| function.name.as_str());
+        let addressed = addressed.filter(|name| !ids.contains_key(name) && !provided(name));
+        let symbols: Vec<_> = declared.chain(addressed).map(str::to_owned).collect();
+        if !symbols.is_empty() {
+            return Err(FunctionReferenceError::UnprovidedEntries(symbols));
+        }
+        let drifted: Vec<_> = registry
+            .into_iter()
+            .flat_map(|registry| registry.relocs.iter().map(move |reloc| (registry, reloc)))
+            .filter(|(registry, (offset, symbol))| {
+                let row = crate::registry_initializer_at(registry, *offset, symbol);
+                context
+                    .and_then(|context| context.function_linkage_abi(symbol))
+                    .is_some_and(|abi| abi.carriers() != crate::initializer_carriers(row))
+            })
+            .map(|(_, (_, symbol))| symbol.clone())
+            .collect();
+        if drifted.is_empty() {
+            return Ok(());
+        }
+        Err(FunctionReferenceError::InitializerAbi(drifted))
+    }
+
     /// Resolve a physical declaration in document order. An independently
     /// compiled provider's frozen signature takes precedence over local facts.
     pub(super) fn linkage<'a>(

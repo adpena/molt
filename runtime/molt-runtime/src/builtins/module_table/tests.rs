@@ -704,7 +704,7 @@ impl Drop for ModuleTestRestore<'_, '_> {
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn raw_module_body_dispatch_preserves_caller_exception_baseline_and_error() {
-    extern "C" fn changes_baseline_and_raises(__context: u64) -> u64 {
+    extern "C" fn changes_baseline_and_raises(__context: u64) {
         assert_eq!(
             __context,
             crate::state::molt_attached_context(),
@@ -724,7 +724,7 @@ fn raw_module_body_dispatch_preserves_caller_exception_baseline_and_error() {
                 ))
                 .bits(),
             );
-            crate::builtins::exceptions::molt_raise_attached_body(py, exception.bits())
+            crate::builtins::exceptions::molt_raise_attached_body(py, exception.bits());
         }
     }
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
