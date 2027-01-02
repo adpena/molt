@@ -247,8 +247,8 @@ fn run(entry: Value, program: &str, lose: Change<'_>) -> (Option<i32>, Value) {
     let sha256: String = (Sha256::digest(&content).iter())
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let held = tempfile::tempdir().unwrap();
-    let root = held.path().canonicalize().unwrap();
+    let held = Workspace(tempfile::tempdir().unwrap());
+    let root = held.0.path().canonicalize().unwrap();
     let [cwd, lib, molt] = ["program", "Lib", "toolchain/molt"].map(|name| root.join(name));
     let sdk = molt.join("stdlib");
     for directory in [&cwd, &lib, &sdk] {
@@ -316,11 +316,32 @@ fn run(entry: Value, program: &str, lose: Change<'_>) -> (Option<i32>, Value) {
     build(&[], &request.to_string())
 }
 
+/// The files of one row. The host removes no closed directory, so each one is
+/// opened again before the files go away.
+#[cfg(unix)]
+struct Workspace(tempfile::TempDir);
+
+#[cfg(unix)]
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        fn open(directory: &Path) {
+            let _ = fs::set_permissions(directory, fs::Permissions::from_mode(0o700));
+            for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    open(&entry.path());
+                }
+            }
+        }
+        open(self.0.path());
+    }
+}
+
 /// Take each right of the host on a path away.
 #[cfg(unix)]
 fn close(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
     let answer = if path.is_dir() {
         fs::read_dir(path).map(drop)
     } else {

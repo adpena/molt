@@ -228,12 +228,14 @@ mod tests {
             assert!(matches!(kind(&link), Host::Fault(_)));
             let closed = root.path().join("closed");
             fs::create_dir(&closed).unwrap();
-            fs::set_permissions(&closed, fs::Permissions::from_mode(0)).unwrap();
+            fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
             assert!(
                 matches!(entries(&closed), Host::Fault(_)),
                 "this user is root"
             );
             assert!(matches!(kind(&closed.join("any")), Host::Fault(_)));
+            // The host removes no closed directory.
+            fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
         }
     }
 }
