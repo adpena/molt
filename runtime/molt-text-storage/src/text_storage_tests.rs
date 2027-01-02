@@ -30,7 +30,9 @@ fn storage_preserves_adjacent_surrogate_codepoints() {
 fn every_unicode_scalar_matches_rust_utf8() {
     let mut actual = Vec::with_capacity(4);
     let mut expected = [0; 4];
-    for code in 0..=0x10ffff {
+    // Miri cannot finish all scalars. The test above has each width boundary.
+    let step = if cfg!(miri) { 97 } else { 1 };
+    for code in (0..=0x10ffff).step_by(step) {
         let Some(scalar) = char::from_u32(code) else {
             continue;
         };
