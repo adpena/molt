@@ -679,7 +679,7 @@ mod tests {
             f64::NEG_INFINITY,
             f64::NAN,
             (1u64 << 24) as f64,
-            2f64.powi(100),
+            molt_obj_model::float_bits::pow2(100),
         ] {
             assert!(integral_float(value).is_err());
         }

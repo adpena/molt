@@ -30,7 +30,7 @@ pub fn replace_bytes(hay: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
             let mut out = hay.to_vec();
             let repl = replacement[0];
             if repl != needle_byte {
-                simd_replace_byte(&mut out, needle_byte, repl);
+                replace_byte(&mut out, needle_byte, repl);
             }
             return out;
         }
@@ -91,90 +91,140 @@ pub fn replace_bytes(hay: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
     out
 }
 
-/// SIMD-accelerated single-byte replacement in a mutable buffer.
-/// Uses SSE2 (16B), AVX2 (32B), or NEON (16B) to process chunks, comparing
-/// and conditionally replacing bytes in bulk using vector operations.
-fn simd_replace_byte(buf: &mut [u8], needle: u8, repl: u8) {
-    let len = buf.len();
-    let ptr = buf.as_mut_ptr();
-    let mut i = 0usize;
-
+/// Write `repl` over each `needle` in `buf`. The size profiles do not vectorize a
+/// plain loop, so each processor has its own kernel; each replaces whole blocks
+/// and gives the end of the last one. A kernel names its processor feature, and
+/// rustc then refuses an intrinsic above it.
+fn replace_byte(buf: &mut [u8], needle: u8, repl: u8) {
     #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("avx2") {
-            unsafe {
-                use std::arch::x86_64::*;
-                let needle_vec = _mm256_set1_epi8(needle as i8);
-                let repl_vec = _mm256_set1_epi8(repl as i8);
-                while i + 32 <= len {
-                    let chunk = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
-                    let mask = _mm256_cmpeq_epi8(chunk, needle_vec);
-                    // blend: where mask is 0xFF pick repl, else keep original
-                    let result = _mm256_blendv_epi8(chunk, repl_vec, mask);
-                    _mm256_storeu_si256(ptr.add(i) as *mut __m256i, result);
-                    i += 32;
-                }
-            }
-        } else {
-            unsafe {
-                use std::arch::x86_64::*;
-                let needle_vec = _mm_set1_epi8(needle as i8);
-                let repl_vec = _mm_set1_epi8(repl as i8);
-                while i + 16 <= len {
-                    let chunk = _mm_loadu_si128(ptr.add(i) as *const __m128i);
-                    let mask = _mm_cmpeq_epi8(chunk, needle_vec);
-                    let result = _mm_blendv_epi8(chunk, repl_vec, mask);
-                    _mm_storeu_si128(ptr.add(i) as *mut __m128i, result);
-                    i += 16;
-                }
-            }
-        }
-    }
-
+    let done = if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the processor has AVX2.
+        unsafe { replace_byte_avx2(buf, needle, repl) }
+    } else {
+        // SAFETY: the x86-64 baseline has SSE2.
+        unsafe { replace_byte_sse2(buf, needle, repl) }
+    };
     #[cfg(target_arch = "aarch64")]
-    {
-        unsafe {
-            use std::arch::aarch64::*;
-            let needle_vec = vdupq_n_u8(needle);
-            let repl_vec = vdupq_n_u8(repl);
-            while i + 16 <= len {
-                let chunk = vld1q_u8(ptr.add(i));
-                let mask = vceqq_u8(chunk, needle_vec);
-                // bit-select: where mask=1 pick repl, else chunk
-                let result = vbslq_u8(mask, repl_vec, chunk);
-                vst1q_u8(ptr.add(i), result);
-                i += 16;
-            }
+    // SAFETY: the aarch64 baseline has NEON.
+    let done = unsafe { replace_byte_neon(buf, needle, repl) };
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let done = replace_byte_simd128(buf, needle, repl);
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
+    let done = 0;
+    replace_byte_scalar(&mut buf[done..], needle, repl);
+}
+
+fn replace_byte_scalar(buf: &mut [u8], needle: u8, repl: u8) {
+    for byte in buf {
+        if *byte == needle {
+            *byte = repl;
         }
     }
+}
 
-    #[cfg(target_arch = "wasm32")]
-    {
-        if cfg!(target_feature = "simd128") {
-            unsafe {
-                use std::arch::wasm32::*;
-                let needle_vec = u8x16_splat(needle);
-                let repl_vec = u8x16_splat(repl);
-                while i + 16 <= len {
-                    let chunk = v128_load(ptr.add(i) as *const v128);
-                    let mask = u8x16_eq(chunk, needle_vec);
-                    // bitselect: where mask=0xFF pick repl, else chunk
-                    let result = v128_bitselect(repl_vec, chunk, mask);
-                    v128_store(ptr.add(i) as *mut v128, result);
-                    i += 16;
-                }
-            }
-        }
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn replace_byte_avx2(buf: &mut [u8], needle: u8, repl: u8) -> usize {
+    use std::arch::x86_64::*;
+    let needle = _mm256_set1_epi8(needle as i8);
+    let repl = _mm256_set1_epi8(repl as i8);
+    let (blocks, _) = buf.as_chunks_mut::<32>();
+    for block in &mut *blocks {
+        let block = block.as_mut_ptr().cast::<__m256i>();
+        // SAFETY: `block` is 32 bytes that this loop alone borrows.
+        let bytes = unsafe { _mm256_loadu_si256(block) };
+        let found = _mm256_cmpeq_epi8(bytes, needle);
+        let bytes = _mm256_blendv_epi8(bytes, repl, found);
+        // SAFETY: as above.
+        unsafe { _mm256_storeu_si256(block, bytes) };
     }
+    blocks.len() * 32
+}
 
-    // Scalar tail
-    while i < len {
-        unsafe {
-            let b = ptr.add(i);
-            if *b == needle {
-                *b = repl;
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+fn replace_byte_sse2(buf: &mut [u8], needle: u8, repl: u8) -> usize {
+    use std::arch::x86_64::*;
+    let needle = _mm_set1_epi8(needle as i8);
+    let repl = _mm_set1_epi8(repl as i8);
+    let (blocks, _) = buf.as_chunks_mut::<16>();
+    for block in &mut *blocks {
+        let block = block.as_mut_ptr().cast::<__m128i>();
+        // SAFETY: `block` is 16 bytes that this loop alone borrows.
+        let bytes = unsafe { _mm_loadu_si128(block) };
+        let found = _mm_cmpeq_epi8(bytes, needle);
+        // The byte blend of SSE4.1 is above the x86-64 baseline.
+        let bytes = _mm_or_si128(_mm_and_si128(found, repl), _mm_andnot_si128(found, bytes));
+        // SAFETY: as above.
+        unsafe { _mm_storeu_si128(block, bytes) };
+    }
+    blocks.len() * 16
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+fn replace_byte_neon(buf: &mut [u8], needle: u8, repl: u8) -> usize {
+    use std::arch::aarch64::*;
+    let needle = vdupq_n_u8(needle);
+    let repl = vdupq_n_u8(repl);
+    let (blocks, _) = buf.as_chunks_mut::<16>();
+    for block in &mut *blocks {
+        // SAFETY: `block` is 16 bytes.
+        let bytes = unsafe { vld1q_u8(block.as_ptr()) };
+        let bytes = vbslq_u8(vceqq_u8(bytes, needle), repl, bytes);
+        // SAFETY: `block` is 16 bytes that this loop alone borrows.
+        unsafe { vst1q_u8(block.as_mut_ptr(), bytes) };
+    }
+    blocks.len() * 16
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+fn replace_byte_simd128(buf: &mut [u8], needle: u8, repl: u8) -> usize {
+    use std::arch::wasm32::*;
+    let needle = u8x16_splat(needle);
+    let repl = u8x16_splat(repl);
+    let (blocks, _) = buf.as_chunks_mut::<16>();
+    for block in &mut *blocks {
+        let block = block.as_mut_ptr().cast::<v128>();
+        // SAFETY: `block` is 16 bytes that this loop alone borrows.
+        let bytes = unsafe { v128_load(block) };
+        let bytes = v128_bitselect(repl, bytes, u8x16_eq(bytes, needle));
+        // SAFETY: as above.
+        unsafe { v128_store(block, bytes) };
+    }
+    blocks.len() * 16
+}
+
+#[cfg(test)]
+mod kernel_tests {
+    use super::*;
+
+    #[test]
+    fn each_replace_kernel_matches_its_scalar_twin() {
+        const NEEDLE: u8 = 0x80;
+        crate::kernel_cases::for_each_case(&[0x00, 0x7f, NEEDLE, 0xff], |_, bytes| {
+            let mut expected = [0u8; 80];
+            let expected = &mut expected[..bytes.len()];
+            expected.copy_from_slice(bytes);
+            replace_byte_scalar(expected, NEEDLE, 0x21);
+            let mut replaced = [0u8; 80];
+            let replaced = &mut replaced[..bytes.len()];
+            replaced.copy_from_slice(bytes);
+            replace_byte(replaced, NEEDLE, 0x21);
+            assert_eq!(replaced, expected, "{bytes:x?}");
+            #[cfg(target_arch = "x86_64")]
+            {
+                // The dispatch above takes AVX2 where the processor has it.
+                replaced.copy_from_slice(bytes);
+                // SAFETY: the x86-64 baseline has SSE2.
+                let done = unsafe { replace_byte_sse2(replaced, NEEDLE, 0x21) };
+                replace_byte_scalar(&mut replaced[done..], NEEDLE, 0x21);
+                assert_eq!(replaced, expected, "{bytes:x?}");
             }
-        }
-        i += 1;
+        });
     }
 }

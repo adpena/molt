@@ -69,7 +69,7 @@ fn bytes_find_short(hay: &[u8], needle: &[u8]) -> Option<usize> {
     match needle_len {
         2 => {
             let b1 = needle[1];
-            while let Some(idx) = memchr_fast(first, &hay[search..]) {
+            while let Some(idx) = memchr(first, &hay[search..]) {
                 let pos = search + idx;
                 if pos + 1 < hay.len() && hay[pos + 1] == b1 {
                     return Some(pos);
@@ -80,7 +80,7 @@ fn bytes_find_short(hay: &[u8], needle: &[u8]) -> Option<usize> {
         3 => {
             let b1 = needle[1];
             let b2 = needle[2];
-            while let Some(idx) = memchr_fast(first, &hay[search..]) {
+            while let Some(idx) = memchr(first, &hay[search..]) {
                 let pos = search + idx;
                 if pos + 2 < hay.len() && hay[pos + 1] == b1 && hay[pos + 2] == b2 {
                     return Some(pos);
@@ -92,7 +92,7 @@ fn bytes_find_short(hay: &[u8], needle: &[u8]) -> Option<usize> {
             let b1 = needle[1];
             let b2 = needle[2];
             let b3 = needle[3];
-            while let Some(idx) = memchr_fast(first, &hay[search..]) {
+            while let Some(idx) = memchr(first, &hay[search..]) {
                 let pos = search + idx;
                 if pos + 3 < hay.len()
                     && hay[pos + 1] == b1
@@ -105,7 +105,7 @@ fn bytes_find_short(hay: &[u8], needle: &[u8]) -> Option<usize> {
             }
         }
         _ => {
-            while let Some(idx) = memchr_fast(first, &hay[search..]) {
+            while let Some(idx) = memchr(first, &hay[search..]) {
                 let pos = search + idx;
                 if pos + needle_len <= hay.len() && &hay[pos..pos + needle_len] == needle {
                     return Some(pos);
@@ -139,7 +139,7 @@ fn bytes_count_short(hay: &[u8], needle: &[u8]) -> i64 {
         3 => {
             let b1 = needle[1];
             let b2 = needle[2];
-            while let Some(idx) = memchr_fast(first, &hay[search..]) {
+            while let Some(idx) = memchr(first, &hay[search..]) {
                 let pos = search + idx;
                 if pos + 2 < hay.len() && hay[pos + 1] == b1 && hay[pos + 2] == b2 {
                     count += 1;
@@ -153,7 +153,7 @@ fn bytes_count_short(hay: &[u8], needle: &[u8]) -> i64 {
             let b1 = needle[1];
             let b2 = needle[2];
             let b3 = needle[3];
-            while let Some(idx) = memchr_fast(first, &hay[search..]) {
+            while let Some(idx) = memchr(first, &hay[search..]) {
                 let pos = search + idx;
                 if pos + 3 < hay.len()
                     && hay[pos + 1] == b1
@@ -168,7 +168,7 @@ fn bytes_count_short(hay: &[u8], needle: &[u8]) -> i64 {
             }
         }
         _ => {
-            while let Some(idx) = memchr_fast(first, &hay[search..]) {
+            while let Some(idx) = memchr(first, &hay[search..]) {
                 let pos = search + idx;
                 if pos + needle_len <= hay.len() && &hay[pos..pos + needle_len] == needle {
                     count += 1;
@@ -180,39 +180,6 @@ fn bytes_count_short(hay: &[u8], needle: &[u8]) -> i64 {
         }
     }
     count
-}
-
-fn memchr_fast(needle: u8, hay: &[u8]) -> Option<usize> {
-    let (supported, idx) = memchr_simd128(needle, hay);
-    if supported {
-        return idx;
-    }
-    memchr(needle, hay)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn memchr_simd128(needle: u8, hay: &[u8]) -> (bool, Option<usize>) {
-    if !cfg!(target_feature = "simd128") {
-        return (false, None);
-    }
-    unsafe {
-        use std::arch::wasm32::*;
-        let mut idx = 0usize;
-        let needle_vec = u8x16_splat(needle);
-        while idx + 16 <= hay.len() {
-            let chunk = v128_load(hay.as_ptr().add(idx) as *const v128);
-            let mask = u8x16_eq(chunk, needle_vec);
-            let bits = u8x16_bitmask(mask) as u32;
-            if bits != 0 {
-                return (true, Some(idx + bits.trailing_zeros() as usize));
-            }
-            idx += 16;
-        }
-        if let Some(tail_idx) = memchr(needle, &hay[idx..]) {
-            return (true, Some(idx + tail_idx));
-        }
-    }
-    (true, None)
 }
 
 pub(crate) fn replace_bytes_impl_limit(
@@ -493,9 +460,6 @@ pub(crate) fn bytes_strip_range(
     let mut start = 0usize;
     let mut end = hay.len();
     if left {
-        // SIMD fast skip: advance 16 bytes at a time while ALL are strip chars.
-        // Build a 256-bit bitmask for SIMD classification.
-        start = simd_skip_strip_left(hay, start, end, &table);
         while start < end && table[hay[start] as usize] {
             start += 1;
         }
@@ -506,61 +470,6 @@ pub(crate) fn bytes_strip_range(
         }
     }
     (start, end)
-}
-
-/// SIMD-accelerated left-strip: skip 16-byte chunks where ALL bytes belong
-/// to the strip set. Uses a 256-byte lookup table for validation.
-fn simd_skip_strip_left(hay: &[u8], start: usize, end: usize, table: &[bool; 256]) -> usize {
-    let mut pos = start;
-
-    #[cfg(target_arch = "aarch64")]
-    {
-        unsafe {
-            use std::arch::aarch64::*;
-            while pos + 16 <= end {
-                let chunk = vld1q_u8(hay.as_ptr().add(pos));
-                // Check each byte against the table — extract and check
-                let mut all_strip = true;
-                let mut buf = [0u8; 16];
-                vst1q_u8(buf.as_mut_ptr(), chunk);
-                for &b in &buf {
-                    if !table[b as usize] {
-                        all_strip = false;
-                        break;
-                    }
-                }
-                if !all_strip {
-                    break;
-                }
-                pos += 16;
-            }
-        }
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    {
-        unsafe {
-            use std::arch::x86_64::*;
-            while pos + 16 <= end {
-                let chunk = _mm_loadu_si128(hay.as_ptr().add(pos) as *const __m128i);
-                let mut buf = [0u8; 16];
-                _mm_storeu_si128(buf.as_mut_ptr() as *mut __m128i, chunk);
-                let mut all_strip = true;
-                for &b in &buf {
-                    if !table[b as usize] {
-                        all_strip = false;
-                        break;
-                    }
-                }
-                if !all_strip {
-                    break;
-                }
-                pos += 16;
-            }
-        }
-    }
-
-    pos
 }
 
 pub(crate) fn split_bytes_to_list_maxsplit<F>(
@@ -579,217 +488,93 @@ where
     })
 }
 
-/// Find the next ASCII whitespace byte starting from `start`.
-/// Uses SIMD to scan 16 bytes at a time on aarch64/x86_64.
+/// The first index from `start` whose byte is ASCII whitespace, or is not, as
+/// `space` asks; the length of `hay` if there is none.
 #[inline]
-fn find_next_ascii_whitespace(hay: &[u8], start: usize) -> Option<usize> {
-    let mut i = start;
-    // SIMD fast path: classify 16 bytes at a time as whitespace
-    #[cfg(target_arch = "aarch64")]
-    {
-        if hay.len() - i >= 16 && std::arch::is_aarch64_feature_detected!("neon") {
-            unsafe {
-                use std::arch::aarch64::*;
-                let ws_space = vdupq_n_u8(b' ');
-                let ws_tab = vdupq_n_u8(b'\t');
-                let ws_nl = vdupq_n_u8(b'\n');
-                let ws_cr = vdupq_n_u8(b'\r');
-                let ws_vt = vdupq_n_u8(0x0B);
-                let ws_ff = vdupq_n_u8(0x0C);
-                while i + 16 <= hay.len() {
-                    let v = vld1q_u8(hay.as_ptr().add(i));
-                    let is_ws = vorrq_u8(
-                        vorrq_u8(
-                            vorrq_u8(vceqq_u8(v, ws_space), vceqq_u8(v, ws_tab)),
-                            vorrq_u8(vceqq_u8(v, ws_nl), vceqq_u8(v, ws_cr)),
-                        ),
-                        vorrq_u8(vceqq_u8(v, ws_vt), vceqq_u8(v, ws_ff)),
-                    );
-                    if vmaxvq_u8(is_ws) != 0 {
-                        // At least one whitespace byte in this chunk — find exact position
-                        let mut ws_bytes = [0u8; 16];
-                        vst1q_u8(ws_bytes.as_mut_ptr(), is_ws);
-                        for (j, &byte) in ws_bytes.iter().enumerate() {
-                            if byte != 0 {
-                                return Some(i + j);
-                            }
-                        }
-                    }
-                    i += 16;
-                }
-            }
+fn next_ascii_space(hay: &[u8], start: usize, space: bool) -> usize {
+    let mut at = start;
+    while let Some(block) = hay[at..].first_chunk::<16>() {
+        if let Some(index) = ascii_space_in_block(block, space) {
+            return at + index;
         }
+        at += 16;
     }
-    #[cfg(target_arch = "x86_64")]
-    {
-        if hay.len() - i >= 16 && std::arch::is_x86_feature_detected!("sse2") {
-            unsafe {
-                use std::arch::x86_64::*;
-                let ws_space = _mm_set1_epi8(b' ' as i8);
-                let ws_tab = _mm_set1_epi8(b'\t' as i8);
-                let ws_nl = _mm_set1_epi8(b'\n' as i8);
-                let ws_cr = _mm_set1_epi8(b'\r' as i8);
-                let ws_vt = _mm_set1_epi8(0x0B);
-                let ws_ff = _mm_set1_epi8(0x0C);
-                while i + 16 <= hay.len() {
-                    let v = _mm_loadu_si128(hay.as_ptr().add(i) as *const __m128i);
-                    let is_ws = _mm_or_si128(
-                        _mm_or_si128(
-                            _mm_or_si128(_mm_cmpeq_epi8(v, ws_space), _mm_cmpeq_epi8(v, ws_tab)),
-                            _mm_or_si128(_mm_cmpeq_epi8(v, ws_nl), _mm_cmpeq_epi8(v, ws_cr)),
-                        ),
-                        _mm_or_si128(_mm_cmpeq_epi8(v, ws_vt), _mm_cmpeq_epi8(v, ws_ff)),
-                    );
-                    let mask = _mm_movemask_epi8(is_ws) as u32;
-                    if mask != 0 {
-                        return Some(i + mask.trailing_zeros() as usize);
-                    }
-                    i += 16;
-                }
-            }
-        }
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        if cfg!(target_feature = "simd128") && hay.len() - i >= 16 {
-            unsafe {
-                use std::arch::wasm32::*;
-                let ws_space = u8x16_splat(b' ');
-                let ws_tab = u8x16_splat(b'\t');
-                let ws_nl = u8x16_splat(b'\n');
-                let ws_cr = u8x16_splat(b'\r');
-                let ws_vt = u8x16_splat(0x0B);
-                let ws_ff = u8x16_splat(0x0C);
-                while i + 16 <= hay.len() {
-                    let v = v128_load(hay.as_ptr().add(i) as *const v128);
-                    let is_ws = v128_or(
-                        v128_or(
-                            v128_or(u8x16_eq(v, ws_space), u8x16_eq(v, ws_tab)),
-                            v128_or(u8x16_eq(v, ws_nl), u8x16_eq(v, ws_cr)),
-                        ),
-                        v128_or(u8x16_eq(v, ws_vt), u8x16_eq(v, ws_ff)),
-                    );
-                    let mask = u8x16_bitmask(is_ws) as u32;
-                    if mask != 0 {
-                        return Some(i + mask.trailing_zeros() as usize);
-                    }
-                    i += 16;
-                }
-            }
-        }
-    }
-    // Scalar tail
-    (i..hay.len()).find(|&j| bytes_ascii_space(hay[j]))
+    next_ascii_space_scalar(hay, at, space)
 }
 
-/// Skip past ASCII whitespace bytes starting from `start`.
-/// Uses SIMD to scan 16 bytes at a time.
+fn next_ascii_space_scalar(hay: &[u8], start: usize, space: bool) -> usize {
+    (start..hay.len())
+        .find(|&at| bytes_ascii_space(hay[at]) == space)
+        .unwrap_or(hay.len())
+}
+
+/// [`next_ascii_space`] in 16 bytes. Each kernel names its processor feature, and
+/// rustc then refuses an intrinsic above it.
 #[inline]
-fn skip_ascii_whitespace(hay: &[u8], start: usize) -> usize {
-    let mut i = start;
-    #[cfg(target_arch = "aarch64")]
-    {
-        if hay.len() - i >= 16 && std::arch::is_aarch64_feature_detected!("neon") {
-            unsafe {
-                use std::arch::aarch64::*;
-                let ws_space = vdupq_n_u8(b' ');
-                let ws_tab = vdupq_n_u8(b'\t');
-                let ws_nl = vdupq_n_u8(b'\n');
-                let ws_cr = vdupq_n_u8(b'\r');
-                let ws_vt = vdupq_n_u8(0x0B);
-                let ws_ff = vdupq_n_u8(0x0C);
-                while i + 16 <= hay.len() {
-                    let v = vld1q_u8(hay.as_ptr().add(i));
-                    let is_ws = vorrq_u8(
-                        vorrq_u8(
-                            vorrq_u8(vceqq_u8(v, ws_space), vceqq_u8(v, ws_tab)),
-                            vorrq_u8(vceqq_u8(v, ws_nl), vceqq_u8(v, ws_cr)),
-                        ),
-                        vorrq_u8(vceqq_u8(v, ws_vt), vceqq_u8(v, ws_ff)),
-                    );
-                    if vminvq_u8(is_ws) == 0xFF {
-                        // Entire chunk is whitespace — skip
-                        i += 16;
-                        continue;
-                    }
-                    // Mixed — find first non-whitespace
-                    let mut ws_bytes = [0u8; 16];
-                    vst1q_u8(ws_bytes.as_mut_ptr(), is_ws);
-                    for (j, &byte) in ws_bytes.iter().enumerate() {
-                        if byte == 0 {
-                            return i + j;
-                        }
-                    }
-                    return i + 16;
-                }
-            }
-        }
-    }
+fn ascii_space_in_block(block: &[u8; 16], space: bool) -> Option<usize> {
     #[cfg(target_arch = "x86_64")]
-    {
-        if hay.len() - i >= 16 && std::arch::is_x86_feature_detected!("sse2") {
-            unsafe {
-                use std::arch::x86_64::*;
-                let ws_space = _mm_set1_epi8(b' ' as i8);
-                let ws_tab = _mm_set1_epi8(b'\t' as i8);
-                let ws_nl = _mm_set1_epi8(b'\n' as i8);
-                let ws_cr = _mm_set1_epi8(b'\r' as i8);
-                let ws_vt = _mm_set1_epi8(0x0B);
-                let ws_ff = _mm_set1_epi8(0x0C);
-                while i + 16 <= hay.len() {
-                    let v = _mm_loadu_si128(hay.as_ptr().add(i) as *const __m128i);
-                    let is_ws = _mm_or_si128(
-                        _mm_or_si128(
-                            _mm_or_si128(_mm_cmpeq_epi8(v, ws_space), _mm_cmpeq_epi8(v, ws_tab)),
-                            _mm_or_si128(_mm_cmpeq_epi8(v, ws_nl), _mm_cmpeq_epi8(v, ws_cr)),
-                        ),
-                        _mm_or_si128(_mm_cmpeq_epi8(v, ws_vt), _mm_cmpeq_epi8(v, ws_ff)),
-                    );
-                    let mask = _mm_movemask_epi8(is_ws) as u32;
-                    if mask == 0xFFFF {
-                        i += 16;
-                        continue;
-                    }
-                    // Find first non-whitespace (first zero bit)
-                    return i + (!mask).trailing_zeros() as usize;
-                }
-            }
+    #[target_feature(enable = "sse2")]
+    fn sse2(block: &[u8; 16]) -> u32 {
+        use std::arch::x86_64::*;
+        // SAFETY: `block` is 16 bytes.
+        let bytes = unsafe { _mm_loadu_si128(block.as_ptr().cast()) };
+        let control = _mm_sub_epi8(bytes, _mm_set1_epi8(b'\t' as i8));
+        let control = _mm_cmpeq_epi8(_mm_min_epu8(control, _mm_set1_epi8(4)), control);
+        let blank = _mm_cmpeq_epi8(bytes, _mm_set1_epi8(b' ' as i8));
+        _mm_movemask_epi8(_mm_or_si128(control, blank)) as u32
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    fn simd128(block: &[u8; 16]) -> u32 {
+        use std::arch::wasm32::*;
+        // SAFETY: `block` is 16 bytes.
+        let bytes = unsafe { v128_load(block.as_ptr().cast()) };
+        let control = u8x16_le(u8x16_sub(bytes, u8x16_splat(b'\t')), u8x16_splat(4));
+        let blank = u8x16_eq(bytes, u8x16_splat(b' '));
+        u32::from(u8x16_bitmask(v128_or(control, blank)))
+    }
+    // NEON has no byte mask instruction. Words are short, and a byte loop that the
+    // processor predicts starts the next word sooner.
+    #[cfg(target_arch = "aarch64")]
+    #[target_feature(enable = "neon")]
+    fn neon(block: &[u8; 16], space: bool) -> Option<usize> {
+        use std::arch::aarch64::*;
+        // SAFETY: `block` is 16 bytes.
+        let bytes = unsafe { vld1q_u8(block.as_ptr()) };
+        let control = vcleq_u8(vsubq_u8(bytes, vdupq_n_u8(b'\t')), vdupq_n_u8(4));
+        let found = vorrq_u8(control, vceqq_u8(bytes, vdupq_n_u8(b' ')));
+        let wanted = if space { found } else { vmvnq_u8(found) };
+        if vmaxvq_u8(wanted) == 0 {
+            return None;
         }
+        let mut lanes = [0u8; 16];
+        // SAFETY: `lanes` is 16 bytes.
+        unsafe { vst1q_u8(lanes.as_mut_ptr(), wanted) };
+        lanes.iter().position(|&lane| lane != 0)
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
     {
-        if cfg!(target_feature = "simd128") && hay.len() - i >= 16 {
-            unsafe {
-                use std::arch::wasm32::*;
-                let ws_space = u8x16_splat(b' ');
-                let ws_tab = u8x16_splat(b'\t');
-                let ws_nl = u8x16_splat(b'\n');
-                let ws_cr = u8x16_splat(b'\r');
-                let ws_vt = u8x16_splat(0x0B);
-                let ws_ff = u8x16_splat(0x0C);
-                while i + 16 <= hay.len() {
-                    let v = v128_load(hay.as_ptr().add(i) as *const v128);
-                    let is_ws = v128_or(
-                        v128_or(
-                            v128_or(u8x16_eq(v, ws_space), u8x16_eq(v, ws_tab)),
-                            v128_or(u8x16_eq(v, ws_nl), u8x16_eq(v, ws_cr)),
-                        ),
-                        v128_or(u8x16_eq(v, ws_vt), u8x16_eq(v, ws_ff)),
-                    );
-                    let mask = u8x16_bitmask(is_ws) as u32;
-                    if mask == 0xFFFF {
-                        i += 16;
-                        continue;
-                    }
-                    return i + (!mask).trailing_zeros() as usize;
-                }
-            }
-        }
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: the x86-64 baseline has SSE2.
+        let found = unsafe { sse2(block) };
+        #[cfg(target_arch = "wasm32")]
+        let found = simd128(block);
+        let wanted = if space { found } else { found ^ 0xFFFF };
+        (wanted != 0).then(|| wanted.trailing_zeros() as usize)
     }
-    while i < hay.len() && bytes_ascii_space(hay[i]) {
-        i += 1;
-    }
-    i
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: the aarch64 baseline has NEON.
+    return unsafe { neon(block, space) };
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
+    block
+        .iter()
+        .position(|&byte| bytes_ascii_space(byte) == space)
 }
 
 pub(crate) fn split_bytes_whitespace_to_list_maxsplit<F>(
@@ -802,16 +587,16 @@ where
     F: FnMut(&[u8]) -> *mut u8,
 {
     let mut list = split_list(_py, 0)?;
-    let mut start = skip_ascii_whitespace(hay, 0);
+    let mut start = next_ascii_space(hay, 0, false);
     let mut remaining = usize::try_from(maxsplit).unwrap_or(usize::MAX);
     while start < hay.len() {
         if remaining == 0 {
             list = push_allocated_split_part(list, alloc(&hay[start..]))?;
             break;
         }
-        let end = find_next_ascii_whitespace(hay, start).unwrap_or(hay.len());
+        let end = next_ascii_space(hay, start, true);
         list = push_allocated_split_part(list, alloc(&hay[start..end]))?;
-        start = skip_ascii_whitespace(hay, end);
+        start = next_ascii_space(hay, end, false);
         remaining -= 1;
     }
     Some(list.finish())
@@ -970,11 +755,6 @@ pub(crate) fn splitlines_string_to_list(
         list = push_allocated_split_part(list, alloc_string(_py, &hay[start..]))?;
     }
     Some(list.finish())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn memchr_simd128(_needle: u8, _hay: &[u8]) -> (bool, Option<usize>) {
-    (false, None)
 }
 
 pub(crate) fn is_wtf8(bytes: &[u8]) -> bool {
@@ -1401,3 +1181,25 @@ mod search_tests {
 }
 
 include!("../attached_exports_generated/builtins/strings.rs");
+
+#[cfg(test)]
+mod kernel_tests {
+    use super::*;
+
+    #[test]
+    fn the_whitespace_scan_matches_its_scalar_twin() {
+        let check = |hay: &[u8]| {
+            for space in [false, true] {
+                assert_eq!(
+                    next_ascii_space(hay, 0, space),
+                    next_ascii_space_scalar(hay, 0, space),
+                    "{hay:x?}"
+                );
+            }
+        };
+        crate::kernel_cases::for_each_case(b"a \r", |_, hay| check(hay));
+        for byte in 0..=u8::MAX {
+            check(&[byte; 16]);
+        }
+    }
+}

@@ -1581,6 +1581,26 @@ const fn current_endianness() -> Endianness {
     Endianness::Little
 }
 
+/// The planted failure of the Miri cell (HF-1163). `tools/runtime_safety.py miri`
+/// runs it first and stops unless Miri refuses it: an address read back out of a
+/// word is a number, and only strict provenance says so.
+#[cfg(all(test, miri))]
+mod miri_canary {
+    use super::{box_ptr_bits, ptr_payload_bits};
+
+    #[test]
+    #[ignore = "Miri must refuse this test under strict provenance"]
+    fn an_address_from_a_word_is_not_a_pointer() {
+        let value = std::boxed::Box::new(7u64);
+        let bits = box_ptr_bits((&raw const *value).expose_provenance() as u64) as u64;
+        let address = ptr_payload_bits(bits) as usize;
+        let pointer = core::ptr::with_exposed_provenance::<u64>(address);
+        // SAFETY: `value` is alive and its address is exposed. Permissive
+        // provenance accepts this read, so a pass means strict mode is off.
+        assert_eq!(unsafe { *pointer }, 7);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

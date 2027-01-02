@@ -149,6 +149,14 @@ impl<'a, 'py> TupleStorage<'a, 'py> {
         exception_pending(py)
     }
 
+    /// The object of a tuple that the runtime stores itself.
+    pub(crate) fn managed(&self) -> Option<*mut u8> {
+        match self.storage {
+            Storage::Managed(ptr) => Some(ptr),
+            Storage::Native(_) => None,
+        }
+    }
+
     pub(crate) fn len(&self) -> Option<usize> {
         if Self::pending(self.py) {
             return None;

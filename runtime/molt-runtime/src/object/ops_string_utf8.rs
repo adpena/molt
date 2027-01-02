@@ -444,6 +444,12 @@ fn utf8_count_prefix_blocked(bytes: &[u8], prefix_len: usize) -> i64 {
     total
 }
 
+/// Count the bytes that start a code point.
+#[cfg(any(test, target_arch = "wasm32", not(feature = "simdutf")))]
+fn count_utf8_bytes_scalar(bytes: &[u8]) -> i64 {
+    bytes.iter().filter(|&&b| (b & 0xC0) != 0x80).count() as i64
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn count_utf8_bytes(bytes: &[u8]) -> i64 {
     // simdutf::count_utf8 counts non-continuation bytes, which works
@@ -454,7 +460,7 @@ fn count_utf8_bytes(bytes: &[u8]) -> i64 {
     }
     #[cfg(not(feature = "simdutf"))]
     {
-        bytes.iter().filter(|&&b| (b & 0xC0) != 0x80).count() as i64
+        count_utf8_bytes_scalar(bytes)
     }
 }
 
@@ -484,12 +490,22 @@ unsafe fn count_utf8_codepoints_wasm_simd(bytes: &[u8]) -> i64 {
             count += (16 - mask.count_ones()) as i64;
             i += 16;
         }
-        // Scalar tail
-        for &b in &bytes[i..] {
-            if (b & 0xC0) != 0x80 {
-                count += 1;
-            }
-        }
-        count
+        count + count_utf8_bytes_scalar(&bytes[i..])
+    }
+}
+
+#[cfg(test)]
+mod kernel_tests {
+    use super::*;
+
+    #[test]
+    fn the_code_point_count_matches_its_scalar_twin() {
+        crate::kernel_cases::for_each_case(&[0x7f, 0x80, 0xbf, 0xc0], |_, bytes| {
+            assert_eq!(
+                count_utf8_bytes(bytes),
+                count_utf8_bytes_scalar(bytes),
+                "{bytes:x?}"
+            );
+        });
     }
 }

@@ -12,7 +12,7 @@ use molt_cpython_abi::hooks::{
     BorrowedHandleResult, INT_BYTES_INVALID, INT_BYTES_NEGATIVE_UNSIGNED, INT_BYTES_OK,
     INT_BYTES_OVERFLOW, NumberBinaryOp, NumberUnaryOp, OwnedHandleResult, STUB_HOOKS,
 };
-use molt_lang_obj_model::MoltObject;
+use molt_lang_obj_model::{MoltObject, float_bits::pow2};
 use std::ffi::c_char;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -717,7 +717,7 @@ fn float_pack_unpack_covers_ieee_edges_endian_and_info_authority() {
     assert_eq!(
         unsafe {
             molt_cpython_abi::api::numbers::PyFloat_Pack2(
-                1.0 + 2f64.powi(-11),
+                1.0 + pow2(-11),
                 bytes.as_mut_ptr().cast(),
                 0,
             )
@@ -728,7 +728,7 @@ fn float_pack_unpack_covers_ieee_edges_endian_and_info_authority() {
     assert_eq!(
         unsafe {
             molt_cpython_abi::api::numbers::PyFloat_Pack2(
-                1.0 + 3.0 * 2f64.powi(-11),
+                1.0 + 3.0 * pow2(-11),
                 bytes.as_mut_ptr().cast(),
                 1,
             )
@@ -739,7 +739,7 @@ fn float_pack_unpack_covers_ieee_edges_endian_and_info_authority() {
     for (value, expected) in [
         (0.0, 0x0000u16),
         (-0.0, 0x8000),
-        (2f64.powi(-24), 0x0001),
+        (pow2(-24), 0x0001),
         (f64::INFINITY, 0x7c00),
         (f64::NEG_INFINITY, 0xfc00),
     ] {
@@ -761,7 +761,7 @@ fn float_pack_unpack_covers_ieee_edges_endian_and_info_authority() {
     assert!(
         unsafe {
             molt_cpython_abi::api::numbers::PyFloat_Unpack2([0x00u8, 0x01].as_ptr().cast(), 0)
-        } == 2f64.powi(-24)
+        } == pow2(-24)
     );
     let negative_zero = unsafe {
         molt_cpython_abi::api::numbers::PyFloat_Unpack2([0x00u8, 0x80].as_ptr().cast(), 1)
