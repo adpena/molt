@@ -414,14 +414,13 @@ pub(crate) enum ProgramResolutionRefusalKind {
     ModuleNotFoundError,
 }
 
-/// A provider candidate observed by the resolver. An unlisted directory precludes reuse.
+/// A provider candidate observed by the resolver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ProgramLookupKind {
     Absent,
     File,
     Directory,
-    Unlisted,
 }
 
 /// One source to describe, identified by its content.

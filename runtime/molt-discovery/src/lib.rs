@@ -7,6 +7,9 @@
 //! Each step reproduces the recorded behavior of the Python implementation
 //! before that implementation is deleted.
 
+// A test makes the files that it then reads.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_DISCOVERY");
 
 pub mod admission;
