@@ -5,7 +5,9 @@ An order is the ``prompt`` of an ``Agent`` call or the ``message`` of a
 ``SendMessage`` call. When it names ledger keys (``HF-<n>``), this hook asks
 ``tools/agent_coordination.py`` recall for them and appends what it finds to
 the order, so the worker reads the earlier work, and returns the same text as
-context for the caller. The caller sees it beside the tool result.
+context for the caller. The caller sees it beside the tool result. After the
+records it appends the contract of the order (``CONTRACT``), which the worker
+holds the integrator to.
 
 The hook refuses nothing (owner, 2026-10-21 and 2026-12-31). An order without
 a key, a call from inside a worker and every failure leave the call as it was.
@@ -55,8 +57,9 @@ CONTRACT = (
     "4. Proof. A new row lives in a repository test that a cell runs, in the "
     "same commit. A change to a build record or a cache has a row that builds "
     "twice and requires the second build to reuse.",
-    "5. Memory. Check the six memory-error classes and the widened reader "
-    "(a shared reader that accepts more than its callers need).",
+    "5. Memory. Check the six memory-error classes "
+    "(docs/ops/MULTI_AGENT_COORDINATION.md) and the widened reader (a shared "
+    "reader that accepts more than its callers need).",
 )
 
 
@@ -151,7 +154,7 @@ def rewritten(data: Mapping[str, object]) -> dict[str, object] | None:
     if field is None or not isinstance(tool_input, dict):
         return None
     order = tool_input.get(field)
-    if not isinstance(order, str) or MARK in order:
+    if not isinstance(order, str) or MARK in order or CONTRACT_MARK in order:
         return None
     keys = order_keys(order)
     if not keys:
