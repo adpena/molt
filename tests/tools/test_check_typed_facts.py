@@ -130,7 +130,7 @@ pair: tuple[
 ]
 """
     (repo / path).write_text(source, encoding="utf-8")
-    _git(repo, "commit", "-am", "existing debt")
+    _commit(repo)
     (repo / path).write_text(
         source.replace("    int,", "    t.Any,")
         + """row: 'dict[str, Dynamic]' = {}
