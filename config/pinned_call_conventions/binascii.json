@@ -1,0 +1,48 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "binascii",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Modules/binascii.c": "2288787793d06b45842bf6384fcf7155a9dc140b", "Modules/clinic/binascii.c.h": "63566dfb10e74f88c1cb3d08bfd9273c9e4de077"},
+   "functions": {
+    "a2b_base64": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["", "strict_mode"]}],
+    "a2b_hex": [{"convention": "one_object"}],
+    "a2b_qp": [{"convention": "keywords", "minimum": 1, "maximum": 2, "keywords": ["data", "header"]}],
+    "a2b_uu": [{"convention": "one_object"}],
+    "b2a_base64": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["", "newline"]}],
+    "b2a_hex": [{"convention": "keywords", "minimum": 1, "maximum": 3, "keywords": ["data", "sep", "bytes_per_sep"]}],
+    "b2a_qp": [{"convention": "keywords", "minimum": 1, "maximum": 4, "keywords": ["data", "quotetabs", "istext", "header"]}],
+    "b2a_uu": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["", "backtick"]}],
+    "crc32": [{"convention": "positional", "minimum": 1, "maximum": 2}],
+    "crc_hqx": [{"convention": "positional", "minimum": 2, "maximum": 2}],
+    "hexlify": [{"convention": "keywords", "minimum": 1, "maximum": 3, "keywords": ["data", "sep", "bytes_per_sep"]}],
+    "unhexlify": [{"convention": "one_object"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Modules/binascii.c": "0e7af135a6f6ce49033915c7619535a773e23df3", "Modules/clinic/binascii.c.h": "29fa9e87de87c7a07cb3d420a128819b231a9a6a"},
+   "functions": {
+    "a2b_ascii85": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["", "foldspaces", "adobe", "ignorechars", "canonical"]}],
+    "a2b_base32": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["", "padded", "alphabet", "ignorechars", "canonical"]}],
+    "a2b_base64": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["", "strict_mode", "padded", "alphabet", "ignorechars", "canonical"]}],
+    "a2b_base85": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["", "alphabet", "ignorechars", "canonical"]}],
+    "a2b_hex": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["", "ignorechars"]}],
+    "a2b_qp": [{"convention": "keywords", "minimum": 1, "maximum": 2, "keywords": ["data", "header"]}],
+    "a2b_uu": [{"convention": "one_object"}],
+    "b2a_ascii85": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["", "foldspaces", "wrapcol", "pad", "adobe"]}],
+    "b2a_base32": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["", "padded", "wrapcol", "alphabet"]}],
+    "b2a_base64": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["", "padded", "wrapcol", "newline", "alphabet"]}],
+    "b2a_base85": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["", "pad", "wrapcol", "alphabet"]}],
+    "b2a_hex": [{"convention": "keywords", "minimum": 1, "maximum": 3, "keywords": ["data", "sep", "bytes_per_sep"]}],
+    "b2a_qp": [{"convention": "keywords", "minimum": 1, "maximum": 4, "keywords": ["data", "quotetabs", "istext", "header"]}],
+    "b2a_uu": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["", "backtick"]}],
+    "crc32": [{"convention": "positional", "minimum": 1, "maximum": 2}],
+    "crc_hqx": [{"convention": "positional", "minimum": 2, "maximum": 2}],
+    "hexlify": [{"convention": "keywords", "minimum": 1, "maximum": 3, "keywords": ["data", "sep", "bytes_per_sep"]}],
+    "unhexlify": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["", "ignorechars"]}]
+   }
+  }
+ }
+}

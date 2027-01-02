@@ -412,15 +412,6 @@ LEAF_RESOLVER_REGISTRIES = {
         ),
         "function_path_prefix": "crate::zipfile",
     },
-    "base64": {
-        "output": SERIAL_LEAF_RESOLVERS_DIR / "base64_resolver.rs",
-        "module_index": SERIAL_LEAF_RESOLVER_INDEX,
-        "crate_path": "molt_runtime_serial",
-        "crate_resolver_path": (
-            "molt_runtime_serial::intrinsics_generated::base64_resolver"
-        ),
-        "function_path_prefix": "crate::base64_mod",
-    },
     "binascii": {
         "output": SERIAL_LEAF_RESOLVERS_DIR / "binascii_resolver.rs",
         "module_index": SERIAL_LEAF_RESOLVER_INDEX,

@@ -807,14 +807,13 @@ pub(crate) fn molt_memoryview_hex_attached_body(
                     "hex expects a memoryview",
                 );
             }
-            if memoryview_released(ptr) {
-                return raise_released_memoryview(_py);
-            }
-            let out = match memoryview_collect_bytes(ptr) {
-                Some(out) => out,
-                None => return MoltObject::none().bits(),
+            let bytes = || {
+                if memoryview_released(ptr) {
+                    return Err(raise_released_memoryview(_py));
+                }
+                memoryview_collect_bytes(ptr).ok_or_else(|| MoltObject::none().bits())
             };
-            bytes_hex_from_bits(_py, out.as_slice(), sep_bits, bytes_per_sep_bits)
+            bytes_hex_from_bits(_py, bytes, sep_bits, bytes_per_sep_bits)
         }
     })
 }

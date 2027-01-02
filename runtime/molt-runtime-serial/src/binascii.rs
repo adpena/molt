@@ -1,8 +1,10 @@
+use crate::base_n::{self, DecodeRules, Failure, Ignored};
 use crate::bridge::*;
-use molt_runtime_capi::{BufferAcquireError, ByteInput};
+use molt_cpython_abi as abi;
+use molt_runtime_capi::{
+    BufferAcquireError, ByteInput, NativeObjectOwner, retire_native_reference,
+};
 use molt_runtime_core::prelude::*;
-
-const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// Argument Clinic's shared ascii_buffer converter, used by every a2b decoder.
 /// Exact immutable bytes reuse their owner; mutable exporters retain one lease.
@@ -66,58 +68,6 @@ fn alloc_bytes_or_oom(_py: &PyToken, data: &[u8], context: &str) -> u64 {
     MoltObject::from_ptr(ptr).bits()
 }
 
-fn base64_encode(input: &[u8]) -> Vec<u8> {
-    let mut out: Vec<u8> = Vec::with_capacity(input.len().div_ceil(3) * 4 + 1);
-    let mut idx = 0usize;
-
-    // 4× unrolled encode loop: process 12 bytes → 16 base64 chars per iteration.
-    // Unrolling helps LLVM auto-vectorize on both aarch64 (NEON) and x86_64 (AVX2).
-    while idx + 12 <= input.len() {
-        for _ in 0..4 {
-            let b0 = input[idx] as u32;
-            let b1 = input[idx + 1] as u32;
-            let b2 = input[idx + 2] as u32;
-            let n = (b0 << 16) | (b1 << 8) | b2;
-            out.push(BASE64_TABLE[((n >> 18) & 0x3f) as usize]);
-            out.push(BASE64_TABLE[((n >> 12) & 0x3f) as usize]);
-            out.push(BASE64_TABLE[((n >> 6) & 0x3f) as usize]);
-            out.push(BASE64_TABLE[(n & 0x3f) as usize]);
-            idx += 3;
-        }
-    }
-
-    // Scalar tail (handles remaining bytes + padding)
-    while idx < input.len() {
-        let b0 = input[idx];
-        let b1 = if idx + 1 < input.len() {
-            input[idx + 1]
-        } else {
-            0
-        };
-        let b2 = if idx + 2 < input.len() {
-            input[idx + 2]
-        } else {
-            0
-        };
-        let n = ((b0 as u32) << 16) | ((b1 as u32) << 8) | (b2 as u32);
-        out.push(BASE64_TABLE[((n >> 18) & 0x3f) as usize]);
-        out.push(BASE64_TABLE[((n >> 12) & 0x3f) as usize]);
-        if idx + 1 < input.len() {
-            out.push(BASE64_TABLE[((n >> 6) & 0x3f) as usize]);
-        } else {
-            out.push(b'=');
-        }
-        if idx + 2 < input.len() {
-            out.push(BASE64_TABLE[(n & 0x3f) as usize]);
-        } else {
-            out.push(b'=');
-        }
-        idx += 3;
-    }
-    out.push(b'\n');
-    out
-}
-
 fn hex_nibble(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -125,117 +75,6 @@ fn hex_nibble(b: u8) -> Option<u8> {
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     }
-}
-
-/// SIMD-accelerated hex encoding: converts bytes to hex string.
-/// Processes 16 bytes at a time on NEON (aarch64) or SSE2 (x86_64),
-/// producing 32 hex characters per iteration using vector table lookups.
-fn simd_hex_encode(input: &[u8]) -> Vec<u8> {
-    let mut out: Vec<u8> = Vec::with_capacity(input.len() * 2);
-    let mut i = 0usize;
-
-    #[cfg(target_arch = "aarch64")]
-    {
-        unsafe {
-            use std::arch::aarch64::*;
-            // Hex lookup table: "0123456789abcdef"
-            let hex_lut = vld1q_u8(b"0123456789abcdef".as_ptr());
-            let mask_lo = vdupq_n_u8(0x0F);
-            while i + 16 <= input.len() {
-                let chunk = vld1q_u8(input.as_ptr().add(i));
-                // Split each byte into high and low nibbles
-                let hi_nibbles = vshrq_n_u8(chunk, 4);
-                let lo_nibbles = vandq_u8(chunk, mask_lo);
-                // Table lookup to convert nibbles to hex chars
-                let hi_hex = vqtbl1q_u8(hex_lut, hi_nibbles);
-                let lo_hex = vqtbl1q_u8(hex_lut, lo_nibbles);
-                // Interleave: hi0 lo0 hi1 lo1 ...
-                let zipped_lo = vzip1q_u8(hi_hex, lo_hex);
-                let zipped_hi = vzip2q_u8(hi_hex, lo_hex);
-                // Write 32 bytes
-                let len = out.len();
-                out.set_len(len + 32);
-                vst1q_u8(out.as_mut_ptr().add(len), zipped_lo);
-                vst1q_u8(out.as_mut_ptr().add(len + 16), zipped_hi);
-                i += 16;
-            }
-        }
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    {
-        unsafe {
-            use std::arch::x86_64::*;
-            let mask_lo = _mm_set1_epi8(0x0F);
-            // Build hex lookup: indices 0..15 map to '0'..'f'
-            let hex_lut = _mm_setr_epi8(
-                b'0' as i8, b'1' as i8, b'2' as i8, b'3' as i8, b'4' as i8, b'5' as i8, b'6' as i8,
-                b'7' as i8, b'8' as i8, b'9' as i8, b'a' as i8, b'b' as i8, b'c' as i8, b'd' as i8,
-                b'e' as i8, b'f' as i8,
-            );
-            while i + 16 <= input.len() {
-                let chunk = _mm_loadu_si128(input.as_ptr().add(i) as *const __m128i);
-                let hi_nibbles = _mm_and_si128(_mm_srli_epi16(chunk, 4), mask_lo);
-                let lo_nibbles = _mm_and_si128(chunk, mask_lo);
-                let hi_hex = _mm_shuffle_epi8(hex_lut, hi_nibbles);
-                let lo_hex = _mm_shuffle_epi8(hex_lut, lo_nibbles);
-                // Interleave
-                let interleaved_lo = _mm_unpacklo_epi8(hi_hex, lo_hex);
-                let interleaved_hi = _mm_unpackhi_epi8(hi_hex, lo_hex);
-                let len = out.len();
-                out.set_len(len + 32);
-                _mm_storeu_si128(out.as_mut_ptr().add(len) as *mut __m128i, interleaved_lo);
-                _mm_storeu_si128(
-                    out.as_mut_ptr().add(len + 16) as *mut __m128i,
-                    interleaved_hi,
-                );
-                i += 16;
-            }
-        }
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    {
-        unsafe {
-            use std::arch::wasm32::*;
-            let hex_lut = i8x16(
-                b'0' as i8, b'1' as i8, b'2' as i8, b'3' as i8, b'4' as i8, b'5' as i8, b'6' as i8,
-                b'7' as i8, b'8' as i8, b'9' as i8, b'a' as i8, b'b' as i8, b'c' as i8, b'd' as i8,
-                b'e' as i8, b'f' as i8,
-            );
-            let mask_lo = u8x16_splat(0x0F);
-            while i + 16 <= input.len() {
-                let chunk = v128_load(input.as_ptr().add(i) as *const v128);
-                let hi_nibbles = v128_and(u16x8_shr(chunk, 4), mask_lo);
-                let lo_nibbles = v128_and(chunk, mask_lo);
-                let hi_hex = i8x16_swizzle(hex_lut, hi_nibbles);
-                let lo_hex = i8x16_swizzle(hex_lut, lo_nibbles);
-                let interleaved_lo =
-                    i8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(
-                        hi_hex, lo_hex,
-                    );
-                let interleaved_hi =
-                    i8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(
-                        hi_hex, lo_hex,
-                    );
-                let len = out.len();
-                out.set_len(len + 32);
-                v128_store(out.as_mut_ptr().add(len) as *mut v128, interleaved_lo);
-                v128_store(out.as_mut_ptr().add(len + 16) as *mut v128, interleaved_hi);
-                i += 16;
-            }
-        }
-    }
-
-    // Scalar tail
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    while i < input.len() {
-        let b = input[i];
-        out.push(HEX[(b >> 4) as usize]);
-        out.push(HEX[(b & 0x0f) as usize]);
-        i += 1;
-    }
-    out
 }
 
 /// SIMD-accelerated hex decoding: converts hex string to bytes.
@@ -287,13 +126,15 @@ fn simd_hex_decode(input: &[u8]) -> Option<Vec<u8>> {
             while i + 32 <= input.len() {
                 let lo_block = _mm_loadu_si128(input.as_ptr().add(i) as *const __m128i);
                 let hi_block = _mm_loadu_si128(input.as_ptr().add(i + 16) as *const __m128i);
-                // Deinterleave: separate hi-nibble and lo-nibble chars
-                let mask = _mm_set_epi8(14, 12, 10, 8, 6, 4, 2, 0, 15, 13, 11, 9, 7, 5, 3, 1);
-                let lo_shuffled = _mm_shuffle_epi8(lo_block, mask);
-                let hi_shuffled = _mm_shuffle_epi8(hi_block, mask);
-                // hi_nibble_chars = bytes at even positions from both blocks
-                let hi_nibble_chars = _mm_unpacklo_epi64(lo_shuffled, hi_shuffled);
-                let lo_nibble_chars = _mm_unpackhi_epi64(lo_shuffled, hi_shuffled);
+                // The first character of each pair is the low byte of its 16-bit
+                // lane. Every x86_64 processor has these SSE2 instructions.
+                let first = _mm_set1_epi16(0x00FF);
+                let hi_nibble_chars = _mm_packus_epi16(
+                    _mm_and_si128(lo_block, first),
+                    _mm_and_si128(hi_block, first),
+                );
+                let lo_nibble_chars =
+                    _mm_packus_epi16(_mm_srli_epi16(lo_block, 8), _mm_srli_epi16(hi_block, 8));
                 let hi_vals = hex_chars_to_nibbles_sse2(hi_nibble_chars);
                 let lo_vals = hex_chars_to_nibbles_sse2(lo_nibble_chars);
                 // Check for 0xFF sentinel
@@ -363,6 +204,28 @@ fn simd_hex_decode(input: &[u8]) -> Option<Vec<u8>> {
         i += 2;
     }
     Some(out)
+}
+
+/// Decode digit by digit: from 3.15 `ignored` bytes may stand anywhere.
+fn hex_decode(input: &[u8], ignored: &Ignored) -> Result<Vec<u8>, Failure> {
+    let mut output = Vec::with_capacity(input.len() / 2);
+    let mut high = None;
+    for &byte in input {
+        let Some(digit) = hex_nibble(byte) else {
+            if ignored.contains(byte) {
+                continue;
+            }
+            return Err("Non-hexadecimal digit found".into());
+        };
+        match high.take() {
+            None => high = Some(digit),
+            Some(high) => output.push(high << 4 | digit),
+        }
+    }
+    match high {
+        None => Ok(output),
+        Some(_) => Err("Odd number of hexadecimal digits".into()),
+    }
 }
 
 /// Wasm32 helper: convert hex ASCII chars to nibble values (0-15),
@@ -479,7 +342,8 @@ unsafe fn hex_chars_to_nibbles_sse2(
 
 /// CPython's `binascii.a2b_uu` (Modules/binascii.c). The first byte gives the
 /// decoded length; a missing or line-ending byte decodes as zero, as CPython
-/// reads its buffer's NUL terminator for an empty input.
+/// 3.12 reads its buffer's NUL terminator for an empty input. Later versions
+/// refuse an empty input before this step.
 fn uu_decode(ascii: &[u8]) -> Result<Vec<u8>, &'static str> {
     let (&length_byte, mut rest) = ascii.split_first().unwrap_or((&0, &[]));
     let mut remaining = usize::from(length_byte.wrapping_sub(b' ') & 0o77);
@@ -512,196 +376,124 @@ fn uu_decode(ascii: &[u8]) -> Result<Vec<u8>, &'static str> {
     Ok(out)
 }
 
-fn uu_encode(input: &[u8]) -> Result<Vec<u8>, &'static str> {
+/// One uuencoded line. `zero` is the character of the digit zero.
+fn uu_encode(input: &[u8], zero: u8) -> Result<Vec<u8>, &'static str> {
     if input.len() > 45 {
         return Err("At most 45 bytes at once");
     }
-    let mut out = Vec::with_capacity(2 + input.len().div_ceil(3) * 4);
-    out.push(((input.len() as u8) & 0x3f) + b' ');
-    let mut idx = 0usize;
-    while idx < input.len() {
-        let b0 = input[idx];
-        let b1 = if idx + 1 < input.len() {
-            input[idx + 1]
-        } else {
-            0
-        };
-        let b2 = if idx + 2 < input.len() {
-            input[idx + 2]
-        } else {
-            0
-        };
-        let c0 = ((b0 >> 2) & 0x3f) + b' ';
-        let c1 = (((b0 << 4) | (b1 >> 4)) & 0x3f) + b' ';
-        let c2 = (((b1 << 2) | (b2 >> 6)) & 0x3f) + b' ';
-        let c3 = (b2 & 0x3f) + b' ';
-        out.extend_from_slice(&[c0, c1, c2, c3]);
-        idx += 3;
-    }
-    out.push(b'\n');
-    Ok(out)
+    let mut alphabet = *base_n::UU;
+    alphabet[0] = zero;
+    let mut line = vec![alphabet[input.len()]];
+    line.extend(base_n::encode::<64, 3, 4>(input, &alphabet, Some(zero), 0));
+    line.push(b'\n');
+    Ok(line)
 }
 
-fn qp_decode(input: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(input.len());
-    let mut idx = 0usize;
-    // Use memchr (SIMD-backed) to find '=' markers, bulk-copying safe spans
-    while idx < input.len() {
-        if let Some(eq_pos) = memchr::memchr(b'=', &input[idx..]) {
-            // Bulk copy the safe bytes before the '='
-            if eq_pos > 0 {
-                out.extend_from_slice(&input[idx..idx + eq_pos]);
-            }
-            idx += eq_pos;
-            // Handle the '=' escape
-            if idx + 2 < input.len() {
-                if input[idx + 1] == b'\r' && input[idx + 2] == b'\n' {
-                    idx += 3;
-                    continue;
-                }
-                if input[idx + 1] == b'\n' {
-                    idx += 2;
-                    continue;
-                }
-                if let (Some(a), Some(b)) = (hex_nibble(input[idx + 1]), hex_nibble(input[idx + 2]))
-                {
-                    out.push((a << 4) | b);
-                    idx += 3;
-                    continue;
-                }
-            } else if idx + 1 < input.len() && input[idx + 1] == b'\n' {
-                idx += 2;
-                continue;
-            }
-            // Not a valid escape — pass through the '='
-            out.push(input[idx]);
-            idx += 1;
+fn qp_decode(input: &[u8], header: bool) -> Vec<u8> {
+    let mut output = Vec::with_capacity(input.len());
+    let mut rest = input;
+    loop {
+        let marker = if header {
+            memchr::memchr2(b'=', b'_', rest)
         } else {
-            // No more '=' in the remainder — bulk copy everything
-            out.extend_from_slice(&input[idx..]);
-            break;
+            memchr::memchr(b'=', rest)
+        };
+        let Some(at) = marker else {
+            output.extend_from_slice(rest);
+            return output;
+        };
+        output.extend_from_slice(&rest[..at]);
+        let escape = rest[at] == b'=';
+        rest = &rest[at + 1..];
+        if !escape {
+            output.push(b' ');
+            continue;
+        }
+        match *rest {
+            [] => return output,
+            // A soft line break ends at the newline.
+            [b'\n' | b'\r', ..] => {
+                let end = memchr::memchr(b'\n', rest).map_or(rest.len(), |end| end + 1);
+                rest = &rest[end..];
+            }
+            // Old encoders wrote "==" for "=".
+            [b'=', ..] => {
+                output.push(b'=');
+                rest = &rest[1..];
+            }
+            _ => {
+                let byte = match *rest {
+                    [high, low, ..] => hex_nibble(high).zip(hex_nibble(low)),
+                    _ => None,
+                };
+                if let Some((high, low)) = byte {
+                    output.push(high << 4 | low);
+                    rest = &rest[2..];
+                } else {
+                    output.push(b'=');
+                }
+            }
         }
     }
-    out
 }
 
-fn qp_encode(input: &[u8]) -> Vec<u8> {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out: Vec<u8> = Vec::with_capacity(input.len() * 3 / 2);
-    let mut i = 0usize;
-
-    // SIMD fast path: scan 16 bytes at a time for passthrough characters.
-    // QP passthrough: ' '..='~' (except '='), '\n', '\r'
-    #[cfg(target_arch = "aarch64")]
-    {
-        if input.len() >= 16 && std::arch::is_aarch64_feature_detected!("neon") {
-            unsafe {
-                use std::arch::aarch64::*;
-                let space = vdupq_n_u8(b' ');
-                let tilde = vdupq_n_u8(b'~');
-                let eq_char = vdupq_n_u8(b'=');
-                let nl = vdupq_n_u8(b'\n');
-                let cr = vdupq_n_u8(b'\r');
-
-                while i + 16 <= input.len() {
-                    let v = vld1q_u8(input.as_ptr().add(i));
-                    // Printable range: space <= v <= tilde
-                    let is_printable = vandq_u8(vcgeq_u8(v, space), vcleq_u8(v, tilde));
-                    let is_not_eq = vmvnq_u8(vceqq_u8(v, eq_char));
-                    let is_safe_printable = vandq_u8(is_printable, is_not_eq);
-                    let is_nl = vceqq_u8(v, nl);
-                    let is_cr = vceqq_u8(v, cr);
-                    let is_passthrough = vorrq_u8(is_safe_printable, vorrq_u8(is_nl, is_cr));
-
-                    // If all 16 bytes are passthrough, bulk copy
-                    if vminvq_u8(is_passthrough) == 0xFF {
-                        let len = out.len();
-                        out.set_len(len + 16);
-                        vst1q_u8(out.as_mut_ptr().add(len), v);
-                        i += 16;
-                    } else {
-                        // Fall back to scalar for this chunk
-                        break;
-                    }
-                }
-            }
-        }
+fn qp_encode(input: &[u8], quotetabs: bool, istext: bool, header: bool) -> Vec<u8> {
+    const LINE: usize = 76;
+    fn quote(output: &mut Vec<u8>, byte: u8) {
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        output.extend_from_slice(&[
+            b'=',
+            HEX[usize::from(byte >> 4)],
+            HEX[usize::from(byte & 15)],
+        ]);
     }
-    #[cfg(target_arch = "x86_64")]
-    {
-        if input.len() >= 16 && std::arch::is_x86_feature_detected!("sse2") {
-            unsafe {
-                use std::arch::x86_64::*;
-                let eq_char = _mm_set1_epi8(b'=' as i8);
-                let nl = _mm_set1_epi8(b'\n' as i8);
-                let cr = _mm_set1_epi8(b'\r' as i8);
-
-                while i + 16 <= input.len() {
-                    let v = _mm_loadu_si128(input.as_ptr().add(i) as *const __m128i);
-                    // Printable: space-1 < v < tilde+1 (signed comparison)
-                    let ge_space = _mm_cmpgt_epi8(v, _mm_set1_epi8(b' ' as i8 - 1));
-                    let le_tilde = _mm_cmpgt_epi8(_mm_set1_epi8(b'~' as i8 + 1), v);
-                    let is_printable = _mm_and_si128(ge_space, le_tilde);
-                    // Not '='
-                    let not_eq = _mm_andnot_si128(_mm_cmpeq_epi8(v, eq_char), _mm_set1_epi8(-1));
-                    let safe_print = _mm_and_si128(is_printable, not_eq);
-                    let is_nl = _mm_cmpeq_epi8(v, nl);
-                    let is_cr = _mm_cmpeq_epi8(v, cr);
-                    let passthrough = _mm_or_si128(safe_print, _mm_or_si128(is_nl, is_cr));
-
-                    if _mm_movemask_epi8(passthrough) == 0xFFFF {
-                        let len = out.len();
-                        out.set_len(len + 16);
-                        _mm_storeu_si128(out.as_mut_ptr().add(len) as *mut __m128i, v);
-                        i += 16;
-                    } else {
-                        break;
-                    }
-                }
+    // The first line end decides the form of every line end in the result.
+    let crlf = memchr::memchr(b'\n', input).is_some_and(|at| at > 0 && input[at - 1] == b'\r');
+    let (soft_break, newline): (&[u8], &[u8]) = if crlf {
+        (b"=\r\n", b"\r\n")
+    } else {
+        (b"=\n", b"\n")
+    };
+    let mut output = Vec::with_capacity(input.len() + input.len() / 2);
+    let (mut column, mut index) = (0, 0);
+    while let Some(&byte) = input.get(index) {
+        let next = input.get(index + 1).copied();
+        index += 1;
+        let blank = matches!(byte, b' ' | b'\t');
+        let line_end = matches!(byte, b'\r' | b'\n');
+        let quoted = byte > b'~'
+            || byte == b'='
+            || (header && byte == b'_')
+            // A line that is only "." ends an SMTP message.
+            || (byte == b'.' && column == 0 && matches!(next, None | Some(b'\n' | b'\r' | 0)))
+            || (line_end && !istext)
+            || (blank && (quotetabs || next.is_none()))
+            || (byte < b' ' && !blank && !line_end);
+        if quoted {
+            if column + 3 >= LINE {
+                output.extend_from_slice(soft_break);
+                column = 0;
             }
-        }
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        if cfg!(target_feature = "simd128") && input.len() >= 16 {
-            unsafe {
-                use std::arch::wasm32::*;
-                let space = u8x16_splat(b' ');
-                let tilde = u8x16_splat(b'~');
-                let eq_char = u8x16_splat(b'=');
-                let nl = u8x16_splat(b'\n');
-                let cr = u8x16_splat(b'\r');
-                while i + 16 <= input.len() {
-                    let v = v128_load(input.as_ptr().add(i) as *const v128);
-                    let is_printable = v128_and(u8x16_ge(v, space), u8x16_le(v, tilde));
-                    let is_not_eq = v128_not(u8x16_eq(v, eq_char));
-                    let safe_print = v128_and(is_printable, is_not_eq);
-                    let passthrough =
-                        v128_or(safe_print, v128_or(u8x16_eq(v, nl), u8x16_eq(v, cr)));
-                    if u8x16_bitmask(passthrough) == 0xFFFF {
-                        let len = out.len();
-                        out.set_len(len + 16);
-                        v128_store(out.as_mut_ptr().add(len) as *mut v128, v);
-                        i += 16;
-                    } else {
-                        break;
-                    }
-                }
+            quote(&mut output, byte);
+            column += 3;
+        } else if byte == b'\n' || (byte == b'\r' && next == Some(b'\n')) {
+            if let Some(&last @ (b' ' | b'\t')) = output.last() {
+                output.pop();
+                quote(&mut output, last);
             }
-        }
-    }
-
-    // Scalar path for remaining bytes
-    for &b in &input[i..] {
-        if b == b'\n' || b == b'\r' || (b' '..=b'~').contains(&b) && b != b'=' {
-            out.push(b);
+            output.extend_from_slice(newline);
+            column = 0;
+            index += usize::from(byte == b'\r');
         } else {
-            out.push(b'=');
-            out.push(HEX[(b >> 4) as usize]);
-            out.push(HEX[(b & 0x0f) as usize]);
+            if next.is_some_and(|next| next != b'\n') && column + 1 >= LINE {
+                output.extend_from_slice(soft_break);
+                column = 0;
+            }
+            column += 1;
+            output.push(if header && byte == b' ' { b'_' } else { byte });
         }
     }
-    out
+    output
 }
 
 pub fn molt_binascii_error_type_attached_body(_py: &molt_runtime_core::PyToken) -> u64 {
@@ -716,149 +508,573 @@ pub fn molt_binascii_incomplete_type_attached_body(_py: &molt_runtime_core::PyTo
     })
 }
 
+type Converted<T> = Result<T, u64>;
+
+fn given(py: &PyToken, bits: u64) -> bool {
+    bits != missing_bits(py)
+}
+
+fn flag(py: &PyToken, bits: u64) -> Converted<bool> {
+    let value = is_truthy(py, obj_from_bits(bits));
+    if exception_pending(py) {
+        return Err(MoltObject::none().bits());
+    }
+    Ok(value)
+}
+
+fn byte_input<'py>(py: &'py PyToken, bits: u64) -> Converted<ByteInput<'py>> {
+    unsafe { ByteInput::acquire(py, bits) }.map_err(|_| MoltObject::none().bits())
+}
+
+fn optional_input<'py>(py: &'py PyToken, bits: u64) -> Converted<Option<ByteInput<'py>>> {
+    given(py, bits).then(|| byte_input(py, bits)).transpose()
+}
+
+fn ignored_bytes(py: &PyToken, input: Option<&ByteInput<'_>>) -> Ignored {
+    Ignored::new(input.map_or(&[], |input| unsafe { input.bytes(py) }))
+}
+
+/// The `alphabet` of a decoder is a bytes object, not a buffer.
+fn decoder_alphabet<'py>(
+    py: &'py PyToken,
+    bits: u64,
+    function: &str,
+) -> Converted<Option<&'py [u8]>> {
+    if !given(py, bits) {
+        return Ok(None);
+    }
+    let pointer = obj_from_bits(bits).as_ptr();
+    match pointer.filter(|&ptr| unsafe { object_type_id(ptr) } == TYPE_ID_BYTES) {
+        Some(pointer) => Ok(unsafe { bytes_like_slice_raw(pointer) }),
+        None => {
+            let label = type_name(py, TypeNameForm::BadArgument, bits);
+            let message = format!("{function}() argument 'alphabet' must be bytes, not {label}");
+            Err(raise_exception(py, BuiltinExc::TypeError, &message))
+        }
+    }
+}
+
+fn alphabet_of<'a, const N: usize>(py: &PyToken, bytes: &'a [u8]) -> Converted<&'a [u8; N]> {
+    bytes.try_into().map_err(|_| {
+        let message = format!("alphabet must have length {N}");
+        raise_exception(py, BuiltinExc::ValueError, &message)
+    })
+}
+
+/// The `alphabet` of an encoder is a buffer. Borrow it after all conversions.
+fn encoder_alphabet<'a, const N: usize>(
+    py: &'a PyToken,
+    input: &'a Option<ByteInput<'_>>,
+    standard: &'a [u8; N],
+) -> Converted<&'a [u8; N]> {
+    match input {
+        Some(input) => alphabet_of(py, unsafe { input.bytes(py) }),
+        None => Ok(standard),
+    }
+}
+
+/// Read an argument with a C API function, which may run the object's methods.
+fn c_value<T>(
+    py: &PyToken,
+    bits: u64,
+    convert: impl FnOnce(*mut abi::abi_types::PyObject) -> T,
+) -> Converted<T> {
+    let object = unsafe {
+        NativeObjectOwner::from_owned(abi::bridge::GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(bits))
+    };
+    if object.as_ptr().is_null() {
+        return Err(MoltObject::none().bits());
+    }
+    let value = retire_native_reference(|| convert(object.as_ptr()));
+    if exception_pending(py) {
+        return Err(MoltObject::none().bits());
+    }
+    Ok(value)
+}
+
+/// An int that needs no conversion. Any other object goes through the C API, which
+/// calls `__index__` or refuses it: a float is no int, also when it has no fraction.
+fn inline_int(bits: u64) -> Option<i64> {
+    obj_from_bits(bits).as_int()
+}
+
+fn line_width(py: &PyToken, bits: u64) -> Converted<usize> {
+    if let Some(width) = inline_int(bits).and_then(|width| width.try_into().ok()) {
+        return Ok(width);
+    }
+    let mut width = 0usize;
+    c_value(py, bits, |object| unsafe {
+        abi::api::numbers::_PyLong_Size_t_Converter(object, (&raw mut width).cast())
+    })?;
+    Ok(width)
+}
+
+/// The running value of a CRC: an int of any size, modulo 2**32. From 3.15 a
+/// value outside 32 bits also warns.
+fn crc_start(py: &PyToken, bits: u64) -> Converted<u32> {
+    const IN_RANGE: std::ops::RangeInclusive<i64> = i32::MIN as i64..=u32::MAX as i64;
+    let value = inline_int(bits).filter(|value| IN_RANGE.contains(value));
+    if let Some(value) = value {
+        return Ok(value as u32);
+    }
+    if !rt_target_at_least(py, 3, 15) {
+        return c_value(py, bits, |object| unsafe {
+            abi::api::numbers::PyLong_AsUnsignedLongMask(object) as u32
+        });
+    }
+    // Native byte order, `__index__` allowed, an unsigned buffer.
+    const FLAGS: std::ffi::c_int = 3 | 16 | 4;
+    let mut value = 0u32;
+    c_value(py, bits, |object| unsafe {
+        let buffer = (&raw mut value).cast();
+        if abi::api::numbers::PyLong_AsNativeBytes(object, buffer, 4, FLAGS) > 4 {
+            abi::api::errors::PyErr_WarnEx(
+                (&raw mut abi::abi_types::PyExc_DeprecationWarning).cast(),
+                c"integer value out of range".as_ptr(),
+                1,
+            );
+        }
+    })?;
+    Ok(value)
+}
+
+fn group_size(py: &PyToken, bits: u64) -> Converted<isize> {
+    if let Some(size) = inline_int(bits).and_then(|size| i32::try_from(size).ok()) {
+        return Ok(size as isize);
+    }
+    if rt_target_at_least(py, 3, 15) {
+        return crate::structs::index_offset(py, bits, false);
+    }
+    // Through 3.14 the parameter is a C int.
+    c_value(py, bits, |object| unsafe {
+        abi::api::numbers::_PyLong_AsInt(object) as isize
+    })
+}
+
+fn separator(py: &PyToken, bits: u64) -> Converted<u8> {
+    use molt_runtime_core::hex::Separator;
+    let pointer = obj_from_bits(bits).as_ptr();
+    let separator = match pointer.map(|ptr| (ptr, unsafe { object_type_id(ptr) })) {
+        Some((ptr, TYPE_ID_STRING)) => Separator::Text(unsafe { string_bytes(ptr) }),
+        Some((ptr, TYPE_ID_BYTES)) => {
+            Separator::Bytes(unsafe { bytes_like_slice_raw(ptr) }.unwrap_or(&[]))
+        }
+        _ => Separator::Other(Some(c_value(py, bits, |object| unsafe {
+            abi::api::object::PyObject_Length(object) as i64
+        })?)),
+    };
+    separator
+        .byte(true)
+        .map_err(|(kind, message)| raise_exception(py, kind, message))
+}
+
+/// Give the bytes of a codec, or its error text as `binascii.Error`.
+fn finish(py: &PyToken, function: &str, result: Result<Vec<u8>, Failure>) -> Converted<u64> {
+    let bytes = result.map_err(|message| raise_binascii_error(py, &message))?;
+    Ok(alloc_bytes_or_oom(py, &bytes, function))
+}
+
+/// Run an entry body that stops early with the value a raised error leaves.
+fn answer(py: &PyToken, body: impl FnOnce() -> Converted<u64>) -> u64 {
+    molt_runtime_core::with_attached_entry!(py, _py, {
+        match body() {
+            Ok(bits) | Err(bits) => bits,
+        }
+    })
+}
+
+/// Decode with a caller's digits or with the standard ones.
+fn with_digits<const N: usize, T>(
+    py: &PyToken,
+    alphabet: Option<&[u8]>,
+    pad: Option<u8>,
+    standard: &'static [u8; 256],
+    decode: impl FnOnce(&[u8; 256]) -> T,
+) -> Converted<T> {
+    let Some(alphabet) = alphabet else {
+        return Ok(decode(standard));
+    };
+    let alphabet: &[u8; N] = alphabet_of(py, alphabet)?;
+    Ok(decode(&base_n::digits(alphabet, pad)))
+}
+
+/// The module constants of 3.15, in the order that `binascii.py` unpacks.
+pub fn molt_binascii_alphabets_attached_body(_py: &molt_runtime_core::PyToken) -> u64 {
+    answer(_py, || {
+        let alphabets: [&[u8]; 10] = [
+            base_n::BASE64,
+            base_n::URLSAFE_BASE64,
+            base_n::CRYPT,
+            base_n::UU,
+            base_n::BINHEX,
+            base_n::BASE85,
+            base_n::ASCII85,
+            base_n::Z85,
+            base_n::BASE32,
+            base_n::BASE32HEX,
+        ];
+        let mut owners = Vec::with_capacity(alphabets.len());
+        for alphabet in alphabets {
+            let bits = alloc_bytes_or_oom(_py, alphabet, "binascii");
+            if exception_pending(_py) {
+                return Err(bits);
+            }
+            owners.push(unsafe { OwnedRuntimeValue::from_owned_bits(_py, bits) });
+        }
+        let items: Vec<u64> = owners.iter().map(OwnedRuntimeValue::bits).collect();
+        let tuple = alloc_tuple(_py, &items);
+        if tuple.is_null() {
+            return Err(MoltObject::none().bits());
+        }
+        Ok(MoltObject::from_ptr(tuple).bits())
+    })
+}
+
+/// `a2b_base64` through 3.14.
 pub fn molt_binascii_a2b_base64_attached_body(
     _py: &molt_runtime_core::PyToken,
     data_bits: u64,
     strict_bits: u64,
 ) -> u64 {
-    molt_runtime_core::with_attached_entry!(_py, py, {
-        a2b_base64(py, data_bits, Base64Strictness::PythonObject(strict_bits))
+    answer(_py, || {
+        let input = AsciiInput::acquire(_py, data_bits)?;
+        let strict = flag(_py, strict_bits)?;
+        let data = unsafe { input.bytes(_py) };
+        let decoded = if rt_target_at_least(_py, 3, 13) {
+            let rules = DecodeRules {
+                digits: &base_n::BASE64_DIGITS,
+                strict,
+                padded: true,
+                ignored: Ignored::new(&[]),
+                canonical: false,
+            };
+            base_n::decode::<64, 3, 4>(data, &rules)
+        } else {
+            base_n::decode_base64_312(data, strict)
+        };
+        finish(_py, "a2b_base64", decoded)
     })
 }
 
-pub(crate) enum Base64Strictness {
-    Permissive,
-    PythonObject(u64),
+pub fn molt_binascii_a2b_base64_315_attached_body(
+    _py: &molt_runtime_core::PyToken,
+    data_bits: u64,
+    strict_bits: u64,
+    padded_bits: u64,
+    alphabet_bits: u64,
+    ignorechars_bits: u64,
+    canonical_bits: u64,
+) -> u64 {
+    answer(_py, || {
+        let input = AsciiInput::acquire(_py, data_bits)?;
+        // Without the argument, `ignorechars` selects the strict mode.
+        let strict = if given(_py, strict_bits) {
+            flag(_py, strict_bits)?
+        } else {
+            given(_py, ignorechars_bits)
+        };
+        let padded = flag(_py, padded_bits)?;
+        let alphabet = decoder_alphabet(_py, alphabet_bits, "a2b_base64")?;
+        let ignorechars = optional_input(_py, ignorechars_bits)?;
+        let canonical = flag(_py, canonical_bits)?;
+        let pad = Some(b'=');
+        let standard = &base_n::BASE64_DIGITS;
+        let decoded = with_digits::<64, _>(_py, alphabet, pad, standard, |digits| {
+            let rules = DecodeRules {
+                digits,
+                strict,
+                padded,
+                ignored: ignored_bytes(_py, ignorechars.as_ref()),
+                canonical,
+            };
+            base_n::decode::<64, 3, 4>(unsafe { input.bytes(_py) }, &rules)
+        })?;
+        finish(_py, "a2b_base64", decoded)
+    })
 }
 
-/// Both binascii.a2b_base64 and base64.decodebytes use Clinic's converter.
-/// Retain the exported storage rather than copying it before decoding.
-pub(crate) fn a2b_base64(py: &PyToken, data_bits: u64, strict: Base64Strictness) -> u64 {
-    // Argument Clinic consumes ascii_buffer before strict_mode.__bool__.
-    let input = match AsciiInput::acquire(py, data_bits) {
-        Ok(input) => input,
-        Err(error) => return error,
-    };
-    let strict = match strict {
-        Base64Strictness::Permissive => false,
-        Base64Strictness::PythonObject(bits) => {
-            let strict = is_truthy(py, obj_from_bits(bits));
-            if exception_pending(py) {
-                return MoltObject::none().bits();
-            }
-            strict
-        }
-    };
-    let raw = unsafe { input.bytes(py) };
-    let decoded = match crate::base64_mod::b64_decode(raw, strict) {
-        Ok(v) => v,
-        Err(msg) => return raise_binascii_error(py, msg.as_ref()),
-    };
-    alloc_bytes_or_oom(py, &decoded, "a2b_base64")
-}
-
+/// `b2a_base64` through 3.14.
 pub fn molt_binascii_b2a_base64_attached_body(
     _py: &molt_runtime_core::PyToken,
     data_bits: u64,
+    newline_bits: u64,
 ) -> u64 {
-    molt_runtime_core::with_attached_entry!(_py, _py, {
-        let input_export = match unsafe { ByteInput::acquire(_py, data_bits) } {
-            Ok(export) => export,
-            Err(_) => return MoltObject::none().bits(),
-        };
-        let encoded = base64_encode(unsafe { input_export.bytes(_py) });
-        alloc_bytes_or_oom(_py, &encoded, "b2a_base64")
+    answer(_py, || {
+        let input = byte_input(_py, data_bits)?;
+        let newline = flag(_py, newline_bits)?;
+        let data = unsafe { input.bytes(_py) };
+        let mut text = base_n::encode::<64, 3, 4>(data, base_n::BASE64, Some(b'='), 0);
+        if newline {
+            text.push(b'\n');
+        }
+        finish(_py, "b2a_base64", Ok(text))
     })
 }
 
+pub fn molt_binascii_b2a_base64_315_attached_body(
+    _py: &molt_runtime_core::PyToken,
+    data_bits: u64,
+    padded_bits: u64,
+    wrapcol_bits: u64,
+    newline_bits: u64,
+    alphabet_bits: u64,
+) -> u64 {
+    answer(_py, || {
+        let input = byte_input(_py, data_bits)?;
+        let pad = flag(_py, padded_bits)?.then_some(b'=');
+        let wrapcol = line_width(_py, wrapcol_bits)?;
+        let newline = flag(_py, newline_bits)?;
+        let alphabet = optional_input(_py, alphabet_bits)?;
+        let alphabet = encoder_alphabet(_py, &alphabet, base_n::BASE64)?;
+        let data = unsafe { input.bytes(_py) };
+        let mut text = base_n::encode::<64, 3, 4>(data, alphabet, pad, wrapcol);
+        if newline {
+            text.push(b'\n');
+        }
+        finish(_py, "b2a_base64", Ok(text))
+    })
+}
+
+pub fn molt_binascii_a2b_base32_attached_body(
+    _py: &molt_runtime_core::PyToken,
+    data_bits: u64,
+    padded_bits: u64,
+    alphabet_bits: u64,
+    ignorechars_bits: u64,
+    canonical_bits: u64,
+) -> u64 {
+    answer(_py, || {
+        let input = AsciiInput::acquire(_py, data_bits)?;
+        let padded = flag(_py, padded_bits)?;
+        let alphabet = decoder_alphabet(_py, alphabet_bits, "a2b_base32")?;
+        let ignorechars = optional_input(_py, ignorechars_bits)?;
+        let canonical = flag(_py, canonical_bits)?;
+        let pad = Some(b'=');
+        let standard = &base_n::BASE32_DIGITS;
+        let decoded = with_digits::<32, _>(_py, alphabet, pad, standard, |digits| {
+            let rules = DecodeRules {
+                digits,
+                strict: true,
+                padded,
+                ignored: ignored_bytes(_py, ignorechars.as_ref()),
+                canonical,
+            };
+            base_n::decode::<32, 5, 8>(unsafe { input.bytes(_py) }, &rules)
+        })?;
+        finish(_py, "a2b_base32", decoded)
+    })
+}
+
+pub fn molt_binascii_b2a_base32_attached_body(
+    _py: &molt_runtime_core::PyToken,
+    data_bits: u64,
+    padded_bits: u64,
+    wrapcol_bits: u64,
+    alphabet_bits: u64,
+) -> u64 {
+    answer(_py, || {
+        let input = byte_input(_py, data_bits)?;
+        let pad = flag(_py, padded_bits)?.then_some(b'=');
+        let wrapcol = line_width(_py, wrapcol_bits)?;
+        let alphabet = optional_input(_py, alphabet_bits)?;
+        let alphabet = encoder_alphabet(_py, &alphabet, base_n::BASE32)?;
+        let data = unsafe { input.bytes(_py) };
+        let text = base_n::encode::<32, 5, 8>(data, alphabet, pad, wrapcol);
+        finish(_py, "b2a_base32", Ok(text))
+    })
+}
+
+pub fn molt_binascii_a2b_base85_attached_body(
+    _py: &molt_runtime_core::PyToken,
+    data_bits: u64,
+    alphabet_bits: u64,
+    ignorechars_bits: u64,
+    canonical_bits: u64,
+) -> u64 {
+    answer(_py, || {
+        let input = AsciiInput::acquire(_py, data_bits)?;
+        let alphabet = decoder_alphabet(_py, alphabet_bits, "a2b_base85")?;
+        let ignorechars = optional_input(_py, ignorechars_bits)?;
+        let canonical = flag(_py, canonical_bits)?;
+        let standard = &base_n::BASE85_DIGITS;
+        let decoded = with_digits::<85, _>(_py, alphabet, None, standard, |digits| {
+            let ignored = ignored_bytes(_py, ignorechars.as_ref());
+            base_n::decode_base85(unsafe { input.bytes(_py) }, digits, &ignored, canonical)
+        })?;
+        finish(_py, "a2b_base85", decoded)
+    })
+}
+
+pub fn molt_binascii_b2a_base85_attached_body(
+    _py: &molt_runtime_core::PyToken,
+    data_bits: u64,
+    pad_bits: u64,
+    wrapcol_bits: u64,
+    alphabet_bits: u64,
+) -> u64 {
+    answer(_py, || {
+        let input = byte_input(_py, data_bits)?;
+        let pad = flag(_py, pad_bits)?;
+        let wrapcol = line_width(_py, wrapcol_bits)?;
+        let alphabet = optional_input(_py, alphabet_bits)?;
+        let alphabet = encoder_alphabet(_py, &alphabet, base_n::BASE85)?;
+        let text = base_n::encode_base85(unsafe { input.bytes(_py) }, alphabet, pad, wrapcol);
+        finish(_py, "b2a_base85", Ok(text))
+    })
+}
+
+pub fn molt_binascii_a2b_ascii85_attached_body(
+    _py: &molt_runtime_core::PyToken,
+    data_bits: u64,
+    foldspaces_bits: u64,
+    adobe_bits: u64,
+    ignorechars_bits: u64,
+    canonical_bits: u64,
+) -> u64 {
+    answer(_py, || {
+        let input = AsciiInput::acquire(_py, data_bits)?;
+        let foldspaces = flag(_py, foldspaces_bits)?;
+        let adobe = flag(_py, adobe_bits)?;
+        let ignorechars = optional_input(_py, ignorechars_bits)?;
+        let canonical = flag(_py, canonical_bits)?;
+        let ignored = ignored_bytes(_py, ignorechars.as_ref());
+        let data = unsafe { input.bytes(_py) };
+        let decoded = base_n::decode_ascii85(data, foldspaces, adobe, &ignored, canonical);
+        finish(_py, "a2b_ascii85", decoded)
+    })
+}
+
+pub fn molt_binascii_b2a_ascii85_attached_body(
+    _py: &molt_runtime_core::PyToken,
+    data_bits: u64,
+    foldspaces_bits: u64,
+    wrapcol_bits: u64,
+    pad_bits: u64,
+    adobe_bits: u64,
+) -> u64 {
+    answer(_py, || {
+        let input = byte_input(_py, data_bits)?;
+        let foldspaces = flag(_py, foldspaces_bits)?;
+        let wrapcol = line_width(_py, wrapcol_bits)?;
+        let pad = flag(_py, pad_bits)?;
+        let adobe = flag(_py, adobe_bits)?;
+        let data = unsafe { input.bytes(_py) };
+        let text = base_n::encode_ascii85(data, foldspaces, wrapcol, pad, adobe);
+        finish(_py, "b2a_ascii85", Ok(text))
+    })
+}
+
+/// `a2b_hex` through 3.14.
 pub fn molt_binascii_a2b_hex_attached_body(
     _py: &molt_runtime_core::PyToken,
     data_bits: u64,
 ) -> u64 {
-    molt_runtime_core::with_attached_entry!(_py, _py, {
-        let input = match AsciiInput::acquire(_py, data_bits) {
-            Ok(input) => input,
-            Err(error) => return error,
+    answer(_py, || {
+        let input = AsciiInput::acquire(_py, data_bits)?;
+        let text = unsafe { input.bytes(_py) };
+        let decoded = if text.len().is_multiple_of(2) {
+            simd_hex_decode(text).ok_or("Non-hexadecimal digit found".into())
+        } else {
+            Err("Odd-length string".into())
         };
-        let raw = unsafe { input.bytes(_py) };
-        if !raw.len().is_multiple_of(2) {
-            return raise_binascii_error(_py, "Odd-length string");
-        }
-        // Use SIMD-accelerated hex decode (NEON/SSE2)
-        let out = match simd_hex_decode(raw) {
-            Some(v) => v,
-            None => {
-                return raise_binascii_error(_py, "Non-hexadecimal digit found");
-            }
+        finish(_py, "a2b_hex", decoded)
+    })
+}
+
+pub fn molt_binascii_a2b_hex_315_attached_body(
+    _py: &molt_runtime_core::PyToken,
+    data_bits: u64,
+    ignorechars_bits: u64,
+) -> u64 {
+    answer(_py, || {
+        let input = AsciiInput::acquire(_py, data_bits)?;
+        let ignorechars = optional_input(_py, ignorechars_bits)?;
+        let text = unsafe { input.bytes(_py) };
+        let decoded = match simd_hex_decode(text) {
+            Some(bytes) => Ok(bytes),
+            None => hex_decode(text, &ignored_bytes(_py, ignorechars.as_ref())),
         };
-        alloc_bytes_or_oom(_py, &out, "a2b_hex")
+        finish(_py, "a2b_hex", decoded)
     })
 }
 
 pub fn molt_binascii_b2a_hex_attached_body(
     _py: &molt_runtime_core::PyToken,
     data_bits: u64,
+    sep_bits: u64,
+    bytes_per_sep_bits: u64,
 ) -> u64 {
-    molt_runtime_core::with_attached_entry!(_py, _py, {
-        let input_export = match unsafe { ByteInput::acquire(_py, data_bits) } {
-            Ok(export) => export,
-            Err(_) => return MoltObject::none().bits(),
+    answer(_py, || {
+        use molt_runtime_core::hex;
+        let input = byte_input(_py, data_bits)?;
+        let group = group_size(_py, bytes_per_sep_bits)?;
+        let text = if given(_py, sep_bits) {
+            let separator = separator(_py, sep_bits)?;
+            hex::encode_groups(unsafe { input.bytes(_py) }, separator, group)
+        } else {
+            hex::encode(unsafe { input.bytes(_py) })
         };
-        // Use SIMD-accelerated hex encode (NEON/SSE2)
-        let out = simd_hex_encode(unsafe { input_export.bytes(_py) });
-        alloc_bytes_or_oom(_py, &out, "b2a_hex")
+        finish(_py, "b2a_hex", Ok(text))
     })
 }
 
-pub fn molt_binascii_a2b_qp_attached_body(_py: &molt_runtime_core::PyToken, data_bits: u64) -> u64 {
-    molt_runtime_core::with_attached_entry!(_py, _py, {
-        let input = match AsciiInput::acquire(_py, data_bits) {
-            Ok(input) => input,
-            Err(error) => return error,
-        };
-        let raw = unsafe { input.bytes(_py) };
-        let out = qp_decode(raw);
-        alloc_bytes_or_oom(_py, &out, "a2b_qp")
+pub fn molt_binascii_a2b_qp_attached_body(
+    _py: &molt_runtime_core::PyToken,
+    data_bits: u64,
+    header_bits: u64,
+) -> u64 {
+    answer(_py, || {
+        let input = AsciiInput::acquire(_py, data_bits)?;
+        let header = flag(_py, header_bits)?;
+        let decoded = qp_decode(unsafe { input.bytes(_py) }, header);
+        finish(_py, "a2b_qp", Ok(decoded))
     })
 }
 
-pub fn molt_binascii_b2a_qp_attached_body(_py: &molt_runtime_core::PyToken, data_bits: u64) -> u64 {
-    molt_runtime_core::with_attached_entry!(_py, _py, {
-        let input_export = match unsafe { ByteInput::acquire(_py, data_bits) } {
-            Ok(export) => export,
-            Err(_) => return MoltObject::none().bits(),
-        };
-        let out = qp_encode(unsafe { input_export.bytes(_py) });
-        alloc_bytes_or_oom(_py, &out, "b2a_qp")
+pub fn molt_binascii_b2a_qp_attached_body(
+    _py: &molt_runtime_core::PyToken,
+    data_bits: u64,
+    quotetabs_bits: u64,
+    istext_bits: u64,
+    header_bits: u64,
+) -> u64 {
+    answer(_py, || {
+        let input = byte_input(_py, data_bits)?;
+        let quotetabs = flag(_py, quotetabs_bits)?;
+        let istext = flag(_py, istext_bits)?;
+        let header = flag(_py, header_bits)?;
+        let text = qp_encode(unsafe { input.bytes(_py) }, quotetabs, istext, header);
+        finish(_py, "b2a_qp", Ok(text))
     })
 }
 
 pub fn molt_binascii_a2b_uu_attached_body(_py: &molt_runtime_core::PyToken, data_bits: u64) -> u64 {
-    molt_runtime_core::with_attached_entry!(_py, _py, {
-        let input = match AsciiInput::acquire(_py, data_bits) {
-            Ok(input) => input,
-            Err(error) => return error,
+    answer(_py, || {
+        let input = AsciiInput::acquire(_py, data_bits)?;
+        let line = unsafe { input.bytes(_py) };
+        let decoded = if line.is_empty() && rt_target_at_least(_py, 3, 13) {
+            Err("Missing length byte".into())
+        } else {
+            uu_decode(line).map_err(Failure::from)
         };
-        let raw = unsafe { input.bytes(_py) };
-        let out = match uu_decode(raw) {
-            Ok(v) => v,
-            Err(msg) => return raise_binascii_error(_py, msg),
-        };
-        alloc_bytes_or_oom(_py, &out, "a2b_uu")
+        finish(_py, "a2b_uu", decoded)
     })
 }
 
-pub fn molt_binascii_b2a_uu_attached_body(_py: &molt_runtime_core::PyToken, data_bits: u64) -> u64 {
-    molt_runtime_core::with_attached_entry!(_py, _py, {
-        let input_export = match unsafe { ByteInput::acquire(_py, data_bits) } {
-            Ok(export) => export,
-            Err(_) => return MoltObject::none().bits(),
+pub fn molt_binascii_b2a_uu_attached_body(
+    _py: &molt_runtime_core::PyToken,
+    data_bits: u64,
+    backtick_bits: u64,
+) -> u64 {
+    answer(_py, || {
+        let input = byte_input(_py, data_bits)?;
+        let zero = if flag(_py, backtick_bits)? {
+            b'`'
+        } else {
+            b' '
         };
-        let out = match uu_encode(unsafe { input_export.bytes(_py) }) {
-            Ok(v) => v,
-            Err(msg) => return raise_binascii_error(_py, msg),
-        };
-        alloc_bytes_or_oom(_py, &out, "b2a_uu")
+        let line = uu_encode(unsafe { input.bytes(_py) }, zero).map_err(Failure::from);
+        finish(_py, "b2a_uu", line)
     })
 }
 
@@ -867,18 +1083,11 @@ pub fn molt_binascii_crc32_attached_body(
     data_bits: u64,
     value_bits: u64,
 ) -> u64 {
-    molt_runtime_core::with_attached_entry!(_py, _py, {
-        let input_export = match unsafe { ByteInput::acquire(_py, data_bits) } {
-            Ok(export) => export,
-            Err(_) => return MoltObject::none().bits(),
-        };
-        let value = index_i64_from_obj(_py, value_bits);
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        // CPython takes the running value bitwise as an unsigned 32-bit int.
-        let crc = molt_runtime_core::crc32::crc32(unsafe { input_export.bytes(_py) }, value as u32);
-        MoltObject::from_int(i64::from(crc)).bits()
+    answer(_py, || {
+        let input = byte_input(_py, data_bits)?;
+        let start = crc_start(_py, value_bits)?;
+        let crc = molt_runtime_core::crc32::crc32(unsafe { input.bytes(_py) }, start);
+        Ok(MoltObject::from_int(i64::from(crc)).bits())
     })
 }
 
@@ -887,27 +1096,16 @@ pub fn molt_binascii_crc_hqx_attached_body(
     data_bits: u64,
     value_bits: u64,
 ) -> u64 {
-    molt_runtime_core::with_attached_entry!(_py, _py, {
-        let input_export = match unsafe { ByteInput::acquire(_py, data_bits) } {
-            Ok(export) => export,
-            Err(_) => return MoltObject::none().bits(),
-        };
-        let value = index_i64_from_obj(_py, value_bits);
-        if exception_pending(_py) {
-            return MoltObject::none().bits();
-        }
-        let mut crc = (value as u32) & 0xFFFF;
-        for &byte in unsafe { input_export.bytes(_py) } {
-            crc ^= (u32::from(byte)) << 8;
+    answer(_py, || {
+        let input = byte_input(_py, data_bits)?;
+        let mut crc = crc_start(_py, value_bits)? & 0xFFFF;
+        for &byte in unsafe { input.bytes(_py) } {
+            crc ^= u32::from(byte) << 8;
             for _ in 0..8 {
-                if (crc & 0x8000) != 0 {
-                    crc = ((crc << 1) ^ 0x1021) & 0xFFFF;
-                } else {
-                    crc = (crc << 1) & 0xFFFF;
-                }
+                crc = (crc << 1 ^ if crc & 0x8000 != 0 { 0x1021 } else { 0 }) & 0xFFFF;
             }
         }
-        MoltObject::from_int(i64::from(crc as i32)).bits()
+        Ok(MoltObject::from_int(i64::from(crc)).bits())
     })
 }
 
@@ -944,7 +1142,7 @@ pub fn molt_uu_codec_encode_attached_body(
         while offset < (unsafe { input_export.bytes(_py) }).len() {
             let end = std::cmp::min(offset + 45, (unsafe { input_export.bytes(_py) }).len());
             let chunk = &(unsafe { input_export.bytes(_py) })[offset..end];
-            match uu_encode(chunk) {
+            match uu_encode(chunk, b' ') {
                 Ok(encoded) => out.extend_from_slice(&encoded),
                 Err(msg) => return raise_exception::<_>(_py, BuiltinExc::ValueError, msg),
             }
@@ -1046,9 +1244,37 @@ include!("attached_exports_generated/binascii.rs");
 
 #[cfg(test)]
 mod tests {
-    use super::uu_decode;
+    use super::{Ignored, hex_decode, simd_hex_decode, uu_decode};
 
-    /// Expected values are CPython 3.12, 3.13 and 3.14 `binascii.a2b_uu`.
+    /// Each processor has its own vector code, and only its own host runs it.
+    #[test]
+    fn vector_hex_decoding_gives_the_scalar_result() {
+        let none = Ignored::new(b"");
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        for digits in [b"0123456789abcdef", b"0123456789ABCDEF"] {
+            for length in 0..=130 {
+                let mut text: Vec<u8> = (0..length)
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 7;
+                        state ^= state << 17;
+                        digits[(state >> 60) as usize]
+                    })
+                    .collect();
+                assert_eq!(simd_hex_decode(&text), hex_decode(&text, &none).ok());
+                for at in 0..length {
+                    let digit = text[at];
+                    for other in *b"/:@G`g\x00\xB0" {
+                        text[at] = other;
+                        assert_eq!(simd_hex_decode(&text), None, "{other:#x} at {at}");
+                    }
+                    text[at] = digit;
+                }
+            }
+        }
+    }
+
+    /// Expected values are CPython 3.12 `binascii.a2b_uu`.
     #[test]
     fn a2b_uu_matches_cpython() {
         assert_eq!(uu_decode(b""), Ok(vec![0; 32]));

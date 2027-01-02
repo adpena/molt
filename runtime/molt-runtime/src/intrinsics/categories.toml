@@ -164,8 +164,6 @@ prefixes = [
 ]
 [stdlib.serialization]
 prefixes = ["cbor_", "msgpack_"]
-[stdlib.base64]
-prefixes = ["base64_"]
 [stdlib.binascii]
 prefixes = ["binascii_"]
 [stdlib.configparser]

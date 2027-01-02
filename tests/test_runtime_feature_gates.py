@@ -549,7 +549,6 @@ _FEATURE_OBJECTS = {
     "net_task_shape_for_poll_fn": "object shapes of the socket futures",
     "RuntimeCallable": "poll functions of socket futures, one constant for each",
     "targets": "the same poll functions, one match arm for each",
-    "molt_binascii_a2b_base64": "an intrinsic that declares the feature itself",
     "BlockOnWaitSpec::Io": "the wait of an I/O wait future",
     "DetachedResource": "the socket or websocket an I/O wait future owned",
     "ObjectShapeResourceSlot": "the socket or websocket slot of such a future",
@@ -613,12 +612,6 @@ _SERVES_FEATURE_OBJECTS: dict[tuple[str, str, str], tuple[str, ...]] = {
             "molt_ssl_socket_close_attached_body",
             "stdlib_net",
             "SOCK_REGISTRY",
-        ),
-        (
-            "intrinsics/generated.rs",
-            "intrinsic_argument_binding",
-            "stdlib_serial",
-            "molt_binascii_a2b_base64",
         ),
         ("object/heap_lifecycle.rs", "release_all", "stdlib_net", "DetachedResource"),
         (
