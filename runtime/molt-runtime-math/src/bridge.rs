@@ -763,6 +763,13 @@ unsafe extern "C" {
         out_ptr: *mut *const u64,
         out_len: *mut usize,
     ) -> i32;
+    #[link_name = molt_runtime_core::attached_symbol!("__molt_math_tuple_snapshot")]
+    fn __molt_math_tuple_snapshot(
+        __molt_context: u64,
+        bits: u64,
+        out_ptr: *mut *const u64,
+        out_len: *mut usize,
+    ) -> i32;
     #[link_name = molt_runtime_core::attached_symbol!("__molt_math_list_swap")]
     fn __molt_math_list_swap(__molt_context: u64, list_bits: u64, left: usize, right: usize)
     -> i32;
@@ -829,6 +836,26 @@ pub unsafe fn seq_snapshot(_py: &PyToken, ptr: *mut u8) -> Option<OwnedBridgeHan
         return None;
     }
     Some(unsafe { bridge_owned_handle_snapshot(_py, out_ptr, out_len) })
+}
+
+/// The items that a tuple or an instance of any subclass stores. None is an object
+/// that is not a tuple.
+pub fn tuple_snapshot(
+    py: &PyToken,
+    bits: u64,
+) -> Result<Option<OwnedBridgeHandleSnapshot<'_>>, ErrorIndicatorSet> {
+    let mut out_ptr: *const u64 = std::ptr::null();
+    let mut out_len = 0usize;
+    match unsafe {
+        __molt_math_tuple_snapshot(py.attached_context(), bits, &mut out_ptr, &mut out_len)
+    } {
+        1 => Ok(Some(unsafe {
+            bridge_owned_handle_snapshot(py, out_ptr, out_len)
+        })),
+        0 => Ok(None),
+        -1 => Err(ErrorIndicatorSet),
+        _ => unreachable!("invalid tuple snapshot status"),
+    }
 }
 
 pub fn list_swap(_py: &PyToken, list_bits: u64, left: usize, right: usize) -> bool {

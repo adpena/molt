@@ -1682,7 +1682,13 @@ mod tests {
 
     #[test]
     fn struct_e_uses_direct_f64_ties_to_even_authority() {
-        assert_eq!(f16_from_f64(1.0 + 2f64.powi(-11)), Ok(0x3c00));
-        assert_eq!(f16_from_f64(1.0 + 3.0 * 2f64.powi(-11)), Ok(0x3c02));
+        assert_eq!(
+            f16_from_f64(1.0 + molt_obj_model::float_bits::pow2(-11)),
+            Ok(0x3c00)
+        );
+        assert_eq!(
+            f16_from_f64(1.0 + 3.0 * molt_obj_model::float_bits::pow2(-11)),
+            Ok(0x3c02)
+        );
     }
 }

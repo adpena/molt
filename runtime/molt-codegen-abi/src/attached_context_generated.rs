@@ -232,6 +232,7 @@ macro_rules! attached_symbol {
     ("__molt_math_seq_snapshot") => { "__molt_math_seq_snapshot__molt_context_5d2e1fc649266208" };
     ("__molt_math_slice_new") => { "__molt_math_slice_new__molt_context_5d2e1fc649266208" };
     ("__molt_math_target_minor") => { "__molt_math_target_minor__molt_context_5d2e1fc649266208" };
+    ("__molt_math_tuple_snapshot") => { "__molt_math_tuple_snapshot__molt_context_5d2e1fc649266208" };
     ("__molt_math_type_name") => { "__molt_math_type_name__molt_context_5d2e1fc649266208" };
     ("__molt_path_alloc_bytes") => { "__molt_path_alloc_bytes__molt_context_5d2e1fc649266208" };
     ("__molt_path_alloc_dict_with_pairs") => { "__molt_path_alloc_dict_with_pairs__molt_context_5d2e1fc649266208" };

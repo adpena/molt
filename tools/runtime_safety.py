@@ -35,6 +35,8 @@ SANITIZERS = {
     "tsan": "thread",
     "ubsan": "undefined",
 }
+MIRI_CANARY = "miri_canary::an_address_from_a_word_is_not_a_pointer"
+MIRI_STRICT_REPORT = "unsupported operation: integer-to-pointer casts"
 
 
 def _miri_tmp_root(env: Mapping[str, str] | None = None) -> Path:
@@ -50,44 +52,28 @@ def _run(
     env: dict[str, str] | None = None,
     cwd: Path | None = None,
     log_path: Path | None = None,
+    capture: bool = False,
 ) -> None:
     run_env = harness_memory_guard.canonical_harness_env(
         env if env is not None else os.environ,
         repo_root=ROOT,
     )
     admit_cargo_build(cmd, cwd=cwd or ROOT, env=run_env)
-    if log_path is None:
-        result = harness_memory_guard.guarded_completed_process(
-            cmd,
-            prefix="MOLT_RUNTIME_SAFETY",
-            cwd=cwd or ROOT,
-            env=run_env,
-            capture_output=False,
-            text=True,
-        )
-        if result.returncode != 0:
-            raise subprocess.CalledProcessError(
-                result.returncode,
-                cmd,
-                output=result.stdout,
-                stderr=result.stderr,
-            )
-        return
-
-    log_path.parent.mkdir(parents=True, exist_ok=True)
+    capture = capture or log_path is not None
     result = harness_memory_guard.guarded_completed_process(
         cmd,
         prefix="MOLT_RUNTIME_SAFETY",
         cwd=cwd or ROOT,
         env=run_env,
-        capture_output=True,
+        capture_output=capture,
         text=True,
     )
-    output = (result.stdout or "") + (result.stderr or "")
-    with log_path.open("w", encoding="utf-8") as log:
-        if output:
-            sys.stdout.write(output)
-            log.write(output)
+    if capture:
+        output = (result.stdout or "") + (result.stderr or "")
+        sys.stdout.write(output)
+        if log_path is not None:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path.write_text(output, encoding="utf-8")
     if result.returncode != 0:
         raise subprocess.CalledProcessError(
             result.returncode,
@@ -136,19 +122,28 @@ def run_sanitizer(kind: str, log_dir: Path | None) -> None:
     )
 
 
-def run_miri(log_dir: Path | None) -> None:
+def run_miri(packages: list[str], log_dir: Path | None) -> None:
+    """Run the lib tests of ``packages`` under Miri with strict provenance."""
     env = os.environ.copy()
-    miriflags = env.get("MIRIFLAGS", "")
-    if "-Zmiri-disable-isolation" not in miriflags:
-        env["MIRIFLAGS"] = f"{miriflags} -Zmiri-disable-isolation".strip()
+    # Set, never inherited: an ambient flag could turn a check off.
+    env["MIRIFLAGS"] = "-Zmiri-strict-provenance -Zmiri-disable-isolation"
     miri_tmp = _miri_tmp_root(env)
     miri_tmp.mkdir(parents=True, exist_ok=True)
     env.setdefault("TMPDIR", str(miri_tmp))
-    log_path = log_dir / "runtime_miri.log" if log_dir else None
+    miri = ["cargo", f"+{RUST_NIGHTLY}", "miri", "test", "--locked", "--lib"]
+    canary = ["-p", "molt-codegen-abi", "--", "--ignored", "--exact", MIRI_CANARY]
+    try:
+        _run([*miri, *canary], env=env, capture=True)
+    except subprocess.CalledProcessError as error:
+        report = f"{error.stdout}{error.stderr}"
+    else:
+        raise SystemExit(f"miri: {MIRI_CANARY} ran, so strict provenance is off")
+    if MIRI_STRICT_REPORT not in report:
+        raise SystemExit(f"miri: {MIRI_CANARY} failed without the strict report")
     _run(
-        ["cargo", f"+{RUST_NIGHTLY}", "miri", "test", "-p", "molt-runtime"],
+        [*miri, "--no-fail-fast", *(f"--package={name}" for name in packages)],
         env=env,
-        log_path=log_path,
+        log_path=log_dir / "runtime_miri.log" if log_dir else None,
     )
 
 
@@ -183,7 +178,8 @@ def main() -> int:
     for name in SANITIZERS:
         sub.add_parser(name, help=f"run {name} sanitizer")
 
-    sub.add_parser("miri", help="run miri checks")
+    miri = sub.add_parser("miri", help="run lib tests under Miri, strict provenance")
+    miri.add_argument("packages", nargs="+", metavar="PACKAGE")
 
     fuzz = sub.add_parser("fuzz", help="run cargo-fuzz target")
     fuzz.add_argument("--target", default="string_ops", help="fuzz target name")
@@ -211,7 +207,7 @@ def main() -> int:
     if args.command in SANITIZERS:
         run_sanitizer(args.command, log_dir)
     elif args.command == "miri":
-        run_miri(log_dir)
+        run_miri(args.packages, log_dir)
     elif args.command == "fuzz":
         run_fuzz(args.target, args.runs, log_dir)
     elif args.command == "clippy":
