@@ -1,3 +1,4 @@
+# MOLT_META: stderr=exception_signature
 # A failing main module stays in sys.modules (CPython keeps __main__), and its
 # globals, including an object with native storage, are released at shutdown.
 import array

@@ -974,26 +974,17 @@ fn an_instance_with_a_dictionary_takes_the_runtime() {
 /// class plus one, and on both sides of every class boundary.
 #[test]
 fn size_class_for_matches_the_table() {
-    let defined = |size: usize| {
-        (1..SIZE_CLASS_TABLE.len())
-            .find(|&index| SIZE_CLASS_TABLE[index] >= size)
-            .unwrap_or(0) as u16
-    };
-    for size in 0..=LARGEST_CLASS + 1 {
-        assert_eq!(size_class_for(size), defined(size), "size {size}");
-    }
+    // One walk: a class holds each size above the class before it.
+    let mut size = 0;
     for (index, &class) in SIZE_CLASS_TABLE.iter().enumerate().skip(1) {
-        assert_eq!(usize::from(size_class_for(class)), index, "at {class}");
-        let above = if index + 1 < SIZE_CLASS_TABLE.len() {
-            index + 1
-        } else {
-            0
-        };
-        assert_eq!(
-            usize::from(size_class_for(class + 1)),
-            above,
-            "above {class}"
-        );
+        assert!(size <= class, "class {class} holds no size");
+        while size <= class {
+            assert_eq!(usize::from(size_class_for(size)), index, "size {size}");
+            size += 1;
+        }
     }
-    assert_eq!(size_class_for(usize::MAX), 0);
+    assert_eq!(size, LARGEST_CLASS + 1);
+    for oversized in [size, usize::MAX] {
+        assert_eq!(size_class_for(oversized), 0, "size {oversized}");
+    }
 }

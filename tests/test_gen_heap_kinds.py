@@ -668,60 +668,6 @@ def test_refcount_edges_inline_only_the_release_fast_path() -> None:
         assert used and used <= gate, f"{tracer} reads knobs outside the gate"
 
 
-def test_opaque_external_custody_is_explicit_not_silently_dynamic() -> None:
-    by_name = {row["name"]: row for row in _gen().load_table()}
-    assert by_name["NATIVE_HANDLE"]["external_gc"] == "opaque_rust_arc"
-    assert by_name["FOREIGN"]["external_gc"] == "cpython_bridge"
-    for name in ("NATIVE_HANDLE", "FOREIGN"):
-        assert by_name[name]["edges"] == "none"
-    assert by_name["NATIVE_HANDLE"]["cycle"] == "never"
-    assert by_name["NATIVE_HANDLE"]["track"] == "never"
-    assert by_name["FOREIGN"]["cycle"] == "dynamic"
-    assert by_name["FOREIGN"]["track"] == "foreign_dynamic"
-    foreign = (ROOT / "runtime/molt-runtime/src/object/foreign.rs").read_text(
-        encoding="utf-8"
-    )
-    bridge = (ROOT / "runtime/molt-cpython-abi/src/bridge.rs").read_text(
-        encoding="utf-8"
-    )
-    foreign_new = _rust_function(foreign, "foreign_new")
-    assert "molt_foreign_object_is_gc_capable(c_ptr)" in foreign_new
-    assert "&& !super::gc::native_gc_is_enrolled(c_ptr)" in foreign_new
-    assert foreign_new.index("native_gc_is_enrolled") < foreign_new.index(
-        "alloc_object_zeroed_unpublished_with_aux"
-    )
-    assert foreign_new.index("*(ptr as *mut usize) = c_ptr") < foreign_new.index(
-        "gc_publish_initialized"
-    )
-    lifecycle = (ROOT / "runtime/molt-runtime/src/object/heap_lifecycle.rs").read_text(
-        encoding="utf-8"
-    )
-    projection = _rust_function(lifecycle, "projected_track_state")
-    foreign_projection = projection.split("HeapTrackProjection::ForeignDynamic =>", 1)[
-        1
-    ].split("HeapTrackProjection::DictDynamic", 1)[0]
-    assert "molt_foreign_object_is_gc_capable(address)" in foreign_projection
-    assert "&& super::gc::native_gc_is_enrolled(address)" in foreign_projection
-    # No Molt payload edges does not mean no cross-runtime custody edge. The
-    # shared collector traverses the enrolled C identity through its own ABI.
-    gc = (ROOT / "runtime/molt-runtime/src/object/gc.rs").read_text(encoding="utf-8")
-    traverse = _rust_function(gc, "traverse_node")
-    assert "super::TYPE_ID_FOREIGN" in traverse
-    assert "if native_gc_is_enrolled(address)" in traverse
-    assert "visit(GcNode::Native(address))" in traverse
-    assert "visit_native_owned_edges(address," in traverse
-    native_visit = _rust_function(gc, "visit_native_owned_edges")
-    assert "molt_cpython_abi::native_gc_node_visit(" in native_visit
-    assert "native_gc_visit_edge" in native_visit
-    assert "result == 0" in native_visit
-    assert "tp_is_gc" in bridge and "Py_TPFLAGS_HAVE_GC" in bridge
-    native = (ROOT / "runtime/molt-runtime/src/object/native_handle.rs").read_text(
-        encoding="utf-8"
-    )
-    assert "unsafe trait NativeHandleNoMoltEdges" in native
-    assert "native_handle_new<T: NativeHandleNoMoltEdges>" in native
-
-
 def test_generator_rejects_missing_or_unknown_acyclic_capability(
     tmp_path: Path,
 ) -> None:

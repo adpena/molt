@@ -473,6 +473,29 @@ fn native_list_clear_and_terminal_retirement_preserve_distinct_callback_phases()
     });
 }
 
+/// The collector follows a wrapper to its C object only through the native
+/// record. Without one the object would hide its cycles, so it gets no wrapper.
+#[test]
+fn a_collectable_c_object_without_a_native_record_gets_no_wrapper() {
+    use molt_cpython_abi::abi_types::{PyExc_TypeError, PyList_Type, PyListObject};
+
+    let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
+    with_gil(|py| unsafe {
+        let mut list: PyListObject = std::mem::zeroed();
+        let object = (&raw mut list).cast::<PyObject>();
+        (*object).ob_type = &raw mut PyList_Type;
+        let address = object.expose_provenance();
+        assert!(!crate::object::gc::native_gc_is_enrolled(address));
+        assert_eq!(crate::object::foreign::foreign_new(py, address), 0);
+        assert_eq!(
+            errors::PyErr_ExceptionMatches((&raw mut PyExc_TypeError).cast()),
+            1
+        );
+        errors::PyErr_Clear();
+        assert!(!crate::exception_pending(py));
+    });
+}
+
 #[test]
 fn native_list_self_and_mixed_cycles_share_runtime_collector_identity() {
     use molt_cpython_abi::abi_types::PyList_Type;
