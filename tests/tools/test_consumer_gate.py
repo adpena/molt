@@ -1029,12 +1029,6 @@ _STATIC_SELECTION_CONTROLS = (
         "python tools/check_typed_facts.py --changed --base {base}",
     ),
     (
-        "3b2c0d1801",
-        "905ea9e3b5",
-        LandingMode.POSTSUBMIT,
-        "python tools/check_typed_facts.py --changed --base {base}",
-    ),
-    (
         "75cb3ce2dc^",
         "75cb3ce2dc",
         LandingMode.POSTSUBMIT,

@@ -629,6 +629,30 @@ fn what_the_host_or_the_request_lacks_is_a_fault() {
             "fs.toml",
         ),
         (
+            "a directory as the script",
+            none.clone(),
+            "",
+            &|root, _, request| request["entry"] = json!({"script": root.join("program")}),
+            "sources:entry_directory",
+            "program",
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "a script whose real name is no text",
+            none.clone(),
+            "",
+            &|root, receipt, _| {
+                use std::os::unix::ffi::OsStrExt;
+                with_runtime(root, receipt);
+                let program = root.join("program");
+                let name = std::ffi::OsStr::from_bytes(b"real\xff.py");
+                fs::rename(program.join("app.py"), program.join(name)).unwrap();
+                symlink(name, program.join("app.py")).unwrap();
+            },
+            "image:unsealed",
+            "is not text",
+        ),
+        (
             "a store of the library that the host refuses",
             none.clone(),
             "",

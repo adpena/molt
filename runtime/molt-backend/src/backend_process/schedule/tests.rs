@@ -319,6 +319,26 @@ fn a_build_names_each_cause_at_once() {
     ] {
         assert!(found.contains(&expected), "{expected:?} in {found:?}");
     }
+    // A directory is no content. The request's is its caller's error, and the
+    // config's is the program's.
+    fs::write(
+        root.join("pyproject.toml"),
+        "[tool.molt.build]\nentry-file = '.venv'\n",
+    )
+    .unwrap();
+    let named = json!({
+        "entry": {"script": environment}, "project_root": root, "skip_environment": true,
+    });
+    let config = json!({"project_root": root, "skip_environment": true});
+    assert_eq!(
+        rows(&answer(&root, named).2),
+        [row("entry_directory", json!(environment))]
+    );
+    assert_eq!(
+        rows(&answer(&root, config).2),
+        [row("unwired", json!("entry_directory"))]
+    );
+    fs::remove_file(root.join("pyproject.toml")).unwrap();
     // No entry hides nothing, and a file that is no text is the user's.
     fs::write(&settings, [0xff]).unwrap();
     let same = json!({"project_root": root, "output": {"executable": root.join("one"), "rows": {"source": root.join("one")}}});

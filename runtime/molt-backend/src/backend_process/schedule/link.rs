@@ -255,7 +255,41 @@ fn source_digests_object(program: &[u8], digests: &[u8]) -> io::Result<Vec<u8>> 
 
 #[cfg(test)]
 mod tests {
-    use super::ReadFormat;
+    use super::*;
+
+    /// The linker opens the archive by its path, so only a check after it can say
+    /// that the program has the archive of its facts.
+    /// Two writes can have one time stamp, so the script writes another size.
+    #[cfg(unix)]
+    #[test]
+    fn an_archive_that_changes_during_the_link_makes_no_program() {
+        use object::{Architecture, Endianness};
+        let directory = tempfile::tempdir().unwrap();
+        let archive = directory.path().join("library.a");
+        let run = |script: &str| {
+            std::fs::write(&archive, b"members").unwrap();
+            let library = Library::of_archive(&archive, [1; 32]);
+            let program = Staged::beside(directory.path().join("program")).unwrap();
+            let object = Object::new(BinaryFormat::Elf, Architecture::Aarch64, Endianness::Little);
+            std::fs::write(program.object(), object.write().unwrap()).unwrap();
+            // The arguments of the script are the object, the digests and the archive.
+            let link = Link {
+                command: ["/bin/sh", "-c", script, "OBJECT"].map(String::from).into(),
+                object: "OBJECT".to_owned(),
+                executable: "EXECUTABLE".to_owned(),
+                reads: None,
+                tools: Vec::new(),
+                sha256: String::new(),
+                hides_source_lines: false,
+            };
+            link.run(&program, &[], Some(&library), &mut Reads::default())
+        };
+        run("test -f \"$2\"").unwrap();
+        let error = run("printf other-members > \"$2\"")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "the library changed before its link");
+    }
 
     /// The lists that `ld.lld` 23.1.7 and Apple `ld` 1267 wrote.
     #[test]
