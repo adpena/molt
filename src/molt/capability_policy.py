@@ -8,9 +8,11 @@ consumer applies the same policy without acquiring ambient authority.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import re
+import stat
 import tempfile
 import tomllib
 from collections.abc import Iterable, Mapping
@@ -632,6 +634,27 @@ def allowed_effects_for_package(
     return grant_effects if allowed is None else allowed & grant_effects
 
 
+def _is_capability_file(path: Path, tokens: list[str]) -> bool:
+    """Whether a CLI text is the path of a file, or else a list of names.
+
+    A directory can have the name of a capability. An ``OSError`` of any other
+    kind than "nothing is there" goes to the caller.
+    """
+
+    try:
+        mode = path.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except ValueError:  # A NUL character is in no path.
+        return False
+    except OSError as error:
+        # No host has a file with so long a name, and a list of names can be one.
+        if error.errno == errno.ENAMETOOLONG:
+            return False
+        raise
+    return not (stat.S_ISDIR(mode) and all(map(CAPABILITY_TOKEN_RE.fullmatch, tokens)))
+
+
 def parse_capability_input(
     value: CapabilityInput | None,
 ) -> CapabilityInputResolution:
@@ -653,7 +676,20 @@ def parse_capability_input(
         policy_data = {"allow": []}
     else:
         path = Path(value)
-        if path.exists():
+        tokens = split_capability_tokens(value)
+        try:
+            names_a_file = _is_capability_file(path, tokens)
+        except OSError as error:
+            return CapabilityInputResolution(
+                None,
+                (),
+                str(path),
+                ("failed to load capabilities file",),
+                None,
+                None,
+                error,
+            )
+        if names_a_file:
             source = str(path)
             try:
                 text = path.read_text(encoding="utf-8")
@@ -662,8 +698,9 @@ def parse_capability_input(
                     if path.suffix.casefold() == ".json"
                     else tomllib.loads(text)
                 )
-            # Each parser, and the decoder of the text, raises a ValueError.
-            except (OSError, ValueError) as error:
+            # Each parser, and the decoder of the text, raises a ValueError. The
+            # recursion limit of this interpreter bounds the depth of a text.
+            except (OSError, ValueError, RecursionError) as error:
                 return CapabilityInputResolution(
                     None,
                     (),
@@ -675,7 +712,7 @@ def parse_capability_input(
                 )
         else:
             source = "inline"
-            policy_data = {"allow": split_capability_tokens(value)}
+            policy_data = {"allow": tokens}
 
     policy, parse_errors = parse_capability_policy(policy_data)
     if policy is None:

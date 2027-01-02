@@ -126,9 +126,26 @@ def test_the_toolchain_step_refuses_only_the_content_of_a_capabilities_file(
         content.write_bytes(text)
         with pytest.raises(_CapabilityInputError):
             _capability_policy(str(content))
+    # The recursion limit of the interpreter bounds each of the two readers.
+    nested = tmp_path / "nested.json"
+    nested.write_text("[" * 100_000 + "]" * 100_000)
+    with pytest.raises(_CapabilityInputError):
+        _capability_policy(str(nested))
     # A directory exists, and no host gives its bytes.
     with pytest.raises(OSError):
         _capability_policy(str(tmp_path))
+    looped = tmp_path / "looped.toml"
+    looped.symlink_to(looped)
+    with pytest.raises(OSError):
+        _capability_policy(str(looped))
+
+
+def test_a_directory_with_the_name_of_a_capability_hides_no_capability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "fs.read").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert parse_capability_input("fs.read").capabilities == ("fs.read",)
 
 
 def test_manifest_decode_and_integrity_check_share_one_byte_snapshot(
