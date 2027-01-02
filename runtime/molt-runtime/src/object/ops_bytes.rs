@@ -1502,7 +1502,13 @@ pub(crate) fn molt_bytearray_hex_attached_body(
     bytes_per_sep_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        bytes_hex_protocol(_py, hay_bits, sep_bits, bytes_per_sep_bits, TYPE_ID_BYTEARRAY)
+        bytes_hex_protocol(
+            _py,
+            hay_bits,
+            sep_bits,
+            bytes_per_sep_bits,
+            TYPE_ID_BYTEARRAY,
+        )
     })
 }
 
