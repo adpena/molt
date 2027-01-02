@@ -1,6 +1,7 @@
 from molt.compilation_target import admit_target
 from molt.tool_releases import run_command
 import base64
+import dataclasses
 import importlib
 import json
 import os
@@ -29,6 +30,7 @@ from tests.wasm_runtime_heavy_witnesses import (
 from tests.process_guard_common import install_module_view
 from tests.runtime_profile_fixtures import process_profile_payload
 from molt.cli import compiler_target as cli_compiler_target
+from tools.compat import image_route
 
 DEFAULT_PATHS = importlib.import_module("molt.default_paths")
 SETUP_READINESS = importlib.import_module("molt.cli.setup_readiness")
@@ -2783,13 +2785,57 @@ def test_cli_test_refuses_a_selection_its_suite_would_ignore(argv: list[str]) ->
     assert "molt diff PATH" in result.stdout + result.stderr
 
 
+def _image_build(
+    toolchain: image_route.Toolchain,
+    key: image_route.ToolchainKey,
+    directory: Path,
+    **fields: object,
+) -> tuple[int, dict]:
+    """The status and the reply of a build of `app.py` in the directory."""
+    request = {
+        "toolchain": str(toolchain.receipt),
+        "cwd": str(directory),
+        "entry": {"script": str(directory / "app.py")},
+        "project_root": None,
+        "store": str(directory / "store"),
+        "build_profile": "dev",
+        "stdlib_profile": key.stdlib_profile,
+        "output": {"executable": str(directory / "app")},
+        **fields,
+    }
+    done = run_cli_test_process(
+        [toolchain.compiler, "--build"],
+        input=json.dumps(request),
+        env=dict(toolchain.environment),
+        capture_output=True,
+        text=True,
+        timeout=_cli_timeout(),
+    )
+    return done.returncode, json.loads(done.stdout)
+
+
+def test_a_reply_says_if_the_build_made_its_library(tmp_path: Path) -> None:
+    """Two programs, one library. The step of the toolchain fills the library
+    store of the host, so these builds have an empty one."""
+    key = image_route.ToolchainKey.select({"MOLT_CAPABILITY_TIER": "none"}, "")
+    with image_route.toolchains([key], sys.executable, _base_env(), "dev") as made:
+        receipt = json.loads(made[key].receipt.read_bytes())
+        receipt["library_store"] = str(tmp_path / "libraries")
+        own = tmp_path / "toolchain.json"
+        own.write_text(json.dumps(receipt), encoding="utf-8")
+        toolchain = dataclasses.replace(made[key], receipt=own)
+        for text, outcome in (("print(1)\n", "made"), ("print(2)\n", "found")):
+            (tmp_path / "app.py").write_text(text, encoding="utf-8")
+            status, reply = _image_build(toolchain, key, tmp_path)
+            assert status == 0, reply
+            assert reply["image"]["library"]["outcome"] == outcome
+
+
 def test_the_compiler_reads_a_capabilities_file_and_its_step_reads_none(
     tmp_path: Path,
 ) -> None:
     """Who has the wrong capabilities decides the status: 1 for a file of the
     program, and 2 for the request. The step of the toolchain is the real one."""
-    from tools.compat import image_route
-
     (tmp_path / "secret").write_text("read", encoding="utf-8")
     (tmp_path / "app.py").write_text(
         "try:\n"
@@ -2807,26 +2853,7 @@ def test_the_compiler_reads_a_capabilities_file_and_its_step_reads_none(
     env = _base_env()
 
     def build(toolchain: image_route.Toolchain, **fields: object) -> tuple[int, dict]:
-        request = {
-            "toolchain": str(toolchain.receipt),
-            "cwd": str(tmp_path),
-            "entry": {"script": str(tmp_path / "app.py")},
-            "project_root": None,
-            "store": str(tmp_path / "store"),
-            "build_profile": "dev",
-            "stdlib_profile": key.stdlib_profile,
-            "output": {"executable": str(tmp_path / "app")},
-            **fields,
-        }
-        done = run_cli_test_process(
-            [toolchain.compiler, "--build"],
-            input=json.dumps(request),
-            env=dict(toolchain.environment),
-            capture_output=True,
-            text=True,
-            timeout=_cli_timeout(),
-        )
-        return done.returncode, json.loads(done.stdout)
+        return _image_build(toolchain, key, tmp_path, **fields)
 
     def said(toolchain: image_route.Toolchain, capabilities: str) -> str:
         status, reply = build(toolchain, capabilities=capabilities)
