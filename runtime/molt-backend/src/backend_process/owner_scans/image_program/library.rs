@@ -56,9 +56,9 @@ use serde::{Deserialize, Serialize};
 
 use super::codegen::{self, CodegenCause};
 use super::{
-    BodyStep, BoundModule, ImageProvider, ImageSearch, LostSites, OwnerSession, ProviderGap,
-    ProviderRefusal, Row, Target, Uncompiled, Unit, application_entries, c_row, catalogue,
-    is_builtin, isolated, live_requirements, lower, source_row, symbols, wire,
+    Admission, BodyStep, BoundModule, ImageProvider, ImageSearch, LostSites, OwnerSession,
+    ProviderGap, ProviderRefusal, Row, Target, Uncompiled, Unit, application_entries, c_row,
+    catalogue, is_builtin, isolated, live_requirements, lower, source_row, symbols, wire,
 };
 use crate::backend_process::BackendResources;
 use crate::backend_process::input::ContentIdentity;
@@ -563,8 +563,19 @@ pub(in crate::backend_process) fn write_library(
         Ok((members, unread))
     });
     let (members, unread) = match admitted.map_err(io::Error::other)? {
-        super::Admission::Held(held) => held,
-        _ => return Err(io::Error::other("the library search has no entry")),
+        Admission::Held(held) => held,
+        Admission::NoEntry(gap) => return Err(io::Error::other(gap.to_string())),
+        Admission::Unprovided { module, gap } => {
+            return Err(io::Error::other(gap.text(&module)));
+        }
+        Admission::Rejected(source, _) => {
+            return Err(io::Error::other(
+                Uncompiled::PinnedSource(source).to_string(),
+            ));
+        }
+        Admission::NeedsAssessment(_) | Admission::Providers(_) => {
+            return Err(io::Error::other("a library requires a source entry"));
+        }
     };
     let mut modules = Vec::with_capacity(members.len());
     let mut objects = Vec::with_capacity(members.len());

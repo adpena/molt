@@ -644,7 +644,7 @@ writes its answer into the receipt, and the Rust compiler reads that.
 | --- | --- |
 | aarch64 Linux, Cranelift and LLVM | Qualified by the differential |
 | x86-64 Linux; aarch64 macOS; Cranelift and LLVM on each | Same archive. Qualified by the same differential in the postsubmit cell; no provider until it passed once |
-| wasm32-wasip1, linked | Qualified in the same change: no linked WASM program has run a pinned module yet |
+| wasm32-wasip1, linked | Qualified by `tests/differential/stdlib/sre_pinned_c_module.py` as a linked program |
 | wasm32-unknown-unknown | No provider. `_sre` calls `tolower` and `isalnum`, and no libc is there |
 | Windows | No provider. No run of the bridge's C shim there is on record in this design |
 | Free-threaded | No provider. The headers stop with `#error` on `Py_GIL_DISABLED` |
