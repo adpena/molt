@@ -35,6 +35,36 @@ impl Emitter<'_> {
         Ok(self.runtime_call(RuntimeFn::ModuleConstant, [module, index], pos))
     }
 
+    /// Build the tuples of the source once and give them to the row of `module`.
+    /// The initializer does this before any frame of the module can read one.
+    /// The runtime keeps the first table, so a second run changes no identity.
+    pub(super) fn install_tuple_constants(&mut self, module: &str) {
+        let source = self.source;
+        let rows = source.tuple_constants().rows();
+        if rows.is_empty() {
+            return;
+        }
+        let mut objects: Vec<String> = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut members = Vec::with_capacity(row.len());
+            for item in row {
+                let value = match item {
+                    TupleConstant::Tuple(child) => {
+                        members.push(objects[child.index() as usize].clone());
+                        continue;
+                    }
+                    TupleConstant::Ellipsis => Constant::Ellipsis,
+                    TupleConstant::Scalar(key) => scalar(&key.0),
+                };
+                members.push(self.literal(&value, None).name);
+            }
+            objects.push(self.emit_value(OpKind::TupleNew, members, None));
+        }
+        let pool = self.emit_value(OpKind::TupleNew, objects, None);
+        let owner = self.boxed_module_slot(module);
+        self.runtime_call(RuntimeFn::ModuleConstantsInstall, [owner, pool], None);
+    }
+
     fn build_tuple(&mut self, id: TupleId, pos: Option<Position>) -> String {
         let row = &self.source.tuple_constants().rows()[id.index() as usize];
         let members: Vec<_> = row
@@ -62,16 +92,14 @@ fn scalar(value: &Scalar) -> Constant {
     }
 }
 
+/// The same table in the application entry, for a program whose initializers
+/// do not all come from Rust.
 pub fn emit_tuple_constants(
     source: &ProgramSource,
     module: &str,
     next: &mut usize,
     into: &mut Vec<OpIR>,
 ) {
-    let rows = source.tuple_constants().rows();
-    if rows.is_empty() {
-        return;
-    }
     let fixed = BTreeMap::new();
     let mut emit = Emitter::new(
         source,
@@ -84,25 +112,7 @@ pub fn emit_tuple_constants(
         },
     );
     emit.next_temp = *next;
-    let mut objects: Vec<String> = Vec::with_capacity(rows.len());
-    for row in rows {
-        let mut members = Vec::with_capacity(row.len());
-        for item in row {
-            let value = match item {
-                TupleConstant::Tuple(child) => {
-                    members.push(objects[child.index() as usize].clone());
-                    continue;
-                }
-                TupleConstant::Ellipsis => Constant::Ellipsis,
-                TupleConstant::Scalar(key) => scalar(&key.0),
-            };
-            members.push(emit.literal(&value, None).name);
-        }
-        objects.push(emit.emit_value(OpKind::TupleNew, members, None));
-    }
-    let pool = emit.emit_value(OpKind::TupleNew, objects, None);
-    let owner = emit.boxed_module_slot(module);
-    emit.runtime_call(RuntimeFn::ModuleConstantsInstall, [owner, pool], None);
+    emit.install_tuple_constants(module);
     *next = emit.next_temp;
     // The application entry owns its exception edges.
     into.extend(

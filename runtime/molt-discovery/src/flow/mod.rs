@@ -10,6 +10,7 @@
 //! be called, read and written by unseen code, and its result is [`STAR`].
 
 pub mod extent;
+pub mod room;
 pub mod sets;
 pub mod solve;
 
@@ -28,13 +29,32 @@ pub const ANY: u32 = 1;
 pub struct Names(indexmap::IndexSet<Box<str>>);
 
 impl Names {
+    /// Slot zero is the aggregate of a namespace. Every source spelling,
+    /// including the empty string, has a distinct positive id. Keep the
+    /// aggregate dense because global registrations index by slot.
+    const AGGREGATE: u32 = 0;
+
+    fn symbol(index: usize) -> u32 {
+        assert!(index < (NONE - 1) as usize, "name table exhausted");
+        index as u32 + 1
+    }
+
+    fn slots(&self) -> usize {
+        self.len() + 1
+    }
+
+    fn spelling(&self, slot: u32) -> Option<&str> {
+        slot.checked_sub(1)
+            .map(|index| self.0[index as usize].as_ref())
+    }
+
     pub fn id(&mut self, name: &str) -> u32 {
         self.find(name)
-            .unwrap_or_else(|| self.0.insert_full(name.into()).0 as u32)
+            .unwrap_or_else(|| Self::symbol(self.0.insert_full(name.into()).0))
     }
 
     pub fn find(&self, name: &str) -> Option<u32> {
-        self.0.get_index_of(name).map(|index| index as u32)
+        self.0.get_index_of(name).map(Self::symbol)
     }
 
     #[allow(clippy::len_without_is_empty)]
@@ -43,7 +63,7 @@ impl Names {
     }
 
     pub fn text(&self, id: u32) -> &str {
-        &self.0[id as usize]
+        self.spelling(id).expect("aggregate has no source spelling")
     }
 }
 
@@ -86,6 +106,9 @@ impl std::hash::Hasher for IntHasher {
         for &byte in bytes {
             self.write_u64(u64::from(byte));
         }
+    }
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
     }
     fn write_u32(&mut self, value: u32) {
         self.write_u64(u64::from(value));

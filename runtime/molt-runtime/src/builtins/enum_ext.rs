@@ -7,6 +7,8 @@
 // itself.  The Python wrapper classes hold the integer value; the intrinsics
 // compute the combined/decomposed values and report membership.
 
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::object::builders::alloc_class_obj;
 use crate::*;
 
@@ -221,7 +223,7 @@ pub(crate) fn molt_enum_str_value_attached_body(_py: &crate::PyToken<'_>, name_b
             .as_ptr()
             .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_STRING })
         {
-            let tn = type_name(_py, obj);
+            let tn = object_type_name(_py, TypeNameForm::TpName, obj.bits());
             let msg = format!("StrEnum name must be str, not {tn}");
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
         }

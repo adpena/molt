@@ -35,9 +35,10 @@ use crate::{
 };
 
 use molt_codegen_abi::module_registry::{
-    AdmittedRegistryRow, GlobalNames, NO_MODULE_ID, RegistryFlag, RegistryImage,
-    RegistryInitializerWord, RegistryKind, RegistryLayout, RegistryLayoutError, RegistryWireHeader,
-    RegistryWireNameLength, phf_hashes, split_name,
+    AdmittedRegistryRow, ExtensionEntry, GlobalNames, InitializerEntry, NO_MODULE_ID, RegistryFlag,
+    RegistryImage, RegistryInitializerWord, RegistryKind, RegistryLayout, RegistryLayoutError,
+    RegistrySourceDigests, RegistryWireHeader, RegistryWireNameLength, RegistryWireSourceDigest,
+    RegistryWireSourceDigests, SourceDigestsError, phf_hashes, split_name,
 };
 
 #[cfg(test)]
@@ -156,13 +157,84 @@ impl NamespacePortions {
     }
 }
 
+/// What a module is in the directory that holds it. A finder looks for the
+/// kinds in this order, as the pinned `FileFinder` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PlacementKind {
+    Package,
+    Module,
+    /// A directory of a namespace package.
+    Portion,
+}
+
+/// The place of a compiled module: `name` in `directory`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Placement {
+    pub(crate) directory: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) kind: PlacementKind,
+}
+
+impl Placement {
+    /// The directory and the last part of a path that the build wrote. The
+    /// path tells which separators it uses, so each host reads both forms.
+    fn split(path: &str) -> Option<(&str, &str)> {
+        let windows = !path.starts_with('/');
+        let at = path.rfind(|part| part == '/' || (windows && part == '\\'))?;
+        // A root keeps its separator: `/` and `C:\`.
+        let root = at == 0 || path[..at].ends_with(':');
+        Some((&path[..at + usize::from(root)], &path[at + 1..]))
+    }
+
+    /// The place of a file, when the file has the name of its module.
+    fn of_file(origin: &'static str, module: &str) -> Option<Self> {
+        let tail = module.rsplit('.').next()?;
+        let (directory, file) = Self::split(origin)?;
+        let stem = file.strip_suffix(".py")?;
+        let (directory, name, kind) = if stem == NameId::DunderInit.as_str() {
+            let (parent, package) = Self::split(directory)?;
+            (parent, package, PlacementKind::Package)
+        } else {
+            (directory, stem, PlacementKind::Module)
+        };
+        (name == tail).then_some(Self {
+            directory,
+            name,
+            kind,
+        })
+    }
+
+    fn of_portion(portion: &'static str, module: &str) -> Option<Self> {
+        let tail = module.rsplit('.').next()?;
+        let (directory, name) = Self::split(portion)?;
+        (name == tail).then_some(Self {
+            directory,
+            name,
+            kind: PlacementKind::Portion,
+        })
+    }
+}
+
+/// One entry of the directory index: a row, and which portion of it.
+#[derive(Clone, Copy)]
+struct PlacedRow {
+    id: u32,
+    portion: u32,
+}
+
 pub(crate) struct ModuleRegistry {
     count: u32,
+    /// The placed rows, sorted by directory, name and kind. The first question
+    /// about a directory fills it. The rows are its only source.
+    placed: OnceLock<Box<[PlacedRow]>>,
     image: RegistryImage<'static>,
     unbound_slots: OnceLock<Box<[molt_codegen_abi::NamespaceValueWord]>>,
     phf_seed: u64,
     phf_buckets: u32,
     digest: [u8; 16],
+    /// SHA-256 of each program source file that the build read, from the data
+    /// object beside the registry image.
+    source_digests: RegistrySourceDigests<'static>,
     /// The application's ready block: `count` words in program data (IC2).
     /// Null only for a registry with no rows.
     ready: *const ModuleReadyWord,
@@ -285,8 +357,9 @@ impl ModuleRegistry {
 
     /// The module whose body the build compiled from the file `path`. `name`
     /// comes first: two rows can share a file (`__main__` and its module).
-    /// Another spelling of the path names the same file when the file identity
-    /// is the same. A program without `fs.read` compares the spelling only.
+    /// A finder keeps the spelling of its entry, so the plain spelling decides
+    /// and no file is needed. Any other path names the same file when the file
+    /// identity is the same, which a program without `fs.read` cannot ask.
     pub(crate) fn source_at(
         &self,
         py: &PyToken<'_>,
@@ -301,11 +374,15 @@ impl ModuleRegistry {
             .into_iter()
             .chain(0..self.count)
             .filter(|&id| {
-                let row = self.row(id);
-                row.kind == RegistryKind::Source
-                    && row.module_flags.contains(RegistryFlag::HasLocation)
+                self.row(id)
+                    .module_flags
+                    .contains(RegistryFlag::HasLocation)
+                    && !self.is_builtin(id)
             });
-        if let Some(id) = compiled.clone().find(|&id| self.origin_of(id) == path) {
+        let spelled = |path: &str| compiled.clone().find(|&id| self.origin_of(id) == path);
+        if let Some(id) =
+            spelled(path).or_else(|| spelled(&crate::builtins::platform::plain_path(path)))
+        {
             return Ok(Some(self.name_of(id)));
         }
         let file = std::path::Path::new(path);
@@ -322,6 +399,184 @@ impl ModuleRegistry {
             }
         }
         Ok(None)
+    }
+
+    fn portion_of(&self, id: u32, portion: u32) -> &'static str {
+        self.portions_of(id)
+            .iter()
+            .nth(portion as usize)
+            .expect("an indexed portion")
+    }
+
+    fn placement(&self, placed: PlacedRow) -> Placement {
+        let name = self.name_of(placed.id);
+        if self.row(placed.id).kind == RegistryKind::NamespaceParent {
+            Placement::of_portion(self.portion_of(placed.id, placed.portion), name)
+        } else {
+            Placement::of_file(self.origin_of(placed.id), name)
+        }
+        .expect("an indexed row has a place")
+    }
+
+    /// Whether row `id` reports a file of its own that an import can run.
+    fn runs_a_file(&self, id: u32) -> bool {
+        let row = self.row(id);
+        row.kind != RegistryKind::Alias
+            && row.module_flags.contains(RegistryFlag::HasBody)
+            && row.module_flags.contains(RegistryFlag::HasLocation)
+            && !self.is_builtin(id)
+    }
+
+    fn placed(&self) -> &[PlacedRow] {
+        self.placed.get_or_init(|| {
+            let mut placed = Vec::new();
+            for id in 0..self.count {
+                let name = self.name_of(id);
+                if self.row(id).kind == RegistryKind::NamespaceParent {
+                    for (portion, path) in self.portions_of(id).iter().enumerate() {
+                        if Placement::of_portion(path, name).is_some() {
+                            placed.push(PlacedRow {
+                                id,
+                                portion: portion as u32,
+                            });
+                        }
+                    }
+                } else if self.runs_a_file(id)
+                    && Placement::of_file(self.origin_of(id), name).is_some()
+                {
+                    placed.push(PlacedRow { id, portion: 0 });
+                }
+            }
+            placed.sort_by_cached_key(|&row| (self.placement(row), row.id));
+            placed.into_boxed_slice()
+        })
+    }
+
+    /// The compiled modules that `directory` holds directly, sorted by name.
+    /// The spelling is the one that the build wrote.
+    pub(crate) fn in_directory(
+        &self,
+        directory: &str,
+    ) -> impl Iterator<Item = (Placement, CompiledModuleSpec)> {
+        let placed = self.placed();
+        let start = placed.partition_point(|&row| self.placement(row).directory < directory);
+        placed[start..]
+            .iter()
+            .map(|&row| (self.placement(row), self.spec_at(row.id)))
+            .take_while(move |(placement, _)| placement.directory == directory)
+    }
+
+    /// The compiled modules with the name `name` in `directory`, by kind.
+    pub(crate) fn at_place(
+        &self,
+        directory: &str,
+        name: &str,
+    ) -> impl Iterator<Item = (Placement, CompiledModuleSpec)> {
+        let placed = self.placed();
+        let start = placed.partition_point(|&row| {
+            let placement = self.placement(row);
+            (placement.directory, placement.name) < (directory, name)
+        });
+        placed[start..]
+            .iter()
+            .map(|&row| (self.placement(row), self.spec_at(row.id)))
+            .take_while(move |(placement, _)| {
+                (placement.directory, placement.name) == (directory, name)
+            })
+    }
+
+    /// The package whose `__init__.py` is in `directory`.
+    pub(crate) fn package_at(&self, directory: &str) -> Option<CompiledModuleSpec> {
+        let (parent, name) = Placement::split(directory)?;
+        self.at_place(parent, name)
+            .find(|(placement, _)| placement.kind == PlacementKind::Package)
+            .map(|(_, spec)| spec)
+    }
+
+    /// Whether the build knows row `name` by its name alone: it has no file, or
+    /// its file has another name. No directory holds such a submodule.
+    pub(crate) fn has_no_place(&self, name: &str) -> bool {
+        self.id_of(name).is_some_and(|id| {
+            let row = self.row(id);
+            row.kind != RegistryKind::NamespaceParent
+                && Placement::of_file(self.origin_of(id), name).is_none()
+                && (name.contains('.') || !row.module_flags.contains(RegistryFlag::HasLocation))
+        })
+    }
+
+    /// The directory of the stdlib, as its modules report it.
+    pub(crate) fn stdlib_directory(&self) -> Option<&'static str> {
+        let sys = self.root_row(RuntimeRoot::Sys)?;
+        Some(Placement::split(self.origin_of(sys))?.0)
+    }
+
+    /// Whether `path` is below the logical root of the toolchain. No disk has
+    /// that directory.
+    pub(crate) fn is_logical(&self, path: &str) -> bool {
+        self.stdlib_directory()
+            .and_then(Placement::split)
+            .is_some_and(|(root, _)| {
+                path.strip_prefix(root)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+    }
+
+    /// The directories from which the build took the top-level modules of the
+    /// program, the one of the script first and then in the order of the rows.
+    /// The entry adds only that first directory: `-m a` runs `a/__main__.py`,
+    /// and the directory `a` is not on the path.
+    pub(crate) fn program_directories(&self) -> Vec<&'static str> {
+        let place = |id: u32| {
+            let name = self.name_of(id);
+            if self.row(id).kind == RegistryKind::NamespaceParent {
+                self.portions_of(id)
+                    .iter()
+                    .filter_map(|portion| Placement::of_portion(portion, name))
+                    .map(|placement| placement.directory)
+                    .collect()
+            } else {
+                Placement::of_file(self.origin_of(id), name)
+                    .map(|placement| placement.directory)
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            }
+        };
+        let mut directories = Vec::new();
+        if let Some(entry) = self.program_entry.index() {
+            let entry = entry as u32;
+            // `-m a.b` starts from the directory of `a`, a script from its own.
+            match self.row(entry).alias_target {
+                Some(module) => {
+                    let top = self.name_of(module).split('.').next();
+                    directories.extend(top.and_then(|top| self.id_of(top)).map(place));
+                }
+                None => directories.push(
+                    Placement::split(self.origin_of(entry))
+                        .map(|(directory, _)| directory)
+                        .into_iter()
+                        .collect(),
+                ),
+            }
+        }
+        directories.extend(
+            (0..self.count)
+                .filter(|&id| {
+                    let row = self.row(id);
+                    !row.module_flags.contains(RegistryFlag::StdlibProvider)
+                        && !self.is_program_entry(id)
+                        && !self.name_of(id).contains('.')
+                        && (row.kind == RegistryKind::NamespaceParent || self.runs_a_file(id))
+                })
+                .map(place),
+        );
+        let mut seen = std::collections::HashSet::new();
+        directories
+            .into_iter()
+            .flatten()
+            .filter(|directory| {
+                !directory.is_empty() && !self.is_logical(directory) && seen.insert(*directory)
+            })
+            .collect()
     }
 
     fn execution_target_id(&self, mut id: u32) -> u32 {
@@ -372,6 +627,34 @@ impl ModuleRegistry {
         }
     }
 
+    /// Take the digests of this registry's program source files.
+    ///
+    /// # Safety
+    /// `object` is null or points at a complete, immutable digest object that
+    /// lives for the process.
+    unsafe fn admit_source_digests(
+        &mut self,
+        object: *const u8,
+    ) -> Result<(), RegistryInstallError> {
+        if object.is_null() {
+            return Err(RegistryInstallError::NullSourceDigests);
+        }
+        let header = unsafe { &*object.cast::<[u8; RegistryWireSourceDigests::BYTES]>() };
+        let size = RegistrySourceDigests::image_size(header, &self.digest)?;
+        let object = unsafe { std::slice::from_raw_parts(object, size) };
+        self.source_digests = RegistrySourceDigests::parse(object, &self.digest, self.count)?;
+        Ok(())
+    }
+
+    /// What the build recorded of the bytes that it compiled from `path`, when a
+    /// module of the program reports that path. The path matches by spelling:
+    /// a compiled frame names the origin of its row.
+    pub(crate) fn source_digest(&self, path: &str) -> Option<RegistryWireSourceDigest> {
+        self.source_digests
+            .iter()
+            .find(|pair| self.origin_of(pair.row) == path)
+    }
+
     fn parse(blob: *const u8, ready: *const ModuleReadyWord) -> Result<Self, RegistryInstallError> {
         if blob.is_null() {
             return Err(RegistryInstallError::NullBlob);
@@ -406,6 +689,7 @@ impl ModuleRegistry {
         let phf_buckets = layout.phf_buckets;
         let mut registry = Self {
             count,
+            placed: OnceLock::new(),
             unbound_slots: OnceLock::new(),
             image,
             phf_seed: layout.phf_seed,
@@ -413,6 +697,7 @@ impl ModuleRegistry {
             digest: layout.digest,
             ready,
             root_rows: [NO_MODULE_ID; RuntimeRoot::COUNT],
+            source_digests: RegistrySourceDigests::default(),
             program_entry: molt_codegen_abi::NamespaceRegistryRow::EMPTY,
         };
         // Validate every row once so all later reads are infallible.
@@ -523,6 +808,8 @@ impl ModuleRegistry {
 #[derive(Debug)]
 enum RegistryInstallError {
     Layout(RegistryLayoutError),
+    NullSourceDigests,
+    SourceDigests(SourceDigestsError),
     Fingerprints { roots: u64, manifest: u64 },
     NullBlob,
     NullReady,
@@ -552,10 +839,18 @@ impl From<RegistryLayoutError> for RegistryInstallError {
     }
 }
 
+impl From<SourceDigestsError> for RegistryInstallError {
+    fn from(error: SourceDigestsError) -> Self {
+        Self::SourceDigests(error)
+    }
+}
+
 impl std::fmt::Display for RegistryInstallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Layout(error) => error.fmt(f),
+            Self::NullSourceDigests => f.write_str("module source digest pointer is null"),
+            Self::SourceDigests(error) => error.fmt(f),
             Self::Fingerprints { roots, manifest } => write!(
                 f,
                 "module registry intrinsic fingerprints (roots 0x{roots:016x}, \
@@ -630,10 +925,21 @@ static INSTALLED_REGISTRY: OnceLock<ModuleRegistry> = OnceLock::new();
 ///
 /// Requires: `blob` is the current generated registry image; `ready` points at its `count`
 /// zeroed, 8-aligned words in program data that live for the process
-/// (`molt_module_ready`, emitted beside the blob).
+/// (`molt_module_ready`, emitted beside the blob); `sources` points at the
+/// digest object that the build wrote for the same registry.
 #[unsafe(no_mangle)]
-pub extern "C" fn molt_module_registry_install(blob: *const u8, ready: *mut u64) -> u64 {
-    match ModuleRegistry::parse(blob, ready.cast::<ModuleReadyWord>().cast_const()) {
+pub extern "C" fn molt_module_registry_install(
+    blob: *const u8,
+    ready: *mut u64,
+    sources: *const u8,
+) -> u64 {
+    let parsed = ModuleRegistry::parse(blob, ready.cast::<ModuleReadyWord>().cast_const())
+        .and_then(|mut registry| {
+            // SAFETY: the caller's contract above.
+            unsafe { registry.admit_source_digests(sources) }?;
+            Ok(registry)
+        });
+    match parsed {
         Ok(registry) => {
             let digest = *registry.digest();
             let installed = INSTALLED_REGISTRY.get_or_init(|| registry);
@@ -731,9 +1037,10 @@ mod documents {
 
 #[cfg(all(test, unix))]
 pub(crate) fn install_document(
-    document: &molt_ir::BackendIrDocument,
+    body: impl Fn(&str) -> Option<molt_ir::FunctionId>,
+    registry: Option<&molt_ir::ModuleRegistryIR>,
 ) -> Result<Vec<Option<molt_ir::FunctionId>>, String> {
-    let Some(input) = &document.module_registry else {
+    let Some(input) = registry else {
         documents::select(None)?;
         return Ok(Vec::new());
     };
@@ -744,7 +1051,6 @@ pub(crate) fn install_document(
     if image.len() != input.rows.len() {
         return Err("unequal registry row counts".into());
     }
-    let symbols = molt_ir::function_table::function_ids_by_symbol(&document.ir.functions);
     let mut bodies = Vec::with_capacity(image.len());
     for (id, row) in input.rows_with_ids() {
         let index = u32::try_from(id.index()).map_err(|e| e.to_string())?;
@@ -758,11 +1064,7 @@ pub(crate) fn install_document(
             return Err(format!("inconsistent unlinked module row {id:?}"));
         }
         // An unlinked external provider refuses only if requested.
-        bodies.push(
-            row.init_symbol
-                .as_deref()
-                .and_then(|symbol| symbols.get(symbol).copied()),
-        );
+        bodies.push(row.init_symbol.as_deref().and_then(&body));
     }
     documents::select(Some((&input.blob, image)))?;
     Ok(bodies)
@@ -1126,6 +1428,9 @@ struct ModuleInitialization {
     /// The defining globals of each module of `RuntimeRoot::COMPLETED`, owned
     /// from its first completion until this interpreter retires.
     completed: [AtomicU64; RuntimeRoot::COMPLETED.len()],
+    /// The `__warningregistry__` of each of these modules that warned before it
+    /// completed, owned until the completion moves it into the globals.
+    warned: [AtomicU64; RuntimeRoot::COMPLETED.len()],
 }
 
 pub(crate) fn lazy_import_policy<'a>(py: &'a PyToken<'_>) -> &'a super::deferred::ImportPolicy {
@@ -1155,6 +1460,7 @@ impl ModuleTable {
                 specs: (0..n).map(|_| AtomicU64::new(0)).collect(),
                 keys: (0..n).map(|_| AtomicU64::new(0)).collect(),
                 completed: [const { AtomicU64::new(0) }; RuntimeRoot::COMPLETED.len()],
+                warned: [const { AtomicU64::new(0) }; RuntimeRoot::COMPLETED.len()],
             }
         })
     }
@@ -1275,6 +1581,11 @@ pub(crate) fn test_module_execution_depth(py: &PyToken<'_>, key: ModuleKey<'_>) 
 impl ModuleExecutionGuard {
     pub(crate) fn acquire(py: &PyToken<'_>, key: ModuleKey<'_>) -> Result<Self, ModuleLockFailure> {
         Self::enter(py, key.lock_key())
+    }
+
+    /// This thread already held the lock when it acquired this guard.
+    pub(crate) fn is_nested(&self) -> bool {
+        self.record.depth.load(Ordering::Relaxed) > 1
     }
 
     /// The caller pins the declaration until the guard drops. Unlike module
@@ -1664,7 +1975,11 @@ pub(crate) fn take_module_roots_for_shutdown(
                 detached.push(spec);
             }
         }
-        for slot in &initialization.completed {
+        for slot in initialization
+            .completed
+            .iter()
+            .chain(&initialization.warned)
+        {
             let globals = slot.swap(0, Ordering::AcqRel);
             if globals != 0 {
                 detached.push(globals);
@@ -2109,6 +2424,8 @@ impl<'a, 'py> RegisteredSpecImport<'a, 'py> {
             }
         };
         table.initialization().specs[index].store(none_bits(), Ordering::Release);
+        let registry = module_registry().expect("registered spec row");
+        trace_initialization(py, registry, id);
         Ok(Some(Self {
             py,
             table,
@@ -2982,6 +3299,18 @@ fn module_ensure_inner(
             }
             crate::builtins::modules::PublicModuleCache::Missing => {
                 let state = table.initialization().states[idx].load(Ordering::Acquire);
+                // The program starts its entry once. After its entry of
+                // `sys.modules` is gone, the finders decide: only a file with
+                // the name `__main__.py` on the path is found.
+                if registry.is_program_entry(id) && state != ModuleLifecycleState::Uninit {
+                    let name = registry.name_of(id);
+                    let Some(key) = crate::dynamic_attr_name_bits(_py, name.as_bytes()) else {
+                        return none_bits();
+                    };
+                    let bits = crate::builtins::modules::molt_module_import_attached_body(_py, key);
+                    dec_ref_bits(_py, key);
+                    return bits;
+                }
                 if !parent_ready && state != ModuleLifecycleState::Initializing {
                     if !ensure_parent_ready(_py, &row) {
                         return none_bits();
@@ -3128,10 +3457,19 @@ fn ensure_parent_ready(_py: &PyToken<'_>, row: &AdmittedRegistryRow) -> bool {
     true
 }
 
-/// The Uninit→Ready init transaction body.  Caller has already won the CAS
-/// into `Initializing` while holding the canonical name execution lease.
-fn trace_ensure() -> bool {
-    runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_MODULE_ENSURE)
+/// Trace the start of an import that initializes row `id`. Both owners of a
+/// fresh load call it: the registry transaction and the import through the
+/// program's finders.
+fn trace_initialization(py: &PyToken<'_>, registry: &ModuleRegistry, id: u32) {
+    if runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_MODULE_ENSURE) {
+        eprintln!(
+            "module ensure init: id={id} name={} init_ptr=0x{:x} \
+             pending_before={}",
+            registry.name_of(id),
+            registry.row(id).initializer.bits(),
+            exception_pending(py)
+        );
+    }
 }
 
 fn run_init_transaction(
@@ -3181,6 +3519,59 @@ fn finish_import_state(py: &PyToken<'_>, table: &'static ModuleTable, id: u32) {
     }
 }
 
+/// Record on `module` that the body of row `id` fills it.
+fn set_module_body(module: u64, id: u32, entered: bool) {
+    if let (Some(ptr), Some(row)) = (
+        module_object(module),
+        NamespaceRegistryRow::new(id as usize),
+    ) {
+        let body = molt_codegen_abi::ModuleBody { row, entered };
+        unsafe { crate::object::layout::set_module_body(ptr, body) };
+    }
+}
+
+fn module_object(module: u64) -> Option<*mut u8> {
+    obj_from_bits(module)
+        .as_ptr()
+        .filter(|&ptr| unsafe { crate::object_type_id(ptr) } == crate::TYPE_ID_MODULE)
+}
+
+/// Name the built-in row whose body a new module waits for. False when the
+/// build linked no body for `name`.
+pub(crate) fn define_builtin_module(name: &str, module: u64) -> bool {
+    let Some(registry) = module_registry() else {
+        return false;
+    };
+    let id = registry
+        .id_of(name)
+        .map(|id| registry.execution_target_id(id))
+        .filter(|&id| {
+            registry.is_builtin(id)
+                && registry
+                    .row(id)
+                    .module_flags
+                    .contains(RegistryFlag::HasBody)
+        });
+    if let Some(id) = id {
+        set_module_body(module, id, false);
+    }
+    id.is_some()
+}
+
+/// The built-in body that `module` waits for, which the caller now runs. None
+/// for a module that `create_module` did not make, and for one whose body has
+/// started, as `_imp.exec_builtin` reads `md_def` and `md_state`.
+pub(crate) fn enter_builtin_body(module: u64) -> Option<&'static str> {
+    let registry = module_registry()?;
+    let body = unsafe { crate::object::layout::module_body(module_object(module)?) };
+    let id = body.row.index()? as u32;
+    if body.entered || !registry.is_builtin(id) {
+        return None;
+    }
+    set_module_body(module, id, true);
+    Some(registry.name_of(id))
+}
+
 /// The canonical extension provider and its relocated extension thunk.
 pub(crate) struct CompiledExtension {
     registry: &'static ModuleRegistry,
@@ -3217,10 +3608,6 @@ impl CompiledExtension {
             requested,
             provider: NamespaceRegistryRow::new(provider_id as usize)?,
         })
-    }
-
-    pub(crate) fn requested_row(&self) -> NamespaceRegistryRow {
-        self.requested
     }
 
     fn provider_id(&self) -> u32 {
@@ -3286,6 +3673,14 @@ impl CompiledExtension {
     }
 }
 
+/// The entry that a row relocates, or None for a word that holds no address
+/// here. Wasm stores the relocated table index in the low word.
+fn initializer_entry<E: InitializerEntry>(word: RegistryInitializerWord) -> Option<E> {
+    let address = crate::provenance::abi::function_ptr(word.bits())?;
+    // SAFETY: each back end declares the initializer of a row from this type.
+    (!address.is_null()).then(|| unsafe { E::from_address(address) })
+}
+
 fn dispatch_extension(
     py: &PyToken<'_>,
     registry: &ModuleRegistry,
@@ -3300,9 +3695,7 @@ fn dispatch_extension(
         return crate::tir_reference::module_body(py, provider, &[spec, module]);
     }
     let row = registry.row(provider);
-    let Some(target) = crate::provenance::abi::function_ptr(row.initializer.bits())
-        .filter(|target| !target.is_null())
-    else {
+    let Some(init) = initializer_entry::<ExtensionEntry>(row.initializer) else {
         return raise_exception::<u64>(
             py,
             BuiltinExc::ImportError,
@@ -3312,9 +3705,6 @@ fn dispatch_extension(
             ),
         );
     };
-    // The extension row's linkage carries this ABI on both native and Wasm.
-    // Wasm stores the relocated table index in the low word of init_ptr.
-    let init: unsafe extern "C" fn(u64, u64, u64) -> u64 = unsafe { std::mem::transmute(target) };
     let _baseline = crate::call::ExceptionBaselineGuard::enter_at_current_depth(py);
     let _scope = crate::concurrency::execution::CompiledScopeGuard::enter(py);
     unsafe { init(py.attached_context(), spec, module) }
@@ -3358,23 +3748,17 @@ fn dispatch_module_body(
     // entry and retains a temporary initializer owner before the body runs.
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let Some(init_target) = crate::provenance::abi::function_ptr(_initializer.bits()) else {
+        let Some(init) =
+            initializer_entry::<molt_codegen_abi::module_registry::ModuleBodyEntry>(_initializer)
+        else {
             return raise_exception::<()>(
                 _py,
                 BuiltinExc::ImportError,
-                &format!("module '{name}' initializer exceeds the active address space"),
+                &format!("module '{name}' has no valid initializer"),
             );
         };
-        if init_target.is_null() {
-            return raise_exception::<()>(
-                _py,
-                BuiltinExc::ImportError,
-                &format!("module '{name}' has a null initializer"),
-            );
-        }
-        let init: unsafe extern "C" fn(u64) -> u64 = unsafe { std::mem::transmute(init_target) };
         let _scope = crate::concurrency::execution::CompiledScopeGuard::enter(_py);
-        let _ = unsafe { init(_py.attached_context()) };
+        unsafe { init(_py.attached_context()) };
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -3382,6 +3766,8 @@ fn dispatch_module_body(
     }
 }
 
+/// The Uninit→Ready init transaction body.  Caller has already won the CAS
+/// into `Initializing` while holding the canonical name execution lease.
 fn run_init_transaction_body(
     _py: &PyToken<'_>,
     registry: &'static ModuleRegistry,
@@ -3391,14 +3777,7 @@ fn run_init_transaction_body(
 ) -> u64 {
     let idx = id as usize;
     let name = registry.name_of(id);
-    if trace_ensure() {
-        eprintln!(
-            "module ensure init: id={id} name={name} init_ptr=0x{:x} \
-             pending_before={}",
-            initializer.bits(),
-            exception_pending(_py)
-        );
-    }
+    trace_initialization(_py, registry, id);
     let unwind = |_py: &PyToken<'_>| {
         let previous = table.initialization().slots[idx].swap(0, Ordering::AcqRel);
         if previous != 0 {
@@ -3457,6 +3836,7 @@ fn run_init_transaction_body(
     }
     if !exception_pending(_py) {
         let module = table.initialization().slots[idx].load(Ordering::Acquire);
+        set_module_body(module, id, true);
         // A failed step leaves its exception pending: the module fails as its
         // body would.
         let _ = complete_runtime_module(_py, &row, module);
@@ -3566,7 +3946,7 @@ fn complete_runtime_module(
             return Err(none_bits());
         }
     }
-    if let Some(slot) = completed_slot(py, root)
+    if let Some((slot, warned)) = completed_slots(py, root)
         && slot.load(Ordering::Acquire) == 0
         && let Some(module) = obj_from_bits(module).as_ptr()
         && unsafe { crate::object_type_id(module) } == crate::TYPE_ID_MODULE
@@ -3574,23 +3954,54 @@ fn complete_runtime_module(
         let globals = unsafe { crate::module_dict_bits(module) };
         inc_ref_bits(py, globals);
         slot.store(globals, Ordering::Release);
+        let registry = ExceptionValue::adopt(py, warned.swap(0, Ordering::AcqRel));
+        if let (true, Some(globals)) = (registry.bits() != 0, obj_from_bits(globals).as_ptr()) {
+            let key = NameId::DunderWarningregistry.bits(py);
+            if key == 0 || !unsafe { crate::dict_set_in_place(py, globals, key, registry.bits()) } {
+                return Err(none_bits());
+            }
+        }
     }
     Ok(())
 }
 
-fn completed_slot<'a>(py: &'a PyToken<'_>, root: RuntimeRoot) -> Option<&'a AtomicU64> {
+/// The slots of a module of `RuntimeRoot::COMPLETED`: its globals, and its
+/// warning registry before it has them.
+fn completed_slots<'a>(
+    py: &'a PyToken<'_>,
+    root: RuntimeRoot,
+) -> Option<(&'a AtomicU64, &'a AtomicU64)> {
     let index = RuntimeRoot::COMPLETED
         .iter()
         .position(|completed| *completed == root)?;
-    module_table(py)?.initialization().completed.get(index)
+    let initialization = module_table(py)?.initialization();
+    Some((
+        &initialization.completed[index],
+        &initialization.warned[index],
+    ))
+}
+
+/// The warning registry (borrowed) of a pinned module that has not completed,
+/// made on the first use. None: no table, or an exception is pending.
+pub(crate) fn early_warning_registry(py: &PyToken<'_>, root: RuntimeRoot) -> Option<u64> {
+    let (_, warned) = completed_slots(py, root)?;
+    let bits = crate::init_atomic_bits(py, warned, || {
+        let ptr = crate::alloc_dict_with_pairs(py, &[]);
+        if ptr.is_null() {
+            0
+        } else {
+            MoltObject::from_ptr(ptr).bits()
+        }
+    });
+    (bits != 0).then_some(bits)
 }
 
 /// The defining globals (borrowed) of a pinned module that has completed.
 /// The runtime reads them where CPython's `_bootstrap` reads its own global
 /// `_bootstrap_external`: a later replacement in `sys.modules` is not seen.
 pub(crate) fn completed_globals(py: &PyToken<'_>, root: RuntimeRoot) -> Option<u64> {
-    completed_slot(py, root)
-        .map(|slot| slot.load(Ordering::Acquire))
+    completed_slots(py, root)
+        .map(|(slot, _)| slot.load(Ordering::Acquire))
         .filter(|globals| *globals != 0)
 }
 

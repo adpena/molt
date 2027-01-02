@@ -6,6 +6,7 @@
 use crate::ir::{FunctionIR, ModuleRegistryIR, SimpleIR};
 #[cfg(test)]
 use molt_ir::OpKind;
+use molt_ir::addressed_program::AppCallableManifest;
 use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::code_slots::CodeSlotBindings;
 use molt_ir::function_table::FunctionReferenceError;
@@ -18,6 +19,53 @@ pub enum NativeApplicationError {
     FunctionReferences(FunctionReferenceError),
     /// An operation or program slot fails admission.
     Admission(FunctionOpShapeDiagnostic),
+    /// The file of the final program could not be made.
+    FinalProgram(String),
+    /// The code generator refused these bodies, in the order of the program.
+    #[cfg(feature = "native-backend")]
+    Bodies(Vec<crate::BodyFault>),
+    /// Each body has code, and the object that holds them could not be made.
+    Object(ObjectFault),
+}
+
+/// Why the bodies of a program gave no object.
+#[derive(Debug)]
+pub struct ObjectFault {
+    pub step: ObjectStep,
+    pub cause: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObjectStep {
+    /// The module that lowering made is not valid.
+    Verify,
+    Optimize,
+    /// The optimizer made a module that is not valid.
+    VerifyOptimized,
+    Emit,
+}
+
+impl ObjectStep {
+    /// The refusal of a program that stopped here.
+    pub(crate) fn fault(self, cause: impl std::fmt::Display) -> NativeApplicationError {
+        NativeApplicationError::Object(ObjectFault {
+            step: self,
+            cause: cause.to_string(),
+        })
+    }
+}
+
+impl std::fmt::Display for ObjectFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let step = match self.step {
+            ObjectStep::Verify => "the lowered module is not valid",
+            ObjectStep::Optimize => "the optimizer failed",
+            ObjectStep::VerifyOptimized => "the optimized module is not valid",
+            ObjectStep::Emit => "the object was not emitted",
+        };
+        write!(f, "{step}: {}", self.cause)
+    }
 }
 
 impl std::fmt::Display for NativeApplicationError {
@@ -27,6 +75,13 @@ impl std::fmt::Display for NativeApplicationError {
                 write!(f, "native application decode failed: {error}")
             }
             Self::Admission(diagnostic) => write!(f, "{diagnostic}"),
+            Self::FinalProgram(error) => write!(f, "final program: {error}"),
+            #[cfg(feature = "native-backend")]
+            Self::Bodies(faults) => {
+                f.write_str("code generation failed:")?;
+                faults.iter().try_for_each(|fault| write!(f, "\n{fault}"))
+            }
+            Self::Object(fault) => write!(f, "{fault}"),
         }
     }
 }
@@ -56,15 +111,14 @@ impl From<FunctionOpShapeDiagnostic> for NativeApplicationError {
 /// dead-function elimination would remove.
 ///
 /// When `stdlib_split` is false this IR is the whole program: reachability
-/// from the declared roots decides what codegen sees. Module init bodies are
-/// reachable only through the registry blob's MODULE_INIT_TABLE relocations
-/// (import bedrock invariant I5), so the registry's init symbols are roots.
+/// from [`molt_ir::ir::application_roots`] decides what codegen sees.
 /// A split application keeps its shared-stdlib declarations for the
 /// partition, which prunes them itself.
 pub fn prepare_native_application_ir(
     environment: &BackendEnvironment,
     ir: &mut SimpleIR,
     module_registry: Option<&ModuleRegistryIR>,
+    callables: Option<&AppCallableManifest>,
     code_slots: &CodeSlotBindings,
     stdlib_split: bool,
 ) -> Result<(), NativeApplicationError> {
@@ -74,13 +128,12 @@ pub fn prepare_native_application_ir(
     code_slots.validate_functions(&ir.functions)?;
     molt_ir::ir::validate_module_slots(module_registry, &ir.functions)?;
     if !stdlib_split {
-        let module_registry_roots = module_registry
-            .map(|registry| {
-                let ids = molt_ir::function_table::function_ids_by_symbol(&ir.functions);
-                registry.initializer_roots(|symbol| ids.get(symbol).copied())
-            })
-            .unwrap_or_default();
-        crate::passes::eliminate_dead_functions_with_roots(environment, ir, &module_registry_roots);
+        let ids = molt_ir::function_table::function_ids_by_symbol(&ir.functions);
+        let bodies = callables.into_iter().flat_map(|row| &row.compiled_bodies);
+        let roots = molt_ir::ir::application_roots(module_registry, bodies, |symbol| {
+            ids.get(symbol).copied()
+        });
+        crate::passes::eliminate_dead_functions_with_roots(environment, ir, &roots);
     } else {
         // A complete program already rejected duplicate owners during
         // resolution. Pruning only removes rows and remaps the survivors.
@@ -155,14 +208,32 @@ mod tests {
         let env = BackendEnvironment::default();
         let slots = CodeSlotBindings::default();
         assert!(matches!(
-            prepare_native_application_ir(&env, &mut ir, None, &slots, false),
+            prepare_native_application_ir(&env, &mut ir, None, None, &slots, false),
             Err(NativeApplicationError::FunctionReferences(
                 FunctionReferenceError::DuplicateOwner { .. }
             ))
         ));
-        prepare_native_application_ir(&env, &mut ir, None, &slots, true).unwrap();
+        prepare_native_application_ir(&env, &mut ir, None, None, &slots, true).unwrap();
         assert_eq!(ir.functions.len(), 1);
         assert_eq!(ir.functions[0].ops.len(), 1);
+    }
+
+    #[test]
+    fn a_body_that_only_a_host_calls_stays() {
+        let body = |name| function(name, vec![op(OpKind::RetVoid)]);
+        let mut ir = SimpleIR {
+            functions: vec![body("first"), body("dead"), body("pyhost.app.f")],
+            profile: None,
+        };
+        let callables = AppCallableManifest {
+            compiled_bodies: ["pyhost.app.f".to_owned()].into(),
+            ..Default::default()
+        };
+        let (env, slots) = Default::default();
+        prepare_native_application_ir(&env, &mut ir, None, Some(&callables), &slots, false)
+            .unwrap();
+        let names: Vec<_> = ir.functions.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, ["first", "pyhost.app.f"]);
     }
 
     #[test]
@@ -171,6 +242,7 @@ mod tests {
         let diagnostic = prepare_native_application_ir(
             &Default::default(),
             &mut ir,
+            None,
             None,
             &CodeSlotBindings::default(),
             false,

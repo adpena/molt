@@ -1,0 +1,36 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "_heapq",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Modules/_heapqmodule.c": "00285ae01f857485fa4340ad25e1b30f78348020", "Modules/clinic/_heapqmodule.c.h": "3ee3f51702fa308cb2e7c4a2b160638c2cec9620"},
+   "functions": {
+    "_heapify_max": [{"convention": "one_object"}],
+    "_heappop_max": [{"convention": "one_object"}],
+    "_heapreplace_max": [{"convention": "positional", "minimum": 2, "maximum": 2}],
+    "heapify": [{"convention": "one_object"}],
+    "heappop": [{"convention": "one_object"}],
+    "heappush": [{"convention": "positional", "minimum": 2, "maximum": 2}],
+    "heappushpop": [{"convention": "positional", "minimum": 2, "maximum": 2}],
+    "heapreplace": [{"convention": "positional", "minimum": 2, "maximum": 2}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Modules/_heapqmodule.c": "014c838694975d55bf108d2d0c00447c36e3ce3d", "Modules/clinic/_heapqmodule.c.h": "f3b8256efc02216c20a1eaabc1801c04bdd39c43"},
+   "functions": {
+    "heapify": [{"convention": "one_object"}],
+    "heapify_max": [{"convention": "one_object"}],
+    "heappop": [{"convention": "one_object"}],
+    "heappop_max": [{"convention": "one_object"}],
+    "heappush": [{"convention": "positional", "minimum": 2, "maximum": 2}],
+    "heappush_max": [{"convention": "positional", "minimum": 2, "maximum": 2}],
+    "heappushpop": [{"convention": "positional", "minimum": 2, "maximum": 2}],
+    "heappushpop_max": [{"convention": "positional", "minimum": 2, "maximum": 2}],
+    "heapreplace": [{"convention": "positional", "minimum": 2, "maximum": 2}],
+    "heapreplace_max": [{"convention": "positional", "minimum": 2, "maximum": 2}]
+   }
+  }
+ }
+}

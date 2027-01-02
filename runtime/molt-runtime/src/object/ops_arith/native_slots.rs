@@ -22,10 +22,6 @@ impl SequenceConcatKind {
         left: u64,
         right: u64,
     ) -> T {
-        let precision = |name: &str, limit: usize| {
-            molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(name.as_bytes(), limit)
-        };
-        let right_name = type_name(py, obj_from_bits(right));
         let message = match self {
             Self::Deque | Self::String | Self::List | Self::Tuple => {
                 let sequence = match self {
@@ -35,15 +31,12 @@ impl SequenceConcatKind {
                     Self::Tuple => "tuple",
                     Self::BytesLike => unreachable!(),
                 };
-                // CPython's %.Ns: the one precision authority (bytes, then the
-                // target's replacement decoding at a split final character).
-                let right_name = precision(&right_name, 200);
+                let right_name = object_type_name(py, TypeNameForm::TpName200, right);
                 format!("can only concatenate {sequence} (not \"{right_name}\") to {sequence}")
             }
             Self::BytesLike => {
-                let left_name = type_name(py, obj_from_bits(left));
-                let left_name = precision(&left_name, 100);
-                let right_name = precision(&right_name, 100);
+                let left_name = object_type_name(py, TypeNameForm::TpName100, left);
+                let right_name = object_type_name(py, TypeNameForm::TpName100, right);
                 format!("can't concat {right_name} to {left_name}")
             }
         };
@@ -52,8 +45,18 @@ impl SequenceConcatKind {
 }
 
 /// Sequence concat/repeat descriptors do not become numeric slots merely by
-/// inheritance. Reuse runtime-symbol identity from the callable authority.
+/// inheritance. Reuse runtime-symbol identity from the callable authority. The
+/// wrapper descriptor of a C type names its own slot.
 pub(crate) unsafe fn is_sequence_slot(raw: Option<u64>) -> bool {
+    if let Some(descriptor) = raw.and_then(|raw| obj_from_bits(raw).as_ptr())
+        && unsafe { object_type_id(descriptor) } == TYPE_ID_FOREIGN
+    {
+        return unsafe {
+            molt_cpython_abi::bridge::foreign_is_sequence_wrapper(
+                crate::object::foreign::foreign_ptr_from_obj(descriptor),
+            )
+        };
+    }
     [
         fn_key!(sequence_add_slot),
         fn_key!(sequence_repeat_slot),
@@ -68,28 +71,10 @@ pub(crate) unsafe fn is_sequence_slot(raw: Option<u64>) -> bool {
         fn_key!(deque_iadd),
         fn_key!(deque_mul),
         fn_key!(deque_imul),
+        fn_key!(template_add),
     ]
     .into_iter()
     .any(|symbol| unsafe { crate::call::type_policy::callable_matches_runtime_symbol(raw, symbol) })
-}
-
-/// Match the existing heap-type table allocation and native protocol facts.
-/// This is table presence, not the broader Python sequence predicate.
-pub(crate) unsafe fn has_sequence_table(py: &PyToken<'_>, receiver: u64) -> bool {
-    unsafe {
-        let Some(class) = obj_from_bits(type_of_bits(py, receiver)).as_ptr() else {
-            return false;
-        };
-        crate::object::class_storage::class_is_heap_type(class)
-            || crate::builtins::type_ops::class_mro_view(py, class)
-                .iter()
-                .any(|&base| {
-                    obj_from_bits(base)
-                        .as_ptr()
-                        .and_then(|base| crate::object::class_storage::class_native_protocols(base))
-                        .is_some_and(molt_cpython_abi::hooks::NativeProtocolMask::has_sequence)
-                })
-    }
 }
 
 pub(crate) fn sequence_add(py: &PyToken<'_>, left: u64, right: u64) -> u64 {

@@ -513,10 +513,14 @@ that is documented by vision/break-policy constraints.
 ```bash
 # 1) Declare the policy on the differential source itself:
 #    # MOLT_META: verified_subset_scope=dynamic_execution_policy \
-#    #   expect_fail=molt expect_fail_reason=too_dynamic_policy
+#    #   expect_fail=molt expect_fail_reason=too_dynamic_policy \
+#    #   expect_molt_returncode=<n> expect_molt_stdout_sha256=<digest> \
+#    #   expect_molt_error=<percent-encoded stderr, or none>
 #
 # 2) Run the differential lane as normal. The shared typed policy converts a
-#    Molt failure to XFAIL only when CPython passes and the source marker applies.
+#    Molt failure to XFAIL only when CPython passes and Molt ends exactly as the
+#    marker says. A marker without an ending does not load. A failed run prints
+#    the stderr form of the marker (`comparison.error_text`).
 uv run python -u tests/molt_diff.py tests/differential/basic/exec_locals_mapping.py
 
 # 3) XPASS is a failure; remove the source-local expected-failure pair when Molt
@@ -1570,5 +1574,5 @@ slices; operators do not pin independent auto-worker overrides. The retained
 receipt names each gate's explicit worker count, wall time and child CPU time.
 Timeout incidents retain child output and Python stack dumps when available
 beside that run's durable gate evidence, rather than inside reclaimable scratch.
-`flaky(OpenFindingId)` tests skip presubmit with their finding reason;
+`flaky(FINDING_ID)` tests skip presubmit with their finding reason;
 postsubmit uses `--run-flaky` and treats them as ordinary tests.

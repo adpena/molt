@@ -3089,6 +3089,7 @@ def test_unbound_release_alternative_is_neutral(identity: PythonIdentity) -> Non
 def test_release_identity_table_requires_retained_owner_proof(
     identity: PythonIdentity,
 ) -> None:
+    """One case for each member of the catalog. A deleted member takes its case along."""
     rooted = {
         PythonIdentity.UNBOUND,
         PythonIdentity.STATIC_FALSE,

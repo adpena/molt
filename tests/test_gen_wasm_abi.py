@@ -703,10 +703,6 @@ def _contextvars_provider_arities() -> dict[str, int]:
         3: (
             "new",
             "token_new",
-            "missing_new",
-            "keys_new",
-            "values_new",
-            "items_new",
             "var_new",
             "var_get",
             "get",
@@ -1908,8 +1904,6 @@ def test_wasm_abi_manifest_owns_runtime_callable_registry() -> None:
     assert imports["env_mapping_keys"]["runtime_name"] == "molt_env_mapping_keys"
     assert imports["env_mapping_keys"]["callable_arity"] == 0
     assert imports["env_mapping_keys"].get("callable_result", "i64") == "i64"
-    assert imports["typing_type_param"]["runtime_name"] == "molt_typing_type_param"
-    assert imports["typing_type_param"]["callable_arity"] == 2
 
     # Every callable import is a catalog row keyed by its runtime name (HF-881).
     catalog = {row.name: row for row in gen._runtime_callable_catalog(data)}
@@ -1961,9 +1955,9 @@ def test_wasm_abi_manifest_owns_runtime_callable_registry() -> None:
         assert imports[name]["callable_arity"] == arity
     for name, arity in {
         "array_new": 1,
-        "array_from_list": 2,
         "array_append": 2,
         "array_buffer_info": 1,
+        "array_concat": 3,
         "array_count": 2,
         "array_delitem": 2,
         "array_extend": 2,
@@ -1987,9 +1981,9 @@ def test_wasm_abi_manifest_owns_runtime_callable_registry() -> None:
         assert imports[name]["callable_arity"] == arity
     assert imports["runtime_active_runtime"]["callable_arity"] == 0
     assert imports["codecs_decode"]["runtime_name"] == "molt_codecs_decode"
-    assert imports["codecs_decode"]["callable_arity"] == 4
+    assert imports["codecs_decode"]["callable_arity"] == 3
     assert imports["codecs_encode"]["runtime_name"] == "molt_codecs_encode"
-    assert imports["codecs_encode"]["callable_arity"] == 4
+    assert imports["codecs_encode"]["callable_arity"] == 3
     assert imports["cbor_parse_scalar_obj"]["runtime_name"] == (
         "molt_cbor_parse_scalar_obj"
     )
@@ -2256,7 +2250,7 @@ def test_python_builtins_must_be_defined_in_every_runtime() -> None:
     for entry in data["import"]:
         if entry.get("runtime_name") == "molt_compile_builtin":
             assert entry.get("runtime_cfg") is None
-            entry["runtime_cfg"] = 'feature = "stdlib_ast"'
+            entry["runtime_cfg"] = 'feature = "stdlib_dbm"'
             break
     else:  # pragma: no cover - fixture corruption
         raise AssertionError("compile_builtin import missing")
@@ -2763,8 +2757,8 @@ def test_wasm_abi_manifest_owns_python_runtime_import_signatures() -> None:
 
     assert signature("function_set_builtin") == (("i64",), ("i64",))
     assert signature("string_from_bytes") == (("i32", "i64", "i32"), ("i32",))
-    assert signature("codecs_decode") == (("i64", "i64", "i64", "i64"), ("i64",))
-    assert signature("codecs_encode") == (("i64", "i64", "i64", "i64"), ("i64",))
+    assert signature("codecs_decode") == (("i64", "i64", "i64"), ("i64",))
+    assert signature("codecs_encode") == (("i64", "i64", "i64"), ("i64",))
 
     rendered_py = gen.render_py(data)
     assert "WASM_IMPORT_SIGNATURES" in rendered_py
@@ -3398,29 +3392,29 @@ def test_manifest_field_authority_covers_sources_and_recomputes_projections() ->
         assert actual[field] == expected[field], field
 
 
-@pytest.mark.parametrize("invalid", ["unknown", "named", "variadic", "defaults"])
-def test_builtin_positional_policy_rejects_invalid_declarations(
+@pytest.mark.parametrize("invalid", ["unknown", "keyword-only", "variadic", "defaults"])
+def test_builtin_clinic_policy_rejects_invalid_declarations(
     monkeypatch, invalid: str
 ) -> None:
     import ast
     from dataclasses import replace
     from molt.builtin_callables import BUILTIN_FUNC_SPECS, BuiltinBindingPolicy
 
-    spec = BUILTIN_FUNC_SPECS["iter"]
+    spec = BUILTIN_FUNC_SPECS["round"]
     changes = {
-        "unknown": {"bind_kind": 7},
-        "named": {"pos_or_kw_params": ("extra",)},
+        "unknown": {"bind_kind": 1},
+        "keyword-only": {"kwonly_params": ("extra",)},
         "variadic": {"vararg": "rest"},
         "defaults": {"defaults": (ast.Constant(None),) * 3},
     }[invalid]
-    assert spec.bind_kind is BuiltinBindingPolicy.POSITIONAL_RANGE
-    monkeypatch.setitem(BUILTIN_FUNC_SPECS, "iter", replace(spec, **changes))
-    with pytest.raises(ValueError, match="binding policy|fixed positional metadata"):
+    assert spec.bind_kind is BuiltinBindingPolicy.CLINIC_NAMED
+    monkeypatch.setitem(BUILTIN_FUNC_SPECS, "round", replace(spec, **changes))
+    with pytest.raises(ValueError, match="binding policy|fixed named Clinic metadata"):
         gen_wasm_abi._python_builtin_global_callables(gen_wasm_abi.load_manifest())
 
 
 def test_builtin_binding_policy_projects_typed_identity_and_hot_path() -> None:
-    from molt.builtin_callables import BUILTIN_FUNC_SPECS, BuiltinBindingPolicy
+    from molt.builtin_callables import BuiltinBindingPolicy
 
     data = gen_wasm_abi.load_manifest()
     rendered = gen_wasm_abi.render_runtime_callables_rs(data)
@@ -3429,7 +3423,6 @@ def test_builtin_binding_policy_projects_typed_identity_and_hot_path() -> None:
         not in gen_wasm_abi.render_python_builtin_callables_rs(data)
     )
     assert "molt_ir::" not in rendered
-    assert "bind_kind: Option<BuiltinBindingPolicy>" in rendered
     for policy in BuiltinBindingPolicy:
         variant = policy.name.title().replace("_", "")
         assert f"{variant} = {int(policy)}" in rendered
@@ -3440,25 +3433,6 @@ def test_builtin_binding_policy_projects_typed_identity_and_hot_path() -> None:
         )
     assert BuiltinBindingPolicy.CLINIC_NAMED.requires_custom_binding
     assert not BuiltinBindingPolicy.POSITIONAL_RANGE.requires_custom_binding
-    assert {
-        name
-        for name, spec in BUILTIN_FUNC_SPECS.items()
-        if spec.bind_kind is BuiltinBindingPolicy.POSITIONAL_RANGE
-    } == {
-        "iter",
-        "next",
-        "getattr",
-        "dir",
-        "vars",
-        "format",
-        "divmod",
-        "hasattr",
-        "setattr",
-        "delattr",
-        "anext",
-        "isinstance",
-        "issubclass",
-    }
 
 
 def test_native_resolver_alias_preference_is_explicit_and_order_independent() -> None:

@@ -138,7 +138,9 @@ print(
 
 
 import os
+import gc
 import time
+import weakref
 
 for cls in (
     type(sys.float_info),
@@ -175,3 +177,24 @@ for cls, field in (
     (time.struct_time, "tm_zone"),
 ):
     print("descriptor-doc", cls.__name__, field, getattr(cls, field).__doc__)
+
+
+class Node:
+    pass
+
+
+def cycle(fields, hidden):
+    node = Node()
+    node.record = time.struct_time(
+        [node] + fields if not hidden else [0] + fields,
+        {"tm_zone": node} if hidden else {},
+    )
+    return weakref.ref(node)
+
+
+# The collector reads the hidden fields of a record as well.
+gc.collect()
+for hidden in (False, True):
+    node = cycle([0] * 8, hidden)
+    gc.collect()
+    print("cycle through a field", hidden, node() is None)

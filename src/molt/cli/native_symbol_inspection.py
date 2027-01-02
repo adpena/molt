@@ -23,10 +23,11 @@ import sys
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from collections.abc import Callable, Generator, Iterable, Mapping
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from types import TracebackType
 from typing import Literal, Sequence, TypeVar
 
+from molt._wasm_abi_generated import GENERATED_OBJECT_ABI_SYMBOL_PREFIX
 from molt.cli.atomic_io import _atomic_write_json
 from molt.cli.command_runtime import _run_completed_command
 from molt.default_paths import (
@@ -1707,6 +1708,43 @@ def _native_archive_global_symbol_sets(
         identity=identity,
     )
     return facts.symbol_sets()
+
+
+# molt-codegen-abi owns what follows the prefix; here it is any C identifier.
+_GENERATED_OBJECT_ABI_SYMBOL = re.compile(
+    rf"{re.escape(GENERATED_OBJECT_ABI_SYMBOL_PREFIX)}\w+", re.ASCII
+)
+
+
+def generated_object_abi_mismatch(
+    references: str,
+    runtime: Path,
+    *,
+    target_triple: str | None,
+    provided: Collection[str] | None = None,
+) -> str | None:
+    """Name both ABI witnesses when the runtime lacks one that code needs.
+
+    ``references`` is the text that names the needed witness: a linker's
+    refusal, or the code's own undefined symbols. ``provided`` is the runtime's
+    symbol names; without it they are read from ``runtime``.
+    """
+    needed = set(_GENERATED_OBJECT_ABI_SYMBOL.findall(references))
+    if not needed:
+        return None
+    if provided is None:
+        provided = _read_native_global_symbol_facts(
+            runtime, target_triple=target_triple
+        ).defined
+    needed.difference_update(provided)
+    if not needed:
+        return None
+    witnesses = sorted(filter(_GENERATED_OBJECT_ABI_SYMBOL.fullmatch, provided))
+    return (
+        "Generated-object ABI mismatch: the compiled code needs "
+        f"{', '.join(sorted(needed))}; the runtime {runtime} provides "
+        f"{', '.join(witnesses) or 'no such symbol'}"
+    )
 
 
 def _native_symbol_action_identity(

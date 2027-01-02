@@ -1,3 +1,4 @@
+# MOLT_META: packages=django
 import django
 
 print("django", django.__version__)

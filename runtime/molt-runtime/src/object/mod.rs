@@ -4,7 +4,6 @@ use crate::runtime_flags::{self, RuntimeFlag};
 use std::alloc::Layout;
 #[cfg(target_arch = "wasm32")]
 use std::cell::Cell;
-use std::io::Write;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -77,6 +76,7 @@ pub(crate) mod list_storage;
 pub(crate) mod mapping_merge;
 pub(crate) use molt_runtime_core::molt_vec;
 pub(crate) mod memoryview;
+pub(crate) mod native_base;
 pub(crate) mod native_handle;
 pub(crate) mod native_instance;
 pub(crate) mod ops;
@@ -103,6 +103,7 @@ pub(crate) mod refcount_opt;
 pub(crate) mod seq_access;
 pub(crate) mod sequence_index;
 pub mod string_intern;
+pub(crate) mod text_codec;
 pub(crate) mod tuple_storage;
 pub(crate) mod type_ids;
 pub(crate) mod utf8_cache;
@@ -241,70 +242,6 @@ pub(crate) fn rc_transition_trace_enabled() -> bool {
             || debug_file_rc()
             || debug_rc_object()
     })
-}
-
-fn flush_file_handle_on_drop(_py: &PyToken<'_>, handle: &mut MoltFileHandle) {
-    if handle.write_buf.is_empty() {
-        return;
-    }
-    let Some(backend_state) = handle.state.as_ref().cloned() else {
-        return;
-    };
-    let Ok(mut guard) = backend_state.backend.lock() else {
-        handle.write_buf.clear();
-        return;
-    };
-    let Some(backend) = guard.as_mut() else {
-        handle.write_buf.clear();
-        return;
-    };
-    let bytes = std::mem::take(&mut handle.write_buf);
-    let bytes = &bytes[std::mem::replace(&mut handle.write_start, 0)..];
-    match backend {
-        MoltFileBackend::File(file) => {
-            let mut written = 0usize;
-            while written < bytes.len() {
-                match file.write(&bytes[written..]) {
-                    Ok(0) => break,
-                    Ok(n) => written += n,
-                    Err(_) => break,
-                }
-            }
-            let _ = file.flush();
-        }
-        MoltFileBackend::Memory(mem) => {
-            if handle.mem_bits == 0 || obj_from_bits(handle.mem_bits).is_none() {
-                return;
-            }
-            let Some(mem_ptr) = obj_from_bits(handle.mem_bits).as_ptr() else {
-                return;
-            };
-            if unsafe { object_type_id(mem_ptr) } != TYPE_ID_BYTEARRAY {
-                return;
-            }
-            if unsafe { layout::ByteArrayPayload::read(mem_ptr) }.is_null() {
-                return;
-            }
-            let Some(end) = mem.pos.checked_add(bytes.len()) else {
-                return;
-            };
-            let new_len = unsafe { bytearray_len(mem_ptr) }.max(end);
-            if unsafe { buffer_exports::bytearray_is_exported(mem_ptr) } {
-                return;
-            }
-            if unsafe {
-                buffer_exports::bytearray_try_mutate(mem_ptr, new_len, |data| {
-                    data.resize(new_len, 0);
-                    data[mem.pos..end].copy_from_slice(bytes);
-                })
-            }
-            .is_ok()
-            {
-                mem.pos = end;
-            }
-        }
-        MoltFileBackend::Text(_) => {}
-    }
 }
 
 fn debug_alloc_object_type() -> Option<u32> {
@@ -1017,24 +954,43 @@ pub(crate) enum MoltFileBackend {
     Text(MoltTextBackend),
 }
 
+#[derive(Default)]
 pub(crate) struct MoltMemoryBackend {
     pub(crate) pos: usize,
+    /// The stream lost its content while a view still exported the storage.
+    /// Only a refused `BytesIO.__init__` through Python 3.12 sets it. The
+    /// first change after the views are gone empties the storage and clears it.
+    pub(crate) emptied: bool,
 }
 
+impl MoltMemoryBackend {
+    /// The content of the stream, of the bytes that its storage holds.
+    pub(crate) fn content<'a>(&self, stored: &'a [u8]) -> &'a [u8] {
+        if self.emptied { &[] } else { stored }
+    }
+}
+
+/// The text of a `StringIO`.
 pub(crate) struct MoltTextBackend {
     pub(crate) data: Vec<char>,
     pub(crate) pos: usize,
+    pub(crate) newline: Option<String>,
+    /// The `NEWLINE_KIND_*` bits written so far.
+    pub(crate) newlines: u8,
 }
 
 pub(crate) struct MoltFileState {
     pub(crate) backend: Mutex<Option<MoltFileBackend>>,
     #[cfg(windows)]
     pub(crate) crt_fd: Mutex<Option<i64>>,
-    /// The backend wraps a descriptor that this state borrows: a WASI
-    /// standard stream (WASI has no `dup`, so it wraps the host's fds 0-2) or
-    /// a descriptor passed to `open(fd, closefd=False)`. Releasing the state
+    /// The backend wraps a descriptor that this state borrows: 0, 1 or 2 of a
+    /// standard stream, or one passed to `open(fd, closefd=False)`. Releasing the state
     /// leaves the descriptor open, as CPython's `FileIO` does.
     pub(crate) host_descriptor: bool,
+    /// Whether the file has a position. The first position request answers it,
+    /// and nothing clears it: a new stream has a new state, and a second
+    /// `FileIO.__init__` keeps the answer, as CPython's `seekable` field does.
+    pub(crate) seekable: std::sync::OnceLock<bool>,
 }
 
 impl Drop for MoltFileState {
@@ -1083,51 +1039,64 @@ pub(crate) struct BufferedOperationOwner {
     pub(crate) thread: u64,
     // Observable pending bytes while the operation temporarily owns write_buf.
     pub(crate) pending: Option<usize>,
+    /// The operation is a flush, which goes on after a new start of its stream.
+    pub(crate) accepts_start: bool,
 }
 
+/// Where a stream object stands in its life. `io::lifecycle::enter` is the one
+/// writer.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FileAttachment {
+pub(crate) enum StreamLifecycle {
+    /// No `__init__` has succeeded since the last one began.
     Uninitialized,
-    Attached,
+    Open,
+    /// `detach` gave the underlying stream away.
     Detached,
+    /// This stream itself closed. A stream above another one is closed too
+    /// when that one is; it does not record a second copy of the fact.
+    Closed,
+}
+
+/// Where the bytes of a stream are.
+pub(crate) enum StreamBacking {
+    /// Nowhere, or behind the Python methods of the raw stream.
+    None,
+    /// In this stream, the only owner of the resource.
+    Owned(Arc<MoltFileState>),
+    /// In the native stream that `buffer_bits` holds, which can change its own.
+    Child,
 }
 
 pub(crate) struct MoltFileHandle {
     pub(crate) buffered_operation: Option<Arc<BufferedOperation>>,
-    // Last proven raw position; readers advance it through actual raw reads.
-    pub(crate) buffered_raw_position: Option<i64>,
+    /// Where the raw stream of a buffered stream stands, as its own raw calls
+    /// left it. The table in `builtins/io/buffered.rs` names those calls.
+    pub(crate) buffered_raw_position: i64,
+    /// How often an initializer gave this buffered stream a new buffer. The
+    /// initializer writes it; a flush reads it after each call to Python.
+    pub(crate) buffered_starts: u64,
     // One Python dictionary owner shared by every native IO handle family.
     pub(crate) dict_bits: u64,
-    pub(crate) state: Option<Arc<MoltFileState>>,
+    pub(crate) backing: StreamBacking,
     pub(crate) readable: bool,
     pub(crate) writable: bool,
-    pub(crate) text: bool,
     pub(crate) closefd: bool,
     pub(crate) owns_fd: bool,
-    pub(crate) closed: bool,
-    pub(crate) attachment: FileAttachment,
-    pub(crate) line_buffering: bool,
-    pub(crate) write_through: bool,
+    pub(crate) lifecycle: StreamLifecycle,
+    /// CPython's `_finalizing`: the finalizer closes this stream. No initializer
+    /// changes it.
+    pub(crate) finalizing: bool,
     pub(crate) buffer_size: i64,
     pub(crate) name_bits: u64,
     pub(crate) mode: String,
-    pub(crate) encoding: Option<String>,
-    pub(crate) encoding_original: Option<String>,
-    pub(crate) text_bom_seen: bool,
-    pub(crate) text_bom_written: bool,
-    pub(crate) errors: Option<String>,
-    pub(crate) newline: Option<String>,
     pub(crate) buffer_bits: u64,
-    pub(crate) pending_byte: Option<u8>,
-    pub(crate) text_pending_bytes: Vec<u8>,
-    pub(crate) text_pending_text: Vec<u8>,
+    /// The state of a `TextIOWrapper`. No other stream has one.
+    pub(crate) layer: Option<Box<crate::builtins::io::TextLayer>>,
     pub(crate) mem_bits: u64,
     pub(crate) read_buf: Vec<u8>,
     pub(crate) read_pos: usize,
     pub(crate) write_buf: Vec<u8>,
     pub(crate) write_start: usize,
-    /// The `NEWLINE_KIND_*` bits read so far.
-    pub(crate) newlines: u8,
 }
 
 pub(crate) const NEWLINE_KIND_LF: u8 = 1;
@@ -1295,12 +1264,19 @@ pub(crate) unsafe fn class_instance_shape_id(class_ptr: *mut u8) -> ObjectShapeI
     ObjectShapeId::from_u16(policy.instance_shape()).expect("corrupt class instance-shape policy")
 }
 
+/// Whether the class declared its own instance shape, `Plain` included.
+pub(crate) unsafe fn class_declares_instance_shape(class_ptr: *mut u8) -> bool {
+    unsafe { (*ClassScalarStorage::layout_policy(class_ptr)).load() }
+        .contains(ClassLayoutPolicyFlag::InstanceShapeExplicit)
+}
+
 /// Install the immutable instance shape before class publication.
 pub(crate) unsafe fn class_set_instance_shape_id(class_ptr: *mut u8, shape: ObjectShapeId) -> bool {
     if class_ptr.is_null() || unsafe { object_type_id(class_ptr) } != TYPE_ID_TYPE {
         return false;
     }
     unsafe {
+        class_storage::class_declare(class_ptr, class_storage::ClassDeclaration::NativeState);
         (*ClassScalarStorage::layout_policy(class_ptr)).update(|policy| {
             let current = policy.instance_shape();
             (current == ObjectShapeId::Plain as u16 || current == shape as u16).then_some(
@@ -1374,6 +1350,7 @@ pub(crate) unsafe fn class_set_exception_layout_root(
         return false;
     }
     unsafe {
+        class_storage::class_declare(class_ptr, class_storage::ClassDeclaration::NativeState);
         (*ClassScalarStorage::layout_policy(class_ptr)).update(|policy| {
             let current = policy.exception_root();
             (current == Some(Base) || current == Some(root)).then_some(
@@ -1504,6 +1481,7 @@ pub(crate) unsafe fn class_set_instance_type_id(class_ptr: *mut u8, type_id: u32
         return false;
     }
     unsafe {
+        class_storage::class_declare(class_ptr, class_storage::ClassDeclaration::NativeState);
         (*ClassScalarStorage::layout_policy(class_ptr)).update(|policy| {
             let current = policy.instance_kind();
             (current == 0 || current == type_id).then_some(
@@ -1519,8 +1497,10 @@ pub(crate) unsafe fn class_inherit_instance_type_id(
     class_ptr: *mut u8,
     inherited_type_id: u32,
 ) -> bool {
+    // A class over a C type makes C objects, which the runtime holds as FOREIGN.
     if !heap_kind_has_class_shape(inherited_type_id)
         && native_instance::NativePayload::from_type_id(inherited_type_id).is_none()
+        && inherited_type_id != TYPE_ID_FOREIGN
     {
         return false;
     }
@@ -3312,6 +3292,15 @@ pub(crate) unsafe fn class_finish_definition(
             return Err(());
         }
         class_refresh_declared_finalizer_flag(_py, class_ptr);
+        // The seal of a native type sets its constructor. The bootstrap family
+        // seals after its classes exist.
+        if !class_storage::class_declares(
+            class_ptr,
+            class_storage::ClassDeclaration::SemanticPolicySealed,
+        ) && builtin_classes_if_initialized(_py).is_some()
+        {
+            class_storage::ClassConstructor::capture(_py, class_ptr)?;
+        }
         if crate::exception_pending(_py)
             || !class_storage::class_capture_creation_doc(_py, class_ptr)
         {

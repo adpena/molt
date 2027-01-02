@@ -132,10 +132,6 @@ This is the generated human projection of the canonical built-in host permission
 | `net.websocket_connect` | `websocket.connect` | all | all | all | all |
 | `process.exec` | `process.exec` | all | all | all | all |
 | `process.asyncio` | `process.asyncio` | all | all | all | all |
-| `shutil.make_archive` | `fs.read`, `fs.write` | all | all | all | all |
-| `shutil.make_archive.external` | `fs.read`, `fs.write`, `process.exec` | all | all | all | all |
-| `shutil.unpack_archive` | `fs.read`, `fs.write` | all | all | all | all |
-| `shutil.unpack_archive.external` | `fs.read`, `fs.write`, `process.exec` | all | all | all | all |
 | `fcntl.fcntl` | `fcntl.fcntl` | all | all | all | all |
 | `signal.signal` | `signal.signal` | all | all | all | all |
 | `signal.getsignal` | `signal.signal` | all | all | all | all |
@@ -206,26 +202,7 @@ This is the generated human projection of the canonical built-in host permission
 | `importlib.metadata.payload` | `fs.read` | all | all | all | all |
 | `importlib.metadata.record_payload` | `fs.read` | all | all | all | all |
 | `importlib.read_file` | `fs.read` | all | all | all | all |
-| `importlib.resources.contents_from_package` | `fs.read` | all | all | all | all |
-| `importlib.resources.contents_from_package_parts` | `fs.read` | all | all | all | all |
-| `importlib.resources.files_payload` | `fs.read` | all | all | all | all |
-| `importlib.resources.is_resource_from_package` | `fs.read` | all | all | all | all |
-| `importlib.resources.is_resource_from_package_parts` | `fs.read` | all | all | all | all |
-| `importlib.resources.open_resource_bytes_from_package` | `fs.read` | all | all | all | all |
-| `importlib.resources.open_resource_bytes_from_package_parts` | `fs.read` | all | all | all | all |
-| `importlib.resources.package_info` | `fs.read` | all | all | all | all |
-| `importlib.resources.path_payload` | `fs.read` | all | all | all | all |
-| `importlib.resources.read_text_from_package` | `fs.read` | all | all | all | all |
-| `importlib.resources.read_text_from_package_parts` | `fs.read` | all | all | all | all |
-| `importlib.resources.reader.contents_from_roots` | `fs.read` | all | all | all | all |
-| `importlib.resources.reader.is_resource_from_roots` | `fs.read` | all | all | all | all |
-| `importlib.resources.reader.open_resource_bytes_from_roots` | `fs.read` | all | all | all | all |
-| `importlib.resources.reader.resource_path_from_roots` | `fs.read` | all | all | all | all |
-| `importlib.resources.resource_path_from_package` | `fs.read` | all | all | all | all |
-| `importlib.resources.resource_path_from_package_parts` | `fs.read` | all | all | all | all |
 | `importlib.spec.extension` | `fs.read` | all | all | all | all |
-| `importlib.zip.archive_path` | `fs.read` | all | all | all | all |
-| `importlib.zip.read_entry` | `fs.read` | all | all | all | all |
 | `importlib.zip.source_exec_payload` | `fs.read` | all | all | all | all |
 | `os.link_at` | `fs.write` | all | all | all | all |
 | `os.lstat_at` | `fs.read` | all | all | all | all |

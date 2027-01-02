@@ -282,20 +282,21 @@ fn format_obj_to_owned(_py: &PyToken, format_obj: MoltObject) -> Result<String, 
     if let Some(text) = string_obj_to_owned(format_obj) {
         return Ok(text);
     }
-    let Some(ptr) = format_obj.as_ptr() else {
-        let type_label = type_name(_py, format_obj);
-        return Err(format!(
-            "Struct() argument 1 must be a str or bytes object, not {type_label}"
-        ));
-    };
-    let type_id = unsafe { object_type_id(ptr) };
-    if (type_id == TYPE_ID_BYTES || type_id == TYPE_ID_BYTEARRAY)
+    if let Some(ptr) = format_obj.as_ptr()
+        && matches!(
+            unsafe { object_type_id(ptr) },
+            TYPE_ID_BYTES | TYPE_ID_BYTEARRAY
+        )
         && let Some(bytes) = unsafe { bytes_like_slice_raw(ptr) }
     {
         let out: String = bytes.iter().map(|b| *b as char).collect();
         return Ok(out);
     }
-    let type_label = type_name(_py, format_obj);
+    let type_label = type_name(
+        _py,
+        TypeNameForm::TpName200.or_full_name(rt_target_at_least(_py, 3, 15)),
+        format_obj.bits(),
+    );
     Err(format!(
         "Struct() argument 1 must be a str or bytes object, not {type_label}"
     ))
@@ -784,7 +785,7 @@ fn pointer_value(py: &PyToken, error: u64, bits: u64) -> Result<usize, u64> {
     Ok(value as usize)
 }
 
-fn index_offset(py: &PyToken, bits: u64, packing: bool) -> Result<isize, u64> {
+pub(crate) fn index_offset(py: &PyToken, bits: u64, packing: bool) -> Result<isize, u64> {
     unsafe {
         let object = native_object(bits);
         if object.as_ptr().is_null() {
@@ -1202,11 +1203,7 @@ pub fn molt_struct_pack_into_attached_body(
                     BuiltinExc::TypeError,
                     &format!(
                         "argument must be read-write bytes-like object, not {}",
-                        if obj_from_bits(buffer).is_none() {
-                            "None".into()
-                        } else {
-                            type_name(py, obj_from_bits(buffer))
-                        }
+                        type_name(py, TypeNameForm::BadArgument, buffer)
                     ),
                 ))
             }

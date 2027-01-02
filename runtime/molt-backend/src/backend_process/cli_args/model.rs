@@ -22,10 +22,15 @@ pub(crate) enum BackendCommand<'a> {
     /// `--features`: print the backends compiled into this binary.
     Features,
     /// `--stdio`: serve protocol requests on stdin and stdout, one JSON line
-    /// each, until stdin closes (the daemon protocol's second carrier).
+    /// each, until stdin closes (the daemon protocol's second carrier). A
+    /// client keeps stdin open until it has its answer.
     Stdio,
     /// One typed input with independent program selectors and a shared host policy.
     Corpus,
+    /// `--build`: one typed request in, one linked program or every refusal out.
+    Build,
+    /// `--library`: compile the modules of one Python that programs link.
+    Library,
     /// Independent source images with one process-owned compiler.
     Image(ImageInput),
     /// `--daemon --socket PATH`: serve compile jobs on a Unix socket.
@@ -35,7 +40,8 @@ pub(crate) enum BackendCommand<'a> {
         emission_scope: Option<&'a str>,
     },
     /// `--native-batch-job-file JOB --output OBJECT`: one batch worker job, read
-    /// from stdin when JOB is `-` or from a preserved replay file.
+    /// from its parent's stdin stream when JOB is `-` or from a preserved
+    /// replay file.
     #[cfg(feature = "native-backend")]
     NativeBatchJob {
         job_file: &'a str,

@@ -205,8 +205,7 @@ def test_run_cpython_uses_script_directory_as_import_authority(
         "    and __loader__.path == __file__\n"
         "    and globals().get('__cached__', 0) is (0 if sys.version_info >= (3, 15) else None)\n"
         "    and __builtins__ is builtins\n"
-        ")\n"
-        "print('_molt_diff_execute_script' not in globals())\n",
+        ")\n",
         encoding="utf-8",
     )
     requested_path = (
@@ -228,7 +227,6 @@ def test_run_cpython_uses_script_directory_as_import_authority(
         "True",
         "True",
         requested_path,
-        "True",
         "True",
         "True",
         "True",
@@ -453,7 +451,10 @@ def test_source_scope_marks_exec_eval_cases(tmp_path: Path) -> None:
     for name in ("exec_locals_mapping.py", "eval_locals_scope.py"):
         (basic / name).write_text(
             "# MOLT_META: verified_subset_scope=dynamic_execution_policy "
-            "expect_fail=molt expect_fail_reason=too_dynamic_policy\n",
+            "expect_fail=molt expect_fail_reason=too_dynamic_policy "
+            "expect_molt_returncode=1 expect_molt_stdout_sha256="
+            + "0" * 64
+            + " expect_molt_error=none\n",
             encoding="utf-8",
         )
     (basic / "arith.py").write_text("print(1)\n", encoding="utf-8")
@@ -482,7 +483,7 @@ def test_repo_source_scopes_cover_all_exec_eval_cases() -> None:
         f"tests/differential/basic/{path.name}"
         for pattern in ("exec*.py", "eval*.py")
         for path in basic_dir.glob(pattern)
-        if test_policy.parse_metadata(path).expect_molt_fail
+        if test_policy.parse_metadata(path).expected_failure is not None
     }
     assert required
 

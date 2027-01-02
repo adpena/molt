@@ -18,6 +18,7 @@
 //! ([`AddressedProgram::assemble`]).
 
 use crate::deterministic_hash::{HashMap, HashSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io::BufReader;
 use std::marker::PhantomData;
@@ -27,7 +28,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest as _, Sha256};
 
 use crate::FunctionId;
-use crate::code_slots::CodeSlotBindings;
+use crate::code_slots::{CodeSlotBindings, CodeSlotUse};
 use crate::content_digest::bytes_to_lower_hex;
 use crate::ir::registry_catalog::{
     NoRegistryPacker, ReadCatalog, RegistryCatalogPacker, admit_single_registry,
@@ -657,30 +658,106 @@ fn admit_compiler_body(
         .map_err(|error| format!("invalid SimpleIR contract: {error}"))
 }
 
-/// Resolve an entire compiler-owned program in its original allocation.
-/// No consumer addresses individual bodies. Use the functions themselves as
-/// declarations, with the same admission, binding and stamping as a lease.
-/// The symbol table rejects duplicate owners, including repeated bodies.
-pub fn resolve_compiler_document(
-    mut document: BackendIrDocument,
-) -> Result<BackendIrDocument, String> {
-    let functions = &mut document.ir.functions;
-    let mut uses = Vec::with_capacity(functions.len());
-    for function in functions.iter() {
-        let execution = admit_compiler_body(function)?;
-        uses.push(facts::ProgramUses::of(function, execution.as_ref()));
+/// Bodies of the compiler, each admitted alone, with the facts that bind them
+/// to a program. Admission reads one body and no other, so the worker that
+/// lowers a module admits it. Binding then reads the facts and no operation.
+#[derive(Default)]
+pub struct CompilerBodies {
+    functions: Vec<FunctionIR>,
+    uses: Vec<facts::ProgramUses>,
+    callables: Vec<FunctionCallableFacts>,
+}
+
+impl CompilerBodies {
+    pub fn admit(functions: Vec<FunctionIR>) -> Result<Self, String> {
+        let uses = functions
+            .iter()
+            .map(|function| {
+                let execution = admit_compiler_body(function)?;
+                Ok(facts::ProgramUses::of(function, execution.as_ref()))
+            })
+            .collect::<Result<_, String>>()?;
+        let callables = functions.iter().map(FunctionCallableFacts::of).collect();
+        Ok(Self {
+            functions,
+            uses,
+            callables,
+        })
     }
-    let bindings = facts::resolve(
-        &uses.iter().collect::<Vec<_>>(),
-        functions,
-        document.module_registry.as_ref(),
-        &document.code_slots,
-    )
-    .map_err(|error| format!("invalid SimpleIR contract: {error}"))?;
-    for (function, binding) in functions.iter_mut().zip(bindings) {
-        binding.apply(function);
+
+    pub fn functions(&self) -> &[FunctionIR] {
+        &self.functions
     }
-    Ok(document)
+
+    pub fn append(&mut self, mut other: Self) {
+        self.functions.append(&mut other.functions);
+        self.uses.append(&mut other.uses);
+        self.callables.append(&mut other.callables);
+    }
+
+    /// Which runtime callables each body can reach, in the order of the bodies.
+    /// Binding does not read them, and it keeps the order.
+    pub fn take_callables(&mut self) -> Vec<FunctionCallableFacts> {
+        std::mem::take(&mut self.callables)
+    }
+
+    /// The other modules whose registry slot a body of the module `own` reads.
+    /// Only a program gives a module its slot, so a module that is bound alone
+    /// leaves these to each program that links it. Binding then does not check
+    /// them, and the program must have a row for each.
+    pub fn take_module_imports(&mut self, own: &str) -> BTreeSet<String> {
+        let mut imports = BTreeSet::new();
+        for uses in &mut self.uses {
+            uses.take_module_imports(own, &mut imports);
+        }
+        imports
+    }
+
+    /// Number the symbols that own a slot of the program's code table, in the
+    /// order of their text. A body names a slot by its symbol, and only the
+    /// whole program gives it a number. `linked` owns slots in bodies that the
+    /// program links and does not hold.
+    pub fn code_slots<'a>(
+        &'a self,
+        linked: impl Iterator<Item = &'a str>,
+    ) -> Result<CodeSlotBindings, String> {
+        let uses = self.uses.iter().flat_map(facts::ProgramUses::code_slots);
+        CodeSlotBindings::number(uses.flat_map(CodeSlotUse::owners).chain(linked))
+    }
+
+    /// Bind the complete program in its original allocation. No consumer
+    /// addresses individual bodies. Use the functions themselves as
+    /// declarations, with the same binding and stamping as a lease. The symbol
+    /// table rejects duplicate owners, including repeated bodies.
+    pub fn bind(
+        self,
+        module_registry: Option<ModuleRegistryIR>,
+        code_slots: CodeSlotBindings,
+    ) -> Result<BackendIrDocument, String> {
+        let Self {
+            mut functions,
+            uses,
+            callables: _,
+        } = self;
+        let bindings = facts::resolve(
+            &uses.iter().collect::<Vec<_>>(),
+            &functions,
+            module_registry.as_ref(),
+            &code_slots,
+        )
+        .map_err(|error| format!("invalid SimpleIR contract: {error}"))?;
+        for (function, binding) in functions.iter_mut().zip(bindings) {
+            binding.apply(function);
+        }
+        Ok(BackendIrDocument {
+            ir: SimpleIR {
+                functions,
+                profile: None,
+            },
+            module_registry,
+            code_slots,
+        })
+    }
 }
 
 impl AddressedProgram {
@@ -794,7 +871,7 @@ impl AddressedProgram {
     /// Check the full request before any body moves.
     pub fn take_compiler_fragment(
         &mut self,
-        requested: &std::collections::BTreeSet<FunctionDigest>,
+        requested: &BTreeSet<FunctionDigest>,
     ) -> Result<Self, String> {
         self.require_compiler_fragment()?;
         if let Some(digest) = requested.iter().find(|digest| !self.ships(digest)) {

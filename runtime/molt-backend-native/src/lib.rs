@@ -59,7 +59,9 @@ pub(crate) mod app_resolver_abi;
 #[cfg(feature = "native-backend")]
 mod application_ir;
 #[cfg(feature = "native-backend")]
-pub use application_ir::{NativeApplicationError, prepare_native_application_ir};
+pub use application_ir::{
+    NativeApplicationError, ObjectFault, ObjectStep, prepare_native_application_ir,
+};
 // Both native instruction selectors consume terminal TIR through this walker.
 #[cfg(any(feature = "native-backend", feature = "llvm"))]
 pub(crate) mod codegen_ssa;
@@ -75,16 +77,16 @@ pub use crate::ir::{
     BackendIrDocument, FunctionIR, ModuleRegistryIR, OpIR, PgoProfileIR, SimpleIR,
     validate_simple_ir,
 };
-#[cfg(feature = "jit")]
-pub use crate::native_backend::{
-    AssemblyError, JIT_FAILURE_STATUS, JitCompileError, JitEntryPoints, JitProgram,
-    JitSymbolLookup, probe_jit_execution,
-};
 #[cfg(feature = "native-backend")]
 pub use crate::native_backend::{
-    CompileOutput, NativeBackendModuleContext, NativePreparedSource, NativeProgramScope,
-    NativeSourceFunction, NativeTerminalArchive, NativeTerminalObject, PreparedJitApplication,
-    SimpleBackend, TerminalObjectRow,
+    AssemblyError, BodyFault, CompileOutput, EmitPhases, JoinError, NativeBackendModuleContext,
+    NativePreparedSource, NativeProgramScope, NativeSourceFunction, NativeTerminalArchive,
+    NativeTerminalObject, PreparedJitApplication, SimpleBackend, TerminalObjectRow,
+};
+#[cfg(feature = "jit")]
+pub use crate::native_backend::{
+    JIT_FAILURE_STATUS, JitCompileError, JitEntryPoints, JitProgram, JitSymbolLookup,
+    probe_jit_execution,
 };
 pub use crate::passes::{
     apply_profile_order, compute_app_callable_manifest, compute_app_callable_manifest_checked,
@@ -122,6 +124,28 @@ fn registry_initializer_at<'a>(
     row
 }
 
+/// The entry that `row` relocates, from the type that the runtime calls it
+/// through. An object that holds no body of it still declares it exactly.
+#[cfg(any(feature = "native-backend", feature = "llvm"))]
+fn initializer_carriers(
+    row: &molt_ir::ir::ModuleRegistryRowIR,
+) -> molt_ir::linkage_abi::EntryCarriers<'static> {
+    use molt_codegen_abi::module_registry::{ExtensionEntry, InitializerEntry, ModuleBodyEntry};
+    use molt_ir::{linkage_abi::EntryCarriers, tir::types::TirType};
+    fn of<E: InitializerEntry>() -> EntryCarriers<'static> {
+        static BOXED: [TirType; 2] = [TirType::DynBox, TirType::DynBox];
+        EntryCarriers {
+            params: &BOXED[..E::OPERANDS],
+            result: E::RESULT.then_some(&BOXED[0]),
+        }
+    }
+    if row.extension {
+        of::<ExtensionEntry>()
+    } else {
+        of::<ModuleBodyEntry>()
+    }
+}
+
 #[cfg(any(feature = "native-backend", feature = "llvm"))]
 pub(crate) fn env_setting(
     environment: &backend_environment::BackendEnvironment,
@@ -140,21 +164,14 @@ pub(crate) fn env_setting(
 pub(crate) fn native_codegen_portable(
     environment: &backend_environment::BackendEnvironment,
 ) -> bool {
-    try_native_codegen_portable(environment).unwrap_or_else(|error| panic!("{error}"))
-}
-
-#[cfg(any(feature = "native-backend", feature = "llvm"))]
-pub(crate) fn try_native_codegen_portable(
-    environment: &backend_environment::BackendEnvironment,
-) -> Result<bool, String> {
     let setting = env_setting(environment, backend_environment::BackendEnv::MOLT_PORTABLE)
         .map(|value| value.to_ascii_lowercase());
     match setting.as_deref() {
-        None | Some("1") | Some("true") => Ok(true),
-        Some("0") | Some("false") => Ok(false),
-        Some(value) => Err(format!(
-            "invalid MOLT_PORTABLE={value:?}; expected 0/1 or false/true"
-        )),
+        None | Some("1") | Some("true") => true,
+        Some("0") | Some("false") => false,
+        Some(value) => {
+            panic!("invalid MOLT_PORTABLE={value:?}; expected 0/1 or false/true")
+        }
     }
 }
 

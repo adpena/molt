@@ -19,16 +19,27 @@ use backend_process::*;
 use fact_graph_emit::{FactGraphEmitRequest, emit_fact_graph_for_ir};
 
 fn main() -> io::Result<()> {
+    let args: Vec<String> = env::args().collect();
+    // The caller of a build reads one reply for each fault, this one included.
+    let start = |error: io::Error| {
+        if args.get(1).map(String::as_str) == Some("--build") {
+            std::process::exit(fail_build(&error).status());
+        }
+        if args.get(1).map(String::as_str) == Some("--library") {
+            eprintln!("{error}");
+            std::process::exit(Ended::Fault.status());
+        }
+        error
+    };
     // TIR optimization is mandatory. Invalid roundtrips are fatal compiler
     // bugs and must be debugged through dumps/verifier evidence, not by
     // bypassing typed IR.
     let environment = std::sync::Arc::new(
         BackendEnvironment::capture()
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?,
+            .map_err(|error| start(io::Error::new(io::ErrorKind::InvalidInput, error)))?,
     );
     install_process_memory_guard(&environment);
 
-    let args: Vec<String> = env::args().collect();
     if args.get(1).map(String::as_str) == Some("--scan-native-artifact-facts") {
         return native_artifact_facts::emit_cli(&args[2..]);
     }
@@ -63,7 +74,7 @@ fn main() -> io::Result<()> {
             "molt-backend was built without native codegen identity support",
         ));
     }
-    match BackendCommand::parse(args.get(1..).unwrap_or_default())? {
+    match BackendCommand::parse(args.get(1..).unwrap_or_default()).map_err(start)? {
         BackendCommand::Features => {
             let features: &[&str] = &[
                 #[cfg(feature = "native-backend")]
@@ -73,6 +84,18 @@ fn main() -> io::Result<()> {
             Ok(())
         }
         BackendCommand::Corpus => run_corpus(&environment),
+        BackendCommand::Build => {
+            // SAFETY: this command creates its sole compiler owner at process entry.
+            let resources =
+                unsafe { BackendResources::at_process_entry(Default::default(), environment) };
+            std::process::exit(run_build(resources).status())
+        }
+        BackendCommand::Library => {
+            // SAFETY: this command creates its sole compiler owner at process entry.
+            let resources =
+                unsafe { BackendResources::at_process_entry(Default::default(), environment) };
+            std::process::exit(run_library(resources).status())
+        }
         BackendCommand::Image(input) => {
             // SAFETY: this command creates its sole compiler owner at process entry.
             let resources =
@@ -194,8 +217,10 @@ fn compile_ir_document(
     }
     let emission = BackendTargetEmitRequest {
         document,
+        callables: None,
         output_path: request.output_path,
         target: request.target,
+        final_program: Default::default(),
     };
     let emitted = emit_backend_target(emission, &resources)?;
     if let Some((path, input)) = capture {

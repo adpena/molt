@@ -1219,13 +1219,12 @@ fn capi_dictionary_transport_does_not_rehash_subclass_keys_but_vector_constructi
         let namespace_bits = MoltObject::from_ptr(namespace).bits();
         let class_name = MoltObject::from_ptr(alloc_string(py, b"IngressName")).bits();
         let builtins = crate::builtin_classes(py);
-        let class = crate::builtins::types::molt_type_new_attached_body(
+        let class = crate::test_support::new_class(
             py,
             builtins.type_obj,
             class_name,
-            builtins.str,
+            &[builtins.str],
             namespace_bits,
-            MoltObject::none().bits(),
         );
         assert!(!crate::exception_pending(py));
         let keys = [b"first".as_slice(), b"second".as_slice()].map(|text| {
@@ -1322,13 +1321,12 @@ fn capi_dictionary_transport_does_not_rehash_subclass_keys_but_vector_constructi
         ))
         .bits();
         let callable_name = MoltObject::from_ptr(alloc_string(py, b"NonVectorCallable")).bits();
-        let callable_class = crate::builtins::types::molt_type_new_attached_body(
+        let callable_class = crate::test_support::new_class(
             py,
             builtins.type_obj,
             callable_name,
-            builtins.object,
+            &[builtins.object],
             callable_namespace,
-            MoltObject::none().bits(),
         );
         assert!(!crate::exception_pending(py));
         let callable_instance = crate::call::class_init::alloc_instance_for_class(
@@ -1659,13 +1657,12 @@ fn constructor_phases_preserve_original_mapping_and_observe_new_mutation() {
         .bits();
         let name = MoltObject::from_ptr(alloc_string(py, b"MappingConstructor")).bits();
         let builtins = crate::builtin_classes(py);
-        let class = crate::builtins::types::molt_type_new_attached_body(
+        let class = crate::test_support::new_class(
             py,
             builtins.type_obj,
             name,
-            builtins.object,
+            &[builtins.object],
             namespace,
-            MoltObject::none().bits(),
         );
         // The real metaclass, rather than a helper-only target, owns type_call.
         assert!(!crate::exception_pending(py));
@@ -2017,7 +2014,6 @@ fn capi_method_constructor_reuses_runtime_owner_and_preserves_explicit_binding()
         let function_bits = GLOBAL_BRIDGE
             .managed_handle_for_pyobj(function.as_ptr())
             .unwrap();
-        let cls = crate::builtins::types::method_class(py);
         for (func, receiver) in [
             (function_bits, MoltObject::none().bits()),
             (
@@ -2025,9 +2021,7 @@ fn capi_method_constructor_reuses_runtime_owner_and_preserves_explicit_binding()
                 MoltObject::from_int(2).bits(),
             ),
         ] {
-            let rejected = crate::builtins::types::molt_types_method_new_attached_body(
-                py, cls, func, receiver,
-            );
+            let rejected = crate::builtins::types::explicit_method(py, func, receiver);
             assert!(crate::exception_pending(py));
             dec_ref_bits(py, rejected);
             crate::clear_exception(py);
@@ -2035,12 +2029,8 @@ fn capi_method_constructor_reuses_runtime_owner_and_preserves_explicit_binding()
         let inner_bits = GLOBAL_BRIDGE
             .managed_handle_for_pyobj(inner.as_ptr())
             .unwrap();
-        let explicit = crate::builtins::types::molt_types_method_new_attached_body(
-            py,
-            cls,
-            inner_bits,
-            MoltObject::from_int(2).bits(),
-        );
+        let explicit =
+            crate::builtins::types::explicit_method(py, inner_bits, MoltObject::from_int(2).bits());
         assert!(!crate::exception_pending(py));
         assert_eq!(
             crate::bound_method_func_bits(MoltObject::from_bits(explicit).as_ptr().unwrap()),

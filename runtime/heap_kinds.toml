@@ -1347,3 +1347,35 @@ family = "types"
 resource_slot0 = "none"
 class_fields = true
 object_new = false
+
+[[object_shape]]
+name = "TYPES_TEMPLATE"
+id = 130
+family = "types"
+resource_slot0 = "none"
+class_fields = true
+object_new = false
+
+[[object_shape]]
+name = "TYPES_INTERPOLATION"
+id = 131
+family = "types"
+resource_slot0 = "none"
+class_fields = true
+object_new = false
+
+[[object_shape]]
+name = "TYPES_TEMPLATE_ITERATOR"
+id = 132
+family = "types"
+resource_slot0 = "none"
+class_fields = true
+object_new = false
+
+[[object_shape]]
+name = "TYPES_TOKENIZER_ITERATOR"
+id = 133
+family = "types"
+resource_slot0 = "none"
+class_fields = false
+object_new = false

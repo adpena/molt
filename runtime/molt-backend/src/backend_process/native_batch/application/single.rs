@@ -3,6 +3,7 @@ use std::io;
 use std::path::Path;
 
 use molt_backend::SimpleIR;
+use molt_ir::runtime_callable_symbols::RuntimeCallableSymbols;
 
 use super::super::NativeApplicationArtifactOptions;
 
@@ -23,11 +24,15 @@ pub(crate) fn compile_native_application_object_to_path(
     backend.app_callable_manifest = options.app_callable_manifest.take();
     backend.module_registry = options.module_registry.take();
     backend.code_slots = Some(options.code_slots);
+    backend.final_program = std::mem::take(&mut options.final_program);
     if let Some(module_context) = options.module_context.take() {
         backend.set_module_context(module_context);
     }
-    let (obj_output, standalone_key) = backend.compile_standalone(ir)?;
-    let artifact = EmittedArtifact::write_object(output_path, obj_output, standalone_key)?;
+    // Emission has no refusal for a runtime that the request does not admit.
+    RuntimeCallableSymbols::try_capture(&backend.environment)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+    let object = backend.compile_checked(ir).map_err(io::Error::other)?;
+    let artifact = EmittedArtifact::write_object(output_path, object)?;
     eprintln!(
         "Successfully compiled to {} ({} functions)",
         output_path.display(),

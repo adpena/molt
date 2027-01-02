@@ -36,6 +36,8 @@ pub(super) enum Pack {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Binding {
     Rejected,
+    /// One or more reachable argument paths still depend on their values.
+    Check(u32),
     Possible,
 }
 
@@ -44,11 +46,14 @@ pub(super) struct Calls {
     delayed: Vec<Call>,
     pub prefixes: IntMap<ImportCursor, u32>,
     bindings: IntMap<(u32, Run), Binding>,
+    /// (name value, level value, earlier paths) per import transaction.
+    checks: Vec<(u32, u32, Binding)>,
 }
 
 impl Calls {
     pub(super) fn bytes(&self) -> usize {
-        self.delayed.capacity() * size_of::<Call>()
+        self.checks.capacity() * size_of::<(u32, u32, Binding)>()
+            + self.delayed.capacity() * size_of::<Call>()
             + self.prefixes.capacity() * (size_of::<(ImportCursor, u32)>() + 1)
             + self.bindings.capacity() * (size_of::<((u32, Run), Binding)>() + 1)
     }
@@ -57,26 +62,75 @@ impl Calls {
         self.delayed[cursor.call as usize]
     }
 
-    /// Only called after the solver settles. A late valid path dominates
-    /// any number of rejected shapes, even when it has no result yet.
-    pub(super) fn rejects(&self, native: u32, arguments: Run) -> bool {
-        self.bindings.get(&(native, arguments)) == Some(&Binding::Rejected)
-    }
-
-    fn record(&mut self, call: Call, binding: Binding) {
-        if let Some(native) = call.native {
-            let old = self
-                .bindings
-                .entry((native, call.arguments))
-                .or_insert(binding);
-            if binding == Binding::Possible {
-                *old = binding;
+    fn record(&mut self, call: Call, operands: Option<(u32, u32)>) {
+        let Some(native) = call.native else { return };
+        let state = self
+            .bindings
+            .entry((native, call.arguments))
+            .or_insert(Binding::Rejected);
+        if *state == Binding::Possible {
+            return;
+        }
+        if let Some((name, level)) = operands {
+            if call.signature.behavior == crate::catalog_generated::ImportBehavior::Dunder {
+                let index = u32::try_from(self.checks.len()).expect("import operand path");
+                self.checks.push((name, level, *state));
+                *state = Binding::Check(index);
+            } else {
+                *state = Binding::Possible;
             }
         }
     }
 }
 
 impl Solver<'_> {
+    pub(super) fn import_level(&self, object: u32) -> Option<u32> {
+        if self.kind[object as usize] == Kind::Constant
+            && let Scalar::Int(PyInt::Small(level)) = self.literal(self.a[object as usize])
+        {
+            u32::try_from(*level).ok()
+        } else {
+            None
+        }
+    }
+
+    /// Decide only at quiescence. Another expansion can supply a different
+    /// name, or make an empty tail relative to a nonempty package.
+    pub(super) fn rejects_import(&self, native: u32, arguments: Run) -> bool {
+        let Some(mut state) = self
+            .import_calls
+            .bindings
+            .get(&(native, arguments))
+            .copied()
+        else {
+            return false;
+        };
+        while let Binding::Check(index) = state {
+            let (name, level, earlier) = self.import_calls.checks[index as usize];
+            if self.nothing(name)
+                || !self
+                    .sets
+                    .full(self.root(name))
+                    .objects()
+                    .all(|object| self.all_text(object, |text| text.as_utf8() == Some("")))
+            {
+                return false;
+            }
+            if level != NONE
+                && (self.nothing(level)
+                    || !self
+                        .sets
+                        .full(self.root(level))
+                        .objects()
+                        .all(|object| self.import_level(object) == Some(0)))
+            {
+                return false;
+            }
+            state = earlier;
+        }
+        state == Binding::Rejected
+    }
+
     /// Project package facts separately for each Globals operand. On the
     /// fallback through __name__, a package's __path__ makes its own name
     /// an anchor. A path in another dictionary must not supply that proof.
@@ -186,7 +240,7 @@ impl Solver<'_> {
     }
 
     fn reject_import(&mut self, call: Call) {
-        self.import_calls.record(call, Binding::Rejected);
+        self.import_calls.record(call, None);
         self.open(self.raised);
     }
 
@@ -368,7 +422,6 @@ impl Solver<'_> {
         if slots[..signature.minimum_arguments].contains(&NONE) {
             return self.reject_import(call);
         }
-        self.import_calls.record(call, Binding::Possible);
         let role = |wanted| {
             signature
                 .argument_roles
@@ -387,6 +440,7 @@ impl Solver<'_> {
         }
         let fromlist = role(ImportArgumentRole::Fromlist);
         let level = role(ImportArgumentRole::Level);
+        self.import_calls.record(call, Some((name, level)));
         if level != NONE {
             let globals = role(ImportArgumentRole::Globals);
             self.watch(

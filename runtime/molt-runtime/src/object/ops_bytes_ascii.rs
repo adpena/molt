@@ -5,6 +5,8 @@ use super::super::ops::{
 };
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 
 pub(crate) fn molt_bytes_upper_attached_body(_py: &crate::PyToken<'_>, hay_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
@@ -318,7 +320,7 @@ fn bytes_fill_byte_from_bits(_py: &PyToken<'_>, fill_bits: u64, method: &str) ->
     let Some(fill_ptr) = fill_obj.as_ptr() else {
         let msg = format!(
             "{method}() argument 2 must be a byte string of length 1, not {}",
-            type_name(_py, fill_obj)
+            object_type_name(_py, TypeNameForm::BadArgument, fill_obj.bits())
         );
         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
     };
@@ -327,7 +329,7 @@ fn bytes_fill_byte_from_bits(_py: &PyToken<'_>, fill_bits: u64, method: &str) ->
         if type_id != TYPE_ID_BYTES && type_id != TYPE_ID_BYTEARRAY {
             let msg = format!(
                 "{method}() argument 2 must be a byte string of length 1, not {}",
-                type_name(_py, fill_obj)
+                object_type_name(_py, TypeNameForm::BadArgument, fill_obj.bits())
             );
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
         }
@@ -338,13 +340,13 @@ fn bytes_fill_byte_from_bits(_py: &PyToken<'_>, fill_bits: u64, method: &str) ->
             let msg = if crate::object::ops_sys::runtime_target_at_least(_py, 3, 14) {
                 format!(
                     "{method}(): argument 2 must be a byte string of length 1, not a {} object of length {}",
-                    type_name(_py, fill_obj),
+                    object_type_name(_py, TypeNameForm::BadArgument, fill_obj.bits()),
                     fill_slice.len()
                 )
             } else {
                 format!(
                     "{method}() argument 2 must be a byte string of length 1, not {}",
-                    type_name(_py, fill_obj)
+                    object_type_name(_py, TypeNameForm::BadArgument, fill_obj.bits())
                 )
             };
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
@@ -512,7 +514,7 @@ fn bytes_remove_affix_impl(
     let Some(affix_ptr) = affix.as_ptr() else {
         let msg = format!(
             "a bytes-like object is required, not '{}'",
-            type_name(_py, affix)
+            object_type_name(_py, TypeNameForm::TpName100, affix.bits())
         );
         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
     };
@@ -523,7 +525,7 @@ fn bytes_remove_affix_impl(
         let affix_bytes_guard = match bytes_like_arg_or_type_error(_py, affix_ptr, || {
             format!(
                 "a bytes-like object is required, not '{}'",
-                type_name(_py, affix)
+                object_type_name(_py, TypeNameForm::TpName100, affix.bits())
             )
         }) {
             Ok(slice) => slice,

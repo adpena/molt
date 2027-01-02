@@ -2451,6 +2451,9 @@ _CHECKOUT_ROOT_CALLS = frozenset({"_repo_root", "repo_root", "compiler_source_ro
 # Keyed by (path, unparsed base expression). Each entry must still match a
 # site, so a removed site retires its exception.
 _SCRATCH_AUTHORITY_EXCEPTIONS: dict[tuple[str, str], str] = {
+    ("tools/compat/image_route.py", "out_dir"): (
+        "one built case's own output root, already under scratch"
+    ),
     ("tools/proof_queue_pkg/runner.py", "logs_root"): (
         "the proof queue's own per-run log root"
     ),

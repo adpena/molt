@@ -53,19 +53,14 @@ impl OwnerSession {
         &mut self,
         request: &wire::ProgramRevisionRequest,
         bind: impl FnOnce(&mut dyn ImageSearch, &[String]) -> Result<T, String>,
-    ) -> Result<T, String> {
+    ) -> Result<Admission<T>, String> {
         let input = request
             .filesystem
             .as_ref()
             .ok_or("an image needs filesystem inputs")?;
         let target =
             TargetMinor::from_minor(request.target_minor).ok_or("unsupported discovery target")?;
-        match self.admit_filesystem(request, input, target, Consume::Image(Box::new(bind)))? {
-            Admission::Held(image) => Ok(image),
-            Admission::Providers(_) => Err("an image requires a source entry".into()),
-            Admission::Rejected(row) => Err(format!("rejected image entry: {row:?}")),
-            Admission::NeedsAssessment(rows) => Err(format!("unassessed image sources: {rows:?}")),
-        }
+        self.admit_filesystem(request, input, target, Consume::Image(Box::new(bind)))
     }
 
     pub(super) fn prepare_filesystem<T>(
@@ -119,7 +114,7 @@ impl OwnerSession {
                 ));
             }
         }
-        let mut search = SearchPlan::new(roots.paths(&input.search)?);
+        let mut search = SearchPlan::new(roots.search_roots(&input.search)?);
         if let Some(policy) = &input.sdk_search {
             let root = roots
                 .stdlib()
@@ -135,7 +130,7 @@ impl OwnerSession {
                 search.withhold_packages(absent.iter().map(|root| package.join(root)));
             }
             search
-                .alias_package(&alias.package, directory.to_path_buf())
+                .alias_package(&alias.package, roots.search_root(alias.root)?)
                 .map_err(|error| error.to_string())?;
         }
         let admission = SourceAdmissionPolicy::from_input(&roots, input, target, &mut search)?;
@@ -188,17 +183,17 @@ impl OwnerSession {
                         continue;
                     }
                     Some(FixedProvider::PolicyExcluded) => None,
-                    Some(FixedProvider::NativeArtifact { digest, .. }) => {
-                        Some(native_location(*digest))
-                    }
+                    Some(FixedProvider::NativeArtifact { body, .. }) => Some(body.location()),
                     None => match plan.resolve(name).map_err(|error| error.to_string())? {
-                        FilesystemProvider::Source { file, is_package } => {
-                            Some(roots.source_location(&file, is_package)?)
-                        }
+                        FilesystemProvider::Source {
+                            file, is_package, ..
+                        } => Some(roots.source_location(&file, is_package)?),
                         FilesystemProvider::Namespace(portions) => {
+                            let portions: Vec<_> =
+                                portions.into_iter().map(|root| root.path).collect();
                             Some(roots.namespace_location(&portions)?)
                         }
-                        FilesystemProvider::Absent => None,
+                        FilesystemProvider::Extension(_) | FilesystemProvider::Absent => None,
                     },
                 };
                 let (module, refusal) = if let Some(location) = location {
@@ -237,6 +232,12 @@ impl OwnerSession {
                 },
             )));
         }
+        if let Some(row) = input.selectors.iter().find(|row| {
+            row.kind == wire::ProgramEntrySelectorKind::Module
+                && ModuleName::new(&row.value).is_none()
+        }) {
+            return Ok(Admission::NoEntry(EntryGap::no_name(row)));
+        }
         let selectors = input
             .selectors
             .iter()
@@ -255,8 +256,6 @@ impl OwnerSession {
         }
         let machinery = module_names(&input.machinery_roots)?;
         let machinery_implementation = module_names(&input.machinery_implementation)?;
-        let normal_none_intrinsics =
-            super::super::normal_none_intrinsics(&input.normal_none_intrinsics)?;
         // The driver's diagnostic authority answers each rejected generation
         // it was shown. An unanswered rejection is returned, not guessed.
         let mut assessments = Vec::with_capacity(input.assessments.len());
@@ -275,6 +274,14 @@ impl OwnerSession {
         let mut undiagnosed = Vec::new();
         let base = self.filesystem.admitted.clone();
         let image = matches!(consumer, Consume::Image(_));
+        let toolchain = image.then(|| ToolchainPaths {
+            stdlib: root,
+            upstream: admission.upstream.as_ref().map(|held| held.lib.as_path()),
+            package: input
+                .sdk_search
+                .as_ref()
+                .map(|policy| &*policy.toolchain_package),
+        });
         let native = &admission.native;
         let revision = FilesystemRevisionRequest {
             operation: request.operation,
@@ -301,9 +308,6 @@ impl OwnerSession {
         };
         let source_policy =
             |name: &str, path: &Path, _: bool| -> Result<Option<SourceBinding>, String> {
-                if image {
-                    native.require_image_source(name)?;
-                }
                 let (support_roots, pinned) = match native.binding(name, path)? {
                     native_support::NativeBinding::Ordinary => (Vec::new(), None),
                     native_support::NativeBinding::Support { digest, roots } => {
@@ -312,14 +316,13 @@ impl OwnerSession {
                     native_support::NativeBinding::Excluded => return Ok(None),
                 };
                 Ok(Some(SourceBinding {
-                    logical_filename: None,
+                    logical_filename: toolchain.as_ref().and_then(|paths| paths.logical(path)),
                     support_roots,
                     pinned,
                     analysis: SourceAnalysis {
                         context: Some(name.to_owned()),
                         canonical_imports: input.canonical_imports,
                         native_class_preparation: true,
-                        normal_none_intrinsics,
                     },
                 }))
             };
@@ -366,20 +369,22 @@ impl OwnerSession {
             Ok(answer) => answer,
             Err(DiscoveryError::RejectedEntry {
                 name,
+                owner,
                 capture,
                 diagnostic,
                 ..
             }) => {
-                return Ok(Admission::Rejected(Box::new(refused_row(
-                    &name,
-                    &capture,
-                    &diagnostic,
-                )?)));
+                let row = refused_row(&name, &capture, &diagnostic)?;
+                return Ok(Admission::Rejected(Box::new(row), owner));
             }
-            Err(DiscoveryError::Input(_)) if !undiagnosed.is_empty() => {
+            Err(DiscoveryError::Input(_)) if !image && !undiagnosed.is_empty() => {
                 return Ok(Admission::NeedsAssessment(undiagnosed));
             }
             Err(DiscoveryError::Input(message)) => return Err(message),
+            Err(DiscoveryError::NoEntry(gap)) => return Ok(Admission::NoEntry(gap)),
+            Err(DiscoveryError::Unprovided { module, gap }) => {
+                return Ok(Admission::Unprovided { module, gap });
+            }
         };
         Ok(match graph {
             Some(sources) => self.hold_graph(
@@ -445,8 +450,10 @@ impl OwnerSession {
                 (selection, Some(plan))
             }
             Admission::Providers(selection) => (*selection, None),
-            Admission::Rejected(entry) => diagnostic(Some(*entry), Vec::new()),
+            Admission::Rejected(entry, _) => diagnostic(Some(*entry), Vec::new()),
             Admission::NeedsAssessment(rows) => diagnostic(None, rows),
+            Admission::NoEntry(gap) => return Err(gap.to_string()),
+            Admission::Unprovided { module, gap } => return Err(gap.text(&module)),
         };
         Ok(wire::ProgramRevisionResponse {
             revision: request.revision,

@@ -2,6 +2,7 @@
 //! Admission is physical; explicit base slots never redispatch subclass methods.
 
 use crate::BuiltinExc;
+use crate::builtins::type_names::object_type_name;
 use crate::*;
 use molt_cpython_abi::abi_types::{BinaryFunc, ObjObjProc, PyObject, PyTuple_Type, SsizeArgFunc};
 use molt_cpython_abi::api::{errors, refcount::ProtectedPyObject, sequences};
@@ -135,7 +136,7 @@ impl<'a, 'py> TupleStorage<'a, 'py> {
                 &format!(
                     "descriptor '{}' requires a 'tuple' object but received a '{}'",
                     method.as_str(),
-                    type_name(py, obj_from_bits(bits)),
+                    object_type_name(py, TypeNameForm::TpName100, bits),
                 ),
             )
         })

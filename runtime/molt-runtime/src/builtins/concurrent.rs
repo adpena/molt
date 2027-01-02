@@ -2237,7 +2237,14 @@ mod tests {
                 let error = molt_exception_last_pending_attached_body(py);
                 let original = LIMIT_ERROR.swap(0, Ordering::AcqRel);
                 assert_eq!(error, original);
-                assert_eq!(class_name_for_error(type_of_bits(py, error)), "LookupError");
+                assert_eq!(
+                    crate::builtins::type_names::object_type_name(
+                        py,
+                        crate::TypeNameForm::TpName,
+                        error
+                    ),
+                    "LookupError"
+                );
                 clear_exception(py);
                 dec_ref_bits(py, error);
                 dec_ref_bits(py, original);
@@ -2561,7 +2568,10 @@ mod tests {
     fn assert_pending_class(py: &PyToken<'_>, name: &str) {
         assert!(exception_pending(py));
         let error = molt_exception_last_pending_attached_body(py);
-        assert_eq!(class_name_for_error(type_of_bits(py, error)), name);
+        assert_eq!(
+            crate::builtins::type_names::object_type_name(py, crate::TypeNameForm::TpName, error),
+            name
+        );
         clear_exception(py);
         dec_ref_bits(py, error);
     }

@@ -151,7 +151,8 @@ function into a `cranelift_module::Module`; only the module that owns the code d
    first-call compiler relocates the body. A missing provider is named in the diagnostic.
    The ABI witness
    (`molt_generated_object_abi_<fingerprint>_<mode>`) is an import like any other, so a
-   runtime built for the other execution mode is refused.
+   runtime built for the other execution mode is refused. `molt-codegen-abi` computes the
+   name; no tracked file stores the fingerprint.
 
    The image is linked once per runtime generation from the exact AOT archive
    (`-force_load`, no dead stripping; `molt_isolate_bootstrap` stays undefined and binds
@@ -635,8 +636,8 @@ compiled stdlib as development AOT.
   thread id of a Rust panic), whatever the file's CPython law; and a build that succeeds
   for one twin must succeed for the other. A divergence between any two backends fails
   the file whatever its `expect_fail` says. An expected failure passes only when every
-  backend ends exactly the way the file pins (`expect_molt_returncode` and
-  `expect_molt_stdout_sha256`); any other ending fails it, and exact twins require the
+  backend ends exactly the way the file pins (`expect_molt_returncode`,
+  `expect_molt_stdout_sha256` and `expect_molt_error`); any other ending fails it, and exact twins require the
   pin, so two tiers that fail the same new way never read as the known gap. The CPython oracle applies as today. The JIT
   tier compiles when it runs, so a run that leaves no start receipt counts as its failed
   build; a timeout or guard failure counts as unknown, not as a divergence. The twins

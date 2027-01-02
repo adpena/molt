@@ -1,0 +1,24 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "builtins.str_iterator",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Objects/clinic/unicodeobject.c.h": "35818ca5610932536030f2bd38a3d0dd71d8e905", "Objects/unicodeobject.c": "5accbd6d1ddcbb4e314e4234e865d66651a8bec9"},
+   "functions": {
+    "__length_hint__": [{"convention": "no_arguments"}],
+    "__reduce__": [{"convention": "no_arguments"}],
+    "__setstate__": [{"convention": "one_object"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Objects/clinic/unicodeobject.c.h": "d0753b38843fccf3b5a0134cb0c9146208caa42e", "Objects/unicodeobject.c": "df7e4e28bbc25ad78caba2b336b6151f25b65442"},
+   "functions": {
+    "__length_hint__": [{"convention": "no_arguments"}],
+    "__reduce__": [{"convention": "no_arguments"}],
+    "__setstate__": [{"convention": "one_object"}]
+   }
+  }
+ }
+}

@@ -8,7 +8,6 @@ use crate::PyToken;
 use crate::async_rt::sockets::socket_runtime_state_clear;
 use crate::builtins::attr::clear_attr_tls_caches;
 use crate::builtins::attributes::attributes_clear_runtime_state;
-use crate::builtins::codecs_ext::codecs_clear_error_handlers;
 use crate::builtins::concurrent::concurrent_clear_runtime_state;
 use crate::builtins::contextvars::clear_thread_context;
 use crate::builtins::exceptions::{
@@ -45,9 +44,9 @@ use crate::{
     TASK_RAISE_ACTIVE, TYPE_ID_DICT, TYPE_ID_FILE_HANDLE, TYPE_ID_MODULE, alloc_string,
     builtin_classes_retire_identities, builtin_classes_shutdown, call_callable0, clear_exception,
     clear_exception_type_cache, clear_thread_exception_for_teardown, dec_ref_bits,
-    default_cancel_tokens, dict_clear_in_place_shutdown, dict_get_in_place, exception_pending,
-    exceptions_clear_runtime_state, inc_ref_bits, module_dict_bits, molt_file_flush_attached_body,
-    obj_from_bits, object_type_id, reset_ptr_registry, runtime_state,
+    default_cancel_tokens, dict_get_in_place, exception_pending, exceptions_clear_runtime_state,
+    inc_ref_bits, module_dict_bits, molt_file_flush_attached_body, obj_from_bits, object_type_id,
+    reset_ptr_registry, runtime_state,
 };
 use std::sync::atomic::Ordering as AtomicOrdering;
 
@@ -172,6 +171,51 @@ pub(crate) fn runtime_teardown_for_process_exit(_py: &PyToken<'_>, state: &Runti
     runtime_teardown_inner(_py, state, RuntimeTeardownMode::ProcessExit);
 }
 
+fn write_exit_reports(_py: &PyToken<'_>) {
+    crate::object::ops::profile_dump_with_gil(_py);
+    #[cfg(feature = "call-census")]
+    molt_runtime_core::call_census::write_report();
+    #[cfg(all(
+        feature = "pc-sampler",
+        any(
+            all(target_os = "macos", target_arch = "aarch64"),
+            all(target_os = "linux", target_arch = "x86_64")
+        )
+    ))]
+    crate::state::pc_sampler::write_report();
+}
+
+/// The end of a program that leaves threads behind: CPython's `Py_FinalizeEx`
+/// from the pending calls to the last flush. Those threads keep references into
+/// this heap, so nothing retires, and the process exit ends them. The caller
+/// must hold the GIL from here to that exit, so that no thread runs Python after
+/// the flush (HF-1506).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn finish_process_with_live_threads(_py: &PyToken<'_>, state: &RuntimeState) {
+    crate::gil_assert();
+    trace_shutdown("live_threads_remain");
+    shutdown_started_runtime_workers(_py, state);
+    write_exit_reports(_py);
+    finish_pending_calls_for_teardown(_py);
+    loop {
+        crate::builtins::atexit::atexit_run_exitfuncs_teardown(_py);
+        // From CPython 3.15 the program also waits for a thread that an exit
+        // callback started, and runs the callbacks that such a thread left.
+        if !crate::object::ops_sys::runtime_target_at_least(_py, 3, 15)
+            || (crate::concurrency::isolates::live_non_daemon_threads(_py).is_empty()
+                && !crate::builtins::atexit::atexit_has_callbacks(_py))
+        {
+            break;
+        }
+        crate::concurrency::isolates::shut_down_threading(_py);
+    }
+    state.close_thread_borrow_admission();
+    state
+        .interpreter_finalizing
+        .store(true, AtomicOrdering::Release);
+    flush_stdio_handles(_py, state);
+}
+
 fn shutdown_started_runtime_workers(_py: &PyToken<'_>, state: &RuntimeState) {
     // Only inspect published owners: teardown must never initialize a service.
     let scheduler = state.scheduler.get();
@@ -291,17 +335,7 @@ fn runtime_teardown_inner(_py: &PyToken<'_>, state: &RuntimeState, mode: Runtime
     trace_shutdown("drain_process_registry");
     state.process_registry.drain_for_teardown(_py);
     if mode == RuntimeTeardownMode::ProcessExit {
-        crate::object::ops::profile_dump_with_gil(_py);
-        #[cfg(feature = "call-census")]
-        molt_runtime_core::call_census::write_report();
-        #[cfg(all(
-            feature = "pc-sampler",
-            any(
-                all(target_os = "macos", target_arch = "aarch64"),
-                all(target_os = "linux", target_arch = "x86_64")
-            )
-        ))]
-        crate::state::pc_sampler::write_report();
+        write_exit_reports(_py);
         // Pre-teardown peak-live canary, not the post-teardown true-leak gauge.
         crate::object::ops::assert_no_leak_at_exit(_py);
     }
@@ -494,6 +528,9 @@ fn clear_teardown_owners<'py>(
     let mut changed = retirement.include(py, runtime_class_roots(py, state));
     changed |= clear_runtime_callback_roots(py, state, modules);
     if let Some(origin) = class_origin {
+        // Every module has ended, so no warning of the program is left. The
+        // filters can own its classes, which end next.
+        changed |= state.warnings.clear(py);
         changed |= retirement.clear_contents(py, origin);
     }
     changed |= clear_thread_local_state(py);
@@ -581,7 +618,7 @@ fn clear_runtime_callback_roots(
     changed |= crate::object::gc::gc_clear_api_roots(py);
     changed |= platform_clear_runtime_state(py, state);
     changed |= io_clear_runtime_state(py, state);
-    changed |= codecs_clear_error_handlers(py, state);
+    changed |= state.codecs.clear(py);
     changed |= crate::builtins::exceptions::memory_error::clear_shutdown_fields(py);
     changed |= exceptions_clear_runtime_state(py, state);
     changed |= drain_dynamic_exception_type_cache(py, state);

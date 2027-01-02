@@ -1,3 +1,4 @@
+# MOLT_META: packages=flask
 import flask
 
 print("flask", flask.__version__)

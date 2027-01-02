@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::{full_name_from, object_type_name};
 
 fn pickle_lookup_extension_code(
     _py: &crate::PyToken<'_>,
@@ -661,7 +663,7 @@ fn pickle_reduce_shape_error(_py: &crate::PyToken<'_>, reduce_bits: u64) -> u64 
     let message = if crate::object::ops_sys::runtime_target_at_least(_py, 3, 14) {
         format!(
             "__reduce__ must return a string or tuple, not {}",
-            type_name(_py, obj_from_bits(reduce_bits))
+            object_type_name(_py, TypeNameForm::FullName, reduce_bits)
         )
     } else {
         "__reduce__ must return a string or tuple".to_string()
@@ -699,7 +701,7 @@ fn pickle_dump_reduce_value(
         );
         dec_ref_bits(_py, module_bits);
         emitted?;
-        let _ = pickle_memo_store_if_absent(state, obj_bits);
+        let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
         return Ok(());
     }
     if reduce_type != TYPE_ID_TUPLE {
@@ -722,7 +724,7 @@ fn pickle_dump_reduce_value(
         let message = if named {
             format!(
                 "{position} item of the tuple returned by __reduce__ must be {requirement}, not {}",
-                type_name(_py, obj_from_bits(value))
+                object_type_name(_py, TypeNameForm::FullName, value)
             )
         } else {
             format!("{position} item of the tuple returned by __reduce__ must be {requirement}")
@@ -748,7 +750,8 @@ fn pickle_dump_reduce_value(
             let valid = unsafe { crate::is_iterator_bits(_py, iterator) }
                 .map_err(|_| MoltObject::none().bits())?;
             if !valid {
-                let value_type = type_name(_py, obj_from_bits(iterator));
+                let value_type =
+                    object_type_name(_py, full_name_from(_py, 14, TypeNameForm::TpName), iterator);
                 let word = if named { "item" } else { "element" };
                 let msg = format!(
                     "{position} {word} of the tuple returned by __reduce__ must be an iterator, not {value_type}"
@@ -760,7 +763,11 @@ fn pickle_dump_reduce_value(
     if fields.len() >= 6 && !obj_from_bits(fields[5]).is_none() {
         let setter_check = molt_is_callable_attached_body(_py, fields[5]);
         if !is_truthy(_py, obj_from_bits(setter_check)) {
-            let value_type = type_name(_py, obj_from_bits(fields[5]));
+            let value_type = object_type_name(
+                _py,
+                full_name_from(_py, 14, TypeNameForm::TpName),
+                fields[5],
+            );
             let msg = if named {
                 format!(
                     "sixth item of the tuple returned by __reduce__ must be callable, not {value_type}"
@@ -777,7 +784,7 @@ fn pickle_dump_reduce_value(
     pickle_dump_obj_binary(_py, state, args_bits, true)?;
     state.push(PICKLE_OP_REDUCE);
     if let Some(bits) = obj_bits {
-        let _ = pickle_memo_store_if_absent(state, bits);
+        let _ = pickle_memo_store_if_absent(_py, state, bits);
     }
     let state_bits = if fields.len() >= 3 {
         Some(fields[2])
@@ -1009,7 +1016,7 @@ fn pickle_dump_default_instance(
             state.push(PICKLE_OP_NEWOBJ);
         }
 
-        let _ = pickle_memo_store_if_absent(state, obj_bits);
+        let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
         if let Some(state_bits) = pickle_default_instance_state(_py, obj_bits, ptr)? {
             if !obj_from_bits(state_bits).is_none() {
                 pickle_dump_obj_binary(_py, state, state_bits, true)?;
@@ -1077,7 +1084,7 @@ pub(crate) fn pickle_dump_obj_binary(
             return Ok(());
         }
         let Some(ptr) = obj.as_ptr() else {
-            let type_name = type_name(_py, obj);
+            let type_name = object_type_name(_py, TypeNameForm::TpName, obj.bits());
             let msg = format!("pickle.dumps: unsupported type: {type_name}");
             return Err(PickleError::Pickling.raise(_py, &msg));
         };
@@ -1095,7 +1102,7 @@ pub(crate) fn pickle_dump_obj_binary(
                 PickleError::Pickling.raise(_py, "pickle.dumps: string conversion failed")
             })?;
             pickle_dump_unicode_binary(_py, state, text.as_str())?;
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             return Ok(());
         }
         if type_id == crate::TYPE_ID_BYTES {
@@ -1112,7 +1119,7 @@ pub(crate) fn pickle_dump_obj_binary(
             } else {
                 pickle_dump_bytes_binary(_py, state, raw)?;
             }
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             return Ok(());
         }
         if type_id == crate::TYPE_ID_BYTEARRAY {
@@ -1120,7 +1127,7 @@ pub(crate) fn pickle_dump_obj_binary(
                 PickleError::Pickling.raise(_py, "pickle.dumps: bytearray conversion failed")
             })?;
             pickle_dump_bytearray_binary(_py, state, raw)?;
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             return Ok(());
         }
         if let Some((payload_bits, readonly)) = pickle_extract_picklebuffer_payload(_py, obj_bits)?
@@ -1147,7 +1154,7 @@ pub(crate) fn pickle_dump_obj_binary(
             if !obj_from_bits(payload_bits).is_none() {
                 dec_ref_bits(_py, payload_bits);
             }
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             return Ok(());
         }
         if type_id == TYPE_ID_TUPLE {
@@ -1181,13 +1188,13 @@ pub(crate) fn pickle_dump_obj_binary(
                     state.push(PICKLE_OP_TUPLE);
                 }
             }
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             return Ok(());
         }
         if type_id == TYPE_ID_LIST && unsafe { crate::object::iterable::builtin_receiver(_py, ptr) }
         {
             state.push(PICKLE_OP_EMPTY_LIST);
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             let Some(values) = (unsafe {
                 crate::object::seq_access::snapshot(_py, ptr, "sequence snapshot allocation failed")
             }) else {
@@ -1211,7 +1218,7 @@ pub(crate) fn pickle_dump_obj_binary(
         }
         if type_id == TYPE_ID_DICT {
             state.push(PICKLE_OP_EMPTY_DICT);
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             let pairs = unsafe {
                 crate::object::ops_dict::dict_snapshot(
                     _py,
@@ -1240,7 +1247,7 @@ pub(crate) fn pickle_dump_obj_binary(
         if type_id == crate::TYPE_ID_SET {
             if state.protocol >= PICKLE_PROTO_4 {
                 state.push(PICKLE_OP_EMPTY_SET);
-                let _ = pickle_memo_store_if_absent(state, obj_bits);
+                let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
                 let values = unsafe { crate::object::ops_set::set_snapshot(_py, ptr) }
                     .ok_or_else(|| MoltObject::none().bits())?;
                 // CPython's save_set: MARK ... ADDITEMS per PICKLE_BATCH_SIZE,
@@ -1259,7 +1266,7 @@ pub(crate) fn pickle_dump_obj_binary(
             state.push(PICKLE_OP_EMPTY_LIST);
             let values = unsafe { crate::object::ops_set::set_snapshot(_py, ptr) }
                 .ok_or_else(|| MoltObject::none().bits())?;
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             if !values.is_empty() {
                 state.push(PICKLE_OP_MARK);
                 for &entry in values.iter() {
@@ -1280,7 +1287,7 @@ pub(crate) fn pickle_dump_obj_binary(
                     pickle_dump_obj_binary(_py, state, entry, true)?;
                 }
                 state.push(PICKLE_OP_FROZENSET);
-                let _ = pickle_memo_store_if_absent(state, obj_bits);
+                let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
                 return Ok(());
             }
             pickle_emit_known_global_opcode(state, PickleGlobal::FrozenSet);
@@ -1296,7 +1303,7 @@ pub(crate) fn pickle_dump_obj_binary(
             }
             state.push(PICKLE_OP_TUPLE1);
             state.push(PICKLE_OP_REDUCE);
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             return Ok(());
         }
         if type_id == crate::TYPE_ID_SLICE {
@@ -1306,13 +1313,13 @@ pub(crate) fn pickle_dump_obj_binary(
             pickle_dump_obj_binary(_py, state, unsafe { crate::slice_step_bits(ptr) }, true)?;
             state.push(PICKLE_OP_TUPLE3);
             state.push(PICKLE_OP_REDUCE);
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             return Ok(());
         }
-        if matches!(type_id, crate::TYPE_ID_TYPE | crate::TYPE_ID_FUNCTION)
+        if (type_id == crate::TYPE_ID_FUNCTION || crate::object::native_base::is_class(obj_bits))
             && pickle_emit_global_ref(_py, state, obj_bits)?
         {
-            let _ = pickle_memo_store_if_absent(state, obj_bits);
+            let _ = pickle_memo_store_if_absent(_py, state, obj_bits);
             return Ok(());
         }
         if let Some(reduce_bits) = pickle_reduce_value(_py, state, obj_bits)? {
@@ -1325,7 +1332,7 @@ pub(crate) fn pickle_dump_obj_binary(
         if pickle_dump_default_instance(_py, state, obj_bits, ptr, type_id)? {
             return Ok(());
         }
-        let type_name = type_name(_py, obj_from_bits(obj_bits));
+        let type_name = object_type_name(_py, TypeNameForm::TpName200, obj_bits);
         let message = format!("cannot pickle '{type_name}' object");
         Err(raise_exception::<u64>(_py, BuiltinExc::TypeError, &message))
     })();

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Project every executable expectation onto the open findings it names.
 
-Three record sites carry the typed finding identity of
-`tests/findings/finding_ids.py`, each beside the test it owns:
+Three record sites carry the key of an open ledger row (`tests/findings`),
+each beside the test it owns:
 
 * a pytest finding test under `tests/findings/` (`@finding("HF-n")`);
 * a differential program (`# MOLT_META: ... finding=HF-n`, a pinned expected
@@ -51,7 +51,6 @@ ROOT = bind_repository_imports(__file__)
 
 from tests import findings  # noqa: E402
 from tests.findings.families import FAMILY_FINDINGS  # noqa: E402
-from tests.findings.finding_ids import OPEN_FINDING_IDS  # noqa: E402
 from tools import finding_status  # noqa: E402
 from tools.compat import test_policy  # noqa: E402
 
@@ -102,10 +101,9 @@ def program_citations(root: Path = ROOT) -> Iterator[Citation]:
     """Differential programs whose pinned expected failure names a finding."""
     for path in sorted((root / DIFFERENTIAL_ROOT).rglob("*.py")):
         metadata = test_policy.parse_metadata(path)
-        if metadata.finding is not None:
-            yield Citation(
-                metadata.finding, "program", path.relative_to(root).as_posix()
-            )
+        mark = metadata.expected_failure
+        if mark is not None and mark.finding is not None:
+            yield Citation(mark.finding, "program", path.relative_to(root).as_posix())
 
 
 def manifest_citations(manifest: Mapping[str, object]) -> Iterator[Citation]:
@@ -189,8 +187,8 @@ def project(
     reports = []
     for family, members in sorted(families.items()):
         for member in members:
-            if member not in OPEN_FINDING_IDS:
-                problems.append(f"family {family}: {findings.finding_problem(member)}")
+            if problem := findings.finding_problem(member):
+                problems.append(f"family {family}: {problem}")
         covered = tuple(member for member in members if member in owned)
         uncovered = tuple(member for member in members if member not in owned)
         problems.extend(

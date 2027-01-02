@@ -5,8 +5,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The SHA-256 of the schema TOML; a record and its key bind it.
 pub const SCHEMA_DIGEST: [u8; 32] = [
-    0x32, 0xe1, 0x3d, 0x51, 0x4f, 0x18, 0x72, 0x78, 0x28, 0x0a, 0x55, 0x28, 0x4f, 0xc4, 0xc0, 0x12,
-    0xf2, 0xc2, 0x44, 0x18, 0x4d, 0x39, 0x20, 0x49, 0xd9, 0x72, 0x6e, 0xdd, 0x13, 0x25, 0x49, 0x88,
+    0x47, 0x5d, 0x24, 0x73, 0x5b, 0xab, 0x59, 0xb3, 0x26, 0x07, 0x57, 0x58, 0x14, 0x51, 0x8c, 0xf2,
+    0x70, 0x93, 0xf3, 0x8e, 0xd2, 0xb4, 0x78, 0x66, 0xfd, 0x1c, 0x42, 0x28, 0x4e, 0xa4, 0x62, 0x2b,
 ];
 /// The path field value that names no path.
 pub const NO_PATH: u32 = 0xFFFFFFFF;
@@ -37,7 +37,7 @@ import json, os
 
 def encode_bundle_admission(bundle_generation, interpreter, cwd, argv, compiler_args, environment):
     payload = json.dumps((
-        list(bytes.fromhex("32e13d514f187278280a55284fc4c012f2c244184d392049d9726edd13254988")),
+        list(bytes.fromhex("475d24735bab59b32607575814518cf27093f38ed2b47866fd1c42284ea4622b")),
         bundle_generation,
         list(os.fsencode(interpreter)),
         list(os.fsencode(cwd)),
@@ -465,6 +465,8 @@ pub struct BuildRecord {
     pub maintained_at_ns: i64,
     /// The successful structured build response, bound to the recorded output family.
     pub result_json: Option<String>,
+    /// Each warning that the build printed to stderr, as printed. A hit prints them again.
+    pub warnings: Vec<String>,
     /// The backend's late-TIR facts; absent when no backend emission reported them.
     pub late_tir: Option<LateTirFacts>,
 }

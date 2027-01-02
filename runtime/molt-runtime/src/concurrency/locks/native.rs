@@ -1226,6 +1226,7 @@ pub(crate) unsafe fn molt_local_new_attached_body(_py: &crate::PyToken<'_>) -> u
 pub(crate) unsafe fn molt_local_get_dict_attached_body(
     _py: &crate::PyToken<'_>,
     handle_bits: u64,
+    create_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let Some(local) = local_from_bits(handle_bits) else {
@@ -1236,6 +1237,9 @@ pub(crate) unsafe fn molt_local_get_dict_attached_body(
         if let Some(bits) = guard.get(&tid).copied() {
             inc_ref_bits(_py, bits);
             return bits;
+        }
+        if !crate::is_truthy(_py, obj_from_bits(create_bits)) {
+            return MoltObject::none().bits();
         }
         let dict_bits = crate::molt_dict_new_attached_body(_py, 0);
         inc_ref_bits(_py, dict_bits);
@@ -1249,6 +1253,24 @@ pub(crate) unsafe fn molt_local_get_dict_attached_body(
             locals.push(Arc::downgrade(&local));
         });
         dict_bits
+    })
+}
+
+/// Drop the dictionary of the calling thread, so its next access makes one.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) unsafe fn molt_local_forget_dict_attached_body(
+    _py: &crate::PyToken<'_>,
+    handle_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let Some(local) = local_from_bits(handle_bits) else {
+            return raise_exception::<_>(_py, BuiltinExc::TypeError, "invalid local handle");
+        };
+        let removed = local.state.lock().unwrap().remove(&current_thread_id());
+        if let Some(bits) = removed {
+            dec_ref_bits(_py, bits);
+        }
+        MoltObject::none().bits()
     })
 }
 

@@ -576,7 +576,7 @@ discovery gets no new measurement.
 
 The Rust corpus entry takes one filesystem policy and ordered entry selectors
 on stdin with `--corpus`. It emits one JSON line per program, distinguishing
-partial and refused closures from failed checks and complete judgments.
+partial and refused closures from failed checks and verified closures.
 For each required stage, `not_examined` counts module occurrences that never
 entered it. Zero counts are omitted. A null map means no plan was available.
 Refused source leaves count as entering nothing. Stage counts use one occurrence
@@ -587,10 +587,10 @@ Unpublished programs remain in the selector total and have their own count,
 but contribute neither examined work nor refusal groups. A published selector
 without a plan counts as unknown. Source site counts remain independent. Reuse
 credits only the stages entered by that exact fragment. Only a
-complete closure with no diagnostics and no missing stage through image
-binding, sealing and judgment can contribute to `judged_complete`.
-The switch counts whole judged programs, currently zero because the route
-ends at verified fragments.
+complete closure with no diagnostics and no missing stage through fragment
+verification has the outcome `verified`. That is not a judgment. The image
+route reports the last stage that a program entered, and the reference run
+counts binding, sealing, publication, judgment and equal output from it.
 The frontend stop is after
 the first lift. Optimization also runs each admitted fragment through the
 module pipeline. Neither constitutes a linked differential result. Compiler
@@ -788,8 +788,8 @@ Compare the combined changes with `2bbfefff9e` on macOS arm64 using
 3.15.2 library and runtime callable inventory. Each process gets a fresh
 destination. Within each pair the helper starts with a fresh cache,
 runs unchanged and then changes a sibling's value from 42 to 47. A
-defining-scope closure then runs twice with that cache. Cache hits must
-report a cached object. Fresh compilations must identify the running
+defining-scope closure then runs twice with that cache. Equal requests
+reported a cached object from a store that ended on 2026-12-30. Fresh compilations must identify the running
 compiler process. Compare object bytes and all other answer fields except
 timing and memory. The edit must change the object.
 
@@ -1682,7 +1682,7 @@ states a different order, this section decides.
 **Contract.** In: a Python 3.15.2 program in the verified subset, the pinned
 stdlib sources and a target. Out: judged TIR for every unit, or the complete
 list of typed refusals. A panic is caught per unit and counted as
-`InternalFault`. That count must be zero. `InternalFault` is not built yet.
+`InternalFault`. That count must be zero.
 
 **One path.** Rust owns source to sealed, judged TIR. A refusal is one closed
 Rust type. It travels as a poison value, so later stages still run and report
@@ -1985,6 +1985,16 @@ suppress stale public aliases. Its digest covers the decision. Adding a
 writer must withdraw the export, and removing it must restore the same
 answer as a clean build. Keep this invariant when the judged image replaces
 the current compiler. The contract consumes no fragment candidates.
+
+#### The exit status of a build
+
+A build ends with 0 when it made its files, with 1 when it refuses the program, and with 2 for a fault.
+
+- Only the content of a program that the build read gives 1. A capabilities file of wrong content is one, also when it nests deeper than the recursion limit of its reader.
+- The request, the toolchain, the host and the compiler give 2. A path that is not there is a part of the request.
+- One module asks the host about a path (`molt_source_capture::host`). Its answer is *present*, *absent* or *fault*, and nothing makes one of the last two from the other. Clippy refuses every other way to ask in the builder.
+- `Ended::status` is the one function that has the numbers. `--build` and `--library` both use it.
+- The toolchain owes a module only if the package above it is the toolchain's own. A file of the program that comes first on `sys.path` is the whole of that package.
 
 ### Execution and acceptance
 
@@ -2325,7 +2335,7 @@ Binding resolves optional aliases before locations are sealed. Frames
 without a selected relocation retain the original encoded operations.
 This avoids rewalking a Python body or requesting a second lowering pass.
 
-#### Sheet: constants are image data (2026-12-23; for a fresh critic, no code)
+#### Constants are image data
 
 Second form. A critic read 7b39554597 and asked for twelve changes; this text has them.
 
@@ -2356,11 +2366,11 @@ order of this work changes.
 **Why it can be data.** The header is 16 bytes: type number, count, flags, size class, auxiliary kind. It holds no
 pointer. The immortal count exists. A `str` keeps its text inline.
 
-**First, one of each per process.** Three facts of today make a shared object wrong, and they change before any image:
+**Ownership before sharing.**
 
-1. *Hash secret.* `RuntimeState` owns `hash_secret`, and each isolate draws its own, while a `str` keeps its hash in the
-   object. A shared string would carry one isolate's hash into the dictionaries of another. The secret becomes one per
-   process, drawn once.
+1. *Hash secret.* A string caches its hash in the object. The primary runtime and its isolates share a single lazy
+   seed under the primary lifetime lease. No heap, dictionary or capability grant moves with it. A new runtime
+   lifetime needs fresh object hash state. Never serialize a seed or a cached hash into the linked image.
 2. *Canonical objects.* Each `RuntimeState` has its own slots for them. They become image objects, and the slots go.
 3. *Wide `int`.* Its digits sit in a Rust `BigInt`, in memory of its own. It gets a layout with the digits inline.
 
@@ -2412,6 +2422,32 @@ slots of `RuntimeState`.
 runtime in two isolates. Then the region of the 388-module program: its address words, the size of the bitmap against the
 format's own relocations, the loop's instructions, the page faults and the wall time of the start. *Prediction:* the loop
 runs under 0.5 M instructions; the region adds fewer than 200 page faults. **It refutes the design if wall time rises.**
+
+##### Linked constant experiment (HF-856)
+
+An arm64 macOS experiment used the 420 import source records from the
+`importlib_default_finders_insert_first.py` image at tree `658e9993b4` and
+the Rust tuple inventory at `256f66715e`. The 3,694 bootstrap tuple sites
+break down into 3,303 source slots plus 391 module pools. Two isolates
+read 3,297 slots from a writable Mach-O data region (303,800 bytes,
+4,758 tagged addresses, 4,752 bitmap bytes). Each ran 4,643 successful
+dictionary lookups using equal independently allocated strings. Before
+seed sharing the second isolate missed an equal key with randomized
+hashing. A fixed seed hid that failure.
+
+Six slots still need five references to the canonical ellipsis and one
+wide integer in `zipfile` (2⁶⁴ − 1). Resolve those by value kind. Do not
+duplicate singletons or add a module-specific initializer. One tuple
+and string passed ELF and Wasm layout readback. Wasm's global base was
+624 bytes short of the exported region address. Resolve that address
+from the final immutable global and its active data segment at link
+time. Check the exact input bytes before applying tagged offsets once.
+
+These experiments measured representation and host reads. They leave
+the public build, canonical identity, linked guest execution, page faults
+and cold wall time open. On CPython 3.15.2 the constant tuple was visible
+in `gc.get_objects()` before collection and absent afterward, including
+on bytecode import. Physical immortality cannot decide that logical view.
 
 **Predictions, weakly held.**
 
@@ -3843,6 +3879,13 @@ The compiled body is open. It assumes nothing about the mapping, and it takes th
   `closed_world_binding_fallbacks`, only when build diagnostics are on.
 - **Open gap (HF-1408 item 5):** a text that is not valid Python must raise `SyntaxError`, as in CPython. Today it gets no body, so it is a miss and raises `NotImplementedError`. The fix waits for the target's own parser (HF-1416).
 
+### The image route
+
+`image_program/texts.rs` compiles the texts of every module in the image and installs one table. A text is a literal at the call, or
+the evaluator's answer for a library function. `Solver::text_callers` gives the live calls that can run such a function, from the
+settled callee sets. The texts are in the reuse key of the image. The solve does not read texts, so a text gets a body only if the registry rows answer each of its imports: a module that
+only a text imports is a miss, not a false `ModuleNotFoundError`. The image report lists each miss as `text_misses`.
+
 ### What the solver must know
 
 - **A source kind:** `Source = Module(ModuleId) | Text(TextId)`. A text has no module name, no module slot, no import entry and no initializer row. An invented name cannot be written.
@@ -4507,7 +4550,7 @@ slice, so a new node kind, op meaning, region or exit fails to compile until it 
 | Family | Rows | Check |
 |---|---|---|
 | Node rules (`nodes::rules`) | 202 rules over 73 node kinds: 149 lowering, 53 refusal | exhaustive match; const assert that every kind has a rule |
-| Op meanings (`LoweringOp`) | 158; 150 map to an existing `OpCode` (with an `OpKind` origin where the carrier is `Copy`), 8 are `Emit::Missing` | const assert that every origin agrees with `kind_to_opcode_table` |
+| Op meanings (`LoweringOp`) | 158; each maps to an existing `OpCode` (with an `OpKind` origin where the carrier is `Copy`) or to a typed runtime entry (`Emit::Runtime`) | const assert that every origin agrees with `kind_to_opcode_table` |
 | Refusals (`RefusalKind`) | 64: 58 errors, 6 warnings, with CPython-exact text per minor | messages checked against 3.12.16, 3.13.18, 3.14.10 and 3.15.2 |
 | Regions (`region_exit`) | 13 regions x 7 exits = 91 cells over 29 actions | total tuple match |
 | Binding (`binding_route`) | 7 storage routes over the symbol table's scope, block, context and class view | total match |
@@ -4522,15 +4565,14 @@ Rows dropped as accidents of the Python frontend, with the reason:
 - Four parallel region stacks (loops, handlers, finally, with): one region stack and one table.
 - About 253 frontend op spellings fold to 158 meanings; one frontend spelling per alias is gone.
 
-The seven `Emit::Missing` meanings (`MatchSequenceTest`, `MatchMappingTest`, `MatchKeys`,
-`MatchClass`, `TemplateBuild`, `TypeAliasNew`, `TypeParamNew`) each become one late-TIR primitive
-in `op_kinds.toml` that every backend lowers, ordered by a census of CPython's pinned Lib and
-SQLGlot. 2026-12-07 census, sites/files, pinned 3.15.2 Lib (1,100 parsed files) then
-SQLGlot (184): `UnpackStar` 34/17, 17/10; `MatchClass` 74/5, 0; `TypeAliasNew` 23/6, 0;
-`MatchMappingTest` and `MatchKeys` 18/1, 0; `MatchSequenceTest` 7/1, 0; `TypeParamNew` 6/2, 0;
-`TemplateBuild` 3/3, 0. `UnpackStar` went first, the widest spread and the only SQLGlot use: it
-is now the `UnpackStar` primitive (CPython `UNPACK_EX`), whose `StarShape` payload holds the
-target count before the star; the results are the arity authority, as for `UnpackSequence`.
+Six meanings lower to a typed boxed call over the shared native and Wasm ABI (`Emit::Runtime`):
+`MatchSequenceTest`, `MatchMappingTest`, `MatchKeys`, `MatchClass`, `TypeAliasNew` (`RuntimeFn::TypeAlias`)
+and `TypeParamNew` (`RuntimeFn::TypeParameter`). Their work is an allocation or a protocol call, so a
+TIR primitive would give the backends nothing to select. A generic class also makes its implicit base
+in the type-parameter scope (`RuntimeFn::GenericBase`). It is a separate entry because it calls
+`typing._GenericAlias`, which a program can replace. `UnpackStar` is a TIR primitive (CPython
+`UNPACK_EX`), whose `StarShape` payload holds the target count before the star; the results are the
+arity authority, as for `UnpackSequence`. No meaning lacks an emission.
 
 ### Facts born in the front half
 
@@ -5280,9 +5322,12 @@ recogniser was a second full parser. This section replaces that design.
 | `ops_sys_traceback.rs:414` and `:2007`, caret anchors | Every uncaught exception | Slice 1 for code the build made; slice 3 for a table the program made |
 
 `vendor/rustpython-parser` (3.3 MB) has no build reader. Twelve crates reach
-the runtime only through the old parser. A second token authority also
-exists: `molt-stdlib-text/src/tokenize.rs` (`scan_tokens`, 236 lines, ASCII
-names only) serves the `tokenize` module. It leaves in slice 2.
+the runtime only through the old parser. `scan_tokens`, a second token
+authority of 236 lines with ASCII names only, had no caller. It is deleted:
+`Lexer` in `molt-stdlib-text/src/tokenize.rs` serves `_tokenize.TokenizerIter`,
+and slice 3 reads the same lexer. It is written and not yet run:
+`tests/differential/stdlib/_tokenize_random_sources.py` compares it with CPython
+on 120,000 cases.
 
 **What CPython does (read from 3.12.11 `Parser/`).** The design must copy
 this order, because the fields depend on it.
@@ -5658,7 +5703,7 @@ target minor. Red rows are counted per raise site, not per program.
 | --- | --- | --- |
 | 0 | The dead readers: `builtins/ast.rs`, seven intrinsics, `stdlib_ast`. Lane `lane/dead-ast-intrinsics`, 21aff651ce | `cargo check` per tier and generators pass (done); the landing gates run the gate tests |
 | 1 | Build-time caret anchors (below). Seven dead traceback intrinsics and their entry shapes leave. The two parse sites in `ops_sys_traceback.rs` stop parsing the line of a frame whose code the build made. No fetch, no new parser | Traceback differentials unchanged on 3.12 to 3.15, plus a position that spans lines; no frame of build-made code reaches a parser at traceback time (a counter proves it); hello bytes and startup instructions before and after (no shrink expected: `compile` holds the parser) |
-| 2 | Pin rows with a typed use for the parser C text and the five `Lib/test` files (owner's yes; lane `lane/pinned-parser-sources`). The tokenizer in the new crate. `tokenize` reads it; `scan_tokens` (236 lines) leaves | Token stream (type, start, end, line) equal to CPython on every pinned `Lib` source, per minor; pinned `test_tokenize`; tokenizer errors equal on the mutation set; time and peak memory against CPython's tokenizer |
+| 2 | Pin rows with a typed use for the parser C text and the five `Lib/test` files (owner's yes; lane `lane/pinned-parser-sources`). The tokenizer: written under HF-1336, not yet run, as `Lexer` in `molt-stdlib-text/src/tokenize.rs`; `tokenize` reads it and `scan_tokens` is gone. The pins stay open | Token stream (type, start, end, line) equal to CPython on every pinned `Lib` source, per minor; pinned `test_tokenize`; tokenizer errors equal on the mutation set; time and peak memory against CPython's tokenizer |
 | 3 | Generator, interpreter, `Tree` actions, helper records, typed refusal, limits, flags, warnings. `Tree`, symbol table and code-generation walk move in. `compile`, the HF-1408 miss path and the program-built traceback summaries call it. `rustpython-parser`, 12 crates and `vendor/rustpython-parser` leave | `Tree` equal to Ruff's lowered `Tree` on every pinned `Lib` source. Mutation differential: delete, insert and swap one token over pinned `Lib`, all fields. Pinned `test_syntax`, `test_exceptions`, `test_fstring`, `test_codeop`; Ruff's invalid corpus. Every raise site fires at least once; untyped sites counted. The bar: time and peak memory at or under CPython's. Size measured again. Hello bytes do not grow. One grammar symbol in a linked program |
 | 4 | The build takes refusal words from the generated parser; `SyntaxDisagreement`; three limits in `admission.rs` | The driver sends no `SyntaxDiagnostic` from host CPython. 201 parentheses, 101 indents and a 5,000-digit integer refuse at build as CPython refuses |
 | 5 | The `compile` row of the callable table only when the image reaches `compile` | With HF-1492: hello links no grammar table |
@@ -5999,13 +6044,30 @@ still holds its previous binding on normal and exceptional exit. For
 both co_names and co_varnames. The initializer must issue one module
 store of x, no module write by the loop and a live module read after it.
 
-Deferred namespace annotations use the code layout's ordered map from
-expression identity to target name. Two annotations of one name get
-separate ordinals. A module publishes its evaluator before the body and
-marks each executed statement after its assignment. The evaluator reads
-the live ordinal set for each expression, in order. Classes use the same
-declaration order and still refuse conditional class annotations pending
-support for the shared cell. Earlier targets use eager evaluation and
+Deferred namespace annotations use one plan from the code layout, for a
+module and a class alike. The plan has one entry for each emitted copy of
+an annotation: its expression, its name and its ordinal. Two annotations
+of one name get separate ordinals. A module records every annotation and
+publishes its evaluator before the body. A class records only those inside
+a compound statement and publishes its evaluator after the body. Its set of
+executed ordinals lives in a cell that the body creates and the evaluator
+captures. The body adds an ordinal after the assignment of the statement.
+The evaluator reads the live set before each expression, in entry order.
+An annotation that the plan does not hold is refused (`AnnotationSlot`).
+
+CPython emits a `finally` suite again for each exit through it. The order is
+the copy of each `break` or `continue` at that statement, then the normal
+copy, then the exception copy (Python/codegen.c lines 539–677 and 2364–2470).
+Each copy appends its own entry (Python/compile.c lines 1190–1234). In
+`except*` the `else` suite follows the handlers. No other statement copies a
+suite. The layout names a copy by the copy that holds the `try` statement,
+that statement, and the exit. Lowering finds its copy by the same key, so
+its own order (the exception copy first) and the dead code that it skips do
+not matter. A callable in such a suite has one lowered body. Each copy makes
+its own function object, defaults, closure and decorator calls. A class body
+is code of the enclosing frame, so each copy holds it.
+
+Earlier targets use eager evaluation and
 future annotations keep their string protocol. In both modes even a
 non-simple target requires an initial mapping. CPython 3.12.16 evaluates
 the non-simple annotation last for effects only (Python/compile.c lines
@@ -6480,8 +6542,8 @@ patched stdlib, not exceptions.
   storage, each scope's control-flow graph (effect points, exceptional edges preserving effects
   that may occur before a raise, `finally` bodies built once, inline PEP 709 comprehensions) and its SSA form (Braun et al.,
   with memory variables clobbered at effect points). Crate-only; no product consumer. Every SSA form
-  agrees with an independent iterative reaching-definitions analysis over all of Molt's stdlib
-  sources. Cost on SQLGlot's 184 files (84,549 lines), release, one thread: 66 ms to parse, lower and
+  agrees with an independent iterative reaching-definitions analysis over the basic differential
+  programs. Cost on SQLGlot's 184 files (84,549 lines), release, one thread: 66 ms to parse, lower and
   canonicalize; 110 ms for tables (1.30 us per line).
 - C2, the unit transfer for module and class bodies (HF-938 core, 2026-11-30):
   `src/closed_world/transfer/` evaluates a unit's SSA values and expressions to identities and

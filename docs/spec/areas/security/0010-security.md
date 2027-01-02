@@ -32,7 +32,7 @@ passing release cell.
 
 The [sanitizer workflow](../../../../.github/workflows/sanitizers.yml) owns the
 configured ASan and Miri lanes, including their explicit limitations. The
-[proof plan](../../../agent/PROOF_PLAN.generated.md) selects dependency and audit
+[proof plan](../../../../tools/proof_plan.toml) selects dependency and audit
 checks. Unsafe Rust, FFI, generated code, allocation rollback and capability
 boundaries require tests at their real consumers. CPython differential tests
 prove the exercised semantic behavior; sanitizers, Miri, fuzzing and dependency

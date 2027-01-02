@@ -50,7 +50,7 @@ pub(crate) unsafe extern "C" fn object_init(
         if (*tp).tp_new.map(|f| f as *const ()) == Some(object_new as *const ()) {
             descriptors::type_error(&format!(
                 "{}.__init__() takes exactly one argument (the instance to initialize)",
-                object_type_name(receiver)
+                object_type_name(receiver, TypeNameForm::TpName200)
             ));
             return -1;
         }
@@ -97,7 +97,7 @@ unsafe fn reject_abstract(tp: *mut PyTypeObject) -> bool {
         let Some(bytes) = strings::unicode_bytes(joined.as_ptr()) else {
             return true;
         };
-        let name = std::ffi::CStr::from_ptr((*tp).tp_name).to_string_lossy();
+        let name = type_name(tp, TypeNameForm::TpName);
         descriptors::type_error(&format!(
             "Can't instantiate abstract class {name} without an implementation for abstract method{} '{}'",
             if count > 1 { "s" } else { "" },
@@ -126,7 +126,7 @@ pub(crate) unsafe extern "C" fn object_new(
                 if (*tp).tp_init.map(|f| f as *const ()) == Some(object_init as *const ()) {
                     return descriptors::type_error(&format!(
                         "{}() takes no arguments",
-                        std::ffi::CStr::from_ptr((*tp).tp_name).to_string_lossy()
+                        type_name(tp, TypeNameForm::TpName200)
                     ));
                 }
             }
@@ -145,17 +145,177 @@ pub(crate) unsafe extern "C" fn object_new(
     }
 }
 
-pub(crate) unsafe extern "C" fn object_repr(receiver: *mut PyObject) -> *mut PyObject {
+/// The `tp_new` of `type`. The runtime makes every class that a call makes, so
+/// the slot is its `type.__new__`. That refuses a metaclass which is a C type.
+pub(crate) unsafe extern "C" fn type_new(
+    metaclass: *mut PyTypeObject,
+    args: *mut PyObject,
+    kwds: *mut PyObject,
+) -> *mut PyObject {
     unsafe {
-        let name = object_type_name(receiver);
-        let rendered = format!("<{name} object at {receiver:p}>");
-        match std::ffi::CString::new(rendered) {
-            Ok(text) => strings::PyUnicode_FromString(text.as_ptr()),
-            Err(_) => {
-                descriptors::system_error(c"object type name contains NUL");
-                ptr::null_mut()
+        native_slot_dispatch::call_declared::<{ ts::Py_tp_new.as_abi() }>(
+            &raw mut PyType_Type,
+            metaclass.cast(),
+            args,
+            kwds,
+        )
+    }
+}
+
+/// What the adapter of a static type makes for one type at or below it.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RuntimeInstance {
+    /// An object of the runtime.
+    Molt,
+    /// A zeroed C struct, which is a value of the static type.
+    Struct,
+    /// Nothing: the type needs a C struct that is no value of the static type.
+    Refused,
+}
+
+impl RuntimeMaker {
+    /// The one answer to what the adapter makes for `tp`. The adapter acts on
+    /// it, and `makes_c_instances` tells it to the layout and the class model.
+    ///
+    /// One C type below `declaring` makes the instance a C struct. That is a
+    /// struct of `declaring` only when a C type is the direct subtype: the
+    /// instances of a Python subclass are Molt objects.
+    unsafe fn instance(self, tp: *mut PyTypeObject) -> RuntimeInstance {
+        let (mut native, mut extends_struct) = (false, false);
+        let mut current = tp;
+        while !current.is_null() && current != self.declaring {
+            unsafe {
+                extends_struct = !is_runtime_class(current);
+                native |= extends_struct;
+                current = (*current).tp_base;
             }
         }
+        match self.subtype {
+            _ if !native => RuntimeInstance::Molt,
+            NativeSubtype::Allocates if extends_struct => RuntimeInstance::Struct,
+            _ => RuntimeInstance::Refused,
+        }
+    }
+}
+
+/// Whether the constructor of the C type `tp` makes C objects: a constructor in
+/// C, or the adapter of a static type that allocates the struct.
+///
+/// # Safety
+/// `tp` is a live type that passed `PyType_Ready`.
+pub unsafe fn makes_c_instances(tp: *mut PyTypeObject) -> bool {
+    unsafe {
+        match instance_maker(tp) {
+            InstanceMaker::Nobody => false,
+            InstanceMaker::Runtime(maker) => maker.instance(tp) == RuntimeInstance::Struct,
+            InstanceMaker::Native => true,
+        }
+    }
+}
+
+/// The `tp_new` of a static type whose instances the runtime makes: the
+/// `__new__` of its runtime class. A C constructor chains to it with its own
+/// type. The instance of that type is a C struct, which the runtime does not
+/// make.
+pub(crate) unsafe fn runtime_new(
+    maker: RuntimeMaker,
+    tp: *mut PyTypeObject,
+    args: *mut PyObject,
+    kwds: *mut PyObject,
+) -> *mut PyObject {
+    let declaring = maker.declaring;
+    unsafe {
+        if !is_runtime_class(declaring) {
+            if !descriptors::pending() {
+                descriptors::type_error(&format!(
+                    "cannot create '{}' instances: Molt has no class that makes them",
+                    type_name(tp, TypeNameForm::TpName200)
+                ));
+            }
+            return ptr::null_mut();
+        }
+        let instance = maker.instance(tp);
+        if descriptors::pending() {
+            return ptr::null_mut();
+        }
+        match (instance, (*tp).tp_alloc) {
+            (RuntimeInstance::Molt, _) => native_slot_dispatch::call_declared::<
+                { ts::Py_tp_new.as_abi() },
+            >(declaring, tp.cast(), args, kwds),
+            (RuntimeInstance::Struct, Some(allocate)) => allocate(tp, 0),
+            _ => descriptors::type_error(&super::instance_refusal(tp, declaring)),
+        }
+    }
+}
+
+/// The `tp_init` of a static type whose runtime class has its own `__init__`.
+/// That method refuses a C struct that it cannot fill.
+pub(crate) unsafe fn runtime_init(
+    declaring: *mut PyTypeObject,
+    receiver: *mut PyObject,
+    args: *mut PyObject,
+    kwds: *mut PyObject,
+) -> c_int {
+    unsafe {
+        native_slot_dispatch::init_status(native_slot_dispatch::call_declared::<
+            { ts::Py_tp_init.as_abi() },
+        >(declaring, receiver, args, kwds))
+    }
+}
+
+/// Whether the runtime owns the class behind `tp`: the binding of a static type
+/// or the C view of a managed class. A C type has neither.
+unsafe fn is_runtime_class(tp: *mut PyTypeObject) -> bool {
+    GLOBAL_BRIDGE.observed_handle_for_pyobj(tp.cast()).is_some()
+}
+
+/// The `tp_init` of `type`: it only counts its arguments.
+pub(crate) unsafe extern "C" fn type_init(
+    _class: *mut PyObject,
+    args: *mut PyObject,
+    kwds: *mut PyObject,
+) -> c_int {
+    unsafe {
+        let positional = sequences::PyTuple_Size(args);
+        if positional < 0 {
+            return -1;
+        }
+        let keywords = if positional != 1 || kwds.is_null() {
+            0
+        } else {
+            mapping::PyDict_Size(kwds)
+        };
+        if keywords < 0 {
+            return -1;
+        }
+        if keywords != 0 {
+            descriptors::type_error("type.__init__() takes no keyword arguments");
+            return -1;
+        }
+        if !matches!(positional, 1 | 3) {
+            descriptors::type_error("type.__init__() takes 1 or 3 arguments");
+            return -1;
+        }
+        0
+    }
+}
+
+/// CPython `object_repr` (Objects/typeobject.c).
+///
+/// # Safety
+/// `receiver` must be a live object.
+pub unsafe extern "C" fn object_repr(receiver: *mut PyObject) -> *mut PyObject {
+    unsafe {
+        let name =
+            OwnedPyObject::from_owned(repr_type_name(crate::bridge::semantic_type(receiver)));
+        if name.as_ptr().is_null() {
+            return ptr::null_mut();
+        }
+        crate::api::errors::PyUnicode_FromFormat(
+            c"<%U object at %p>".as_ptr(),
+            name.as_ptr(),
+            receiver,
+        )
     }
 }
 
@@ -213,20 +373,31 @@ unsafe extern "C" fn tp_new_wrapper(
         if count < 0 {
             return ptr::null_mut();
         }
+        let tp = owner.cast::<PyTypeObject>();
+        let name = |tp| type_name(tp, TypeNameForm::TpName);
         if count < 1 {
-            return descriptors::type_error("__new__(): not enough arguments");
+            return descriptors::type_error(&format!(
+                "{}.__new__(): not enough arguments",
+                name(tp)
+            ));
         }
         let subtype = sequences::PyTuple_GetItem(args, 0);
         if subtype.is_null() {
             return ptr::null_mut();
         }
         if PyType_Check(subtype) == 0 {
-            return descriptors::type_error("__new__(X): X is not a type object");
+            return descriptors::type_error(&format!(
+                "{}.__new__(X): X is not a type object ({})",
+                name(tp),
+                super::object_type_name(subtype, TypeNameForm::TpName),
+            ));
         }
-        let tp = owner.cast::<PyTypeObject>();
         let subtype = subtype.cast::<PyTypeObject>();
         if PyType_IsSubtype(subtype, tp) == 0 {
-            return descriptors::type_error("__new__(X): X is not a subtype of the declaring type");
+            let (declaring, subtype) = (name(tp), name(subtype));
+            return descriptors::type_error(&format!(
+                "{declaring}.__new__({subtype}): {subtype} is not a subtype of {declaring}"
+            ));
         }
         let constructor = (*tp).tp_new.map(|f| f as *const () as *mut c_void);
         let mut staticbase = subtype;
@@ -241,7 +412,12 @@ unsafe extern "C" fn tp_new_wrapper(
         if !staticbase.is_null()
             && (*staticbase).tp_new.map(|f| f as *const () as *mut c_void) != constructor
         {
-            return descriptors::type_error("__new__(X) is not safe; use X.__new__()");
+            return descriptors::type_error(&format!(
+                "{}.__new__({}) is not safe, use {}.__new__()",
+                name(tp),
+                name(subtype),
+                name(staticbase),
+            ));
         }
         let tail = OwnedPyObject::from_owned(sequences::PyTuple_GetSlice(args, 1, count));
         if tail.as_ptr().is_null() {

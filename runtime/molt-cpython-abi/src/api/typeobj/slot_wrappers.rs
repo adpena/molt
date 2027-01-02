@@ -9,10 +9,30 @@ use crate::abi_types::*;
 use crate::api::callback::CallbackOperands;
 use crate::api::{errors, mapping, memory, numbers, object, refcount, sequences, strings};
 use molt_codegen_abi::NameId;
+use molt_lang_obj_model::TypeNameForm;
 use std::ffi::{c_int, c_void};
 use std::ptr;
 
 mod adapters;
+
+/// Whether a wrapper descriptor stands for a slot of `PySequenceMethods`. The
+/// binary operators try the number slots of both operands before these.
+///
+/// # Safety
+/// `descriptor` is a live object.
+pub(crate) unsafe fn is_sequence_wrapper(descriptor: *mut PyObject) -> bool {
+    unsafe {
+        if (*descriptor).ob_type != &raw mut PyWrapperDescr_Type {
+            return false;
+        }
+        let base = (*descriptor.cast::<PyWrapperDescrObject>()).d_base;
+        // One heap type offset belongs to one slot.
+        !base.is_null()
+            && SLOT_WRAPPER_DEFS.iter().any(|row| {
+                row.base.offset == (*base).offset && matches!(row.slot, SlotWrapper::Sequence(_))
+            })
+    }
+}
 
 /// Recognize the physical default getter represented by a published wrapper.
 /// CPython update_one_slot requires both the canonical adapter and an admitted
@@ -136,11 +156,7 @@ pub(crate) unsafe fn setter_type_admitted(
             };
             type_error(&format!(
                 "can't apply this {operation} to {} object",
-                if (*ty).tp_name.is_null() {
-                    "object".into()
-                } else {
-                    std::ffi::CStr::from_ptr((*ty).tp_name).to_string_lossy()
-                },
+                super::type_name(ty, TypeNameForm::TpName),
             ));
             return false;
         }

@@ -943,53 +943,31 @@ pub(crate) fn rsplit_string_whitespace_to_list_maxsplit(
     string_whitespace_split(_py, hay, maxsplit, true)
 }
 
-fn is_linebreak_char(ch: char) -> bool {
-    matches!(
-        ch,
-        '\n' | '\r'
-            | '\x0b'
-            | '\x0c'
-            | '\x1c'
-            | '\x1d'
-            | '\x1e'
-            | '\u{85}'
-            | '\u{2028}'
-            | '\u{2029}'
-    )
-}
-
 pub(crate) fn splitlines_string_to_list(
     _py: &PyToken<'_>,
-    hay_str: &str,
+    hay: &[u8],
     keepends: bool,
 ) -> Option<u64> {
+    use molt_obj_model::text_storage::step;
     let mut list = split_list(_py, 0)?;
-    let mut start = 0usize;
-    let mut iter = hay_str.char_indices().peekable();
-    while let Some((idx, ch)) = iter.next() {
-        if !is_linebreak_char(ch) {
+    let mut start = 0;
+    let mut at = 0;
+    while let Some((mut next, code)) = step(hay, at, false) {
+        let end = at;
+        at = next;
+        if !matches!(code, 0x0A..=0x0D | 0x1C..=0x1E | 0x85 | 0x2028 | 0x2029) {
             continue;
         }
-        let mut break_end = idx + ch.len_utf8();
-        if ch == '\r'
-            && let Some(&(next_idx, next_ch)) = iter.peek()
-            && next_ch == '\n'
-        {
-            iter.next();
-            break_end = next_idx + next_ch.len_utf8();
+        if hay[end..].starts_with(b"\r\n") {
+            next += 1;
         }
-        let end = idx;
-        let part = if keepends {
-            &hay_str[start..break_end]
-        } else {
-            &hay_str[start..end]
-        };
-        list = push_allocated_split_part(list, alloc_string(_py, part.as_bytes()))?;
-        start = break_end;
+        let part = &hay[start..if keepends { next } else { end }];
+        list = push_allocated_split_part(list, alloc_string(_py, part))?;
+        start = next;
+        at = next;
     }
-    if start < hay_str.len() {
-        let part = &hay_str[start..];
-        list = push_allocated_split_part(list, alloc_string(_py, part.as_bytes()))?;
+    if start < hay.len() {
+        list = push_allocated_split_part(list, alloc_string(_py, &hay[start..]))?;
     }
     Some(list.finish())
 }

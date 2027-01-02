@@ -28,7 +28,9 @@ use crate::lexical::{self, AnnotationExecution, Declarations, RegionKind, Region
 use crate::tree::{Node, NodeId, Tree};
 
 mod code_layout;
-pub use code_layout::CodeNameLayout;
+pub use code_layout::{
+    CodeNameLayout, DeferredAnnotation, DeferredAnnotations, FinallyExit, SuiteCopy,
+};
 
 /// A dense index of one scope in a [`ScopeTree`]; the module is 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -349,7 +351,7 @@ impl ScopeTree {
         self.project(self.symbols.resolve(node).storage)
     }
 
-    pub(super) fn project(&self, binding: crate::symtable::Storage<usize>) -> Storage {
+    pub(crate) fn project(&self, binding: crate::symtable::Storage<usize>) -> Storage {
         use crate::symtable::Storage as Place;
         match binding {
             Place::Cell(owner) => self

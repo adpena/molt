@@ -13,6 +13,10 @@ tests/differential/stdlib/_collections_tuplegetter.py
 tests/differential/stdlib/_io_base_defaults.py
 tests/differential/stdlib/_io_provider_names.py
 tests/differential/stdlib/_opcode_basic.py
+tests/differential/stdlib/_tokenize_iterator.py
+tests/differential/stdlib/_tokenize_random_sources.py
+tests/differential/stdlib/_tokenize_tokens.py
+tests/differential/stdlib/_tokenize_warnings.py
 tests/differential/stdlib/_typing_types.py
 tests/differential/stdlib/_weakref_proxy.py
 tests/differential/stdlib/abc_abstract_value_reads.py
@@ -181,10 +185,14 @@ tests/differential/stdlib/atexit_core_behaviors.py
 tests/differential/stdlib/atexit_exception_unraisable.py
 tests/differential/stdlib/atexit_register_builtin_callables.py
 tests/differential/stdlib/atexit_unraisablehook_custom.py
+tests/differential/stdlib/atexit_unregister_same_code.py
+tests/differential/stdlib/base64_alphabets_and_subtypes.py
 tests/differential/stdlib/base64_decode_argument_types.py
 tests/differential/stdlib/binascii_crc32_value.py
 tests/differential/stdlib/binascii_error_identity.py
+tests/differential/stdlib/binascii_hex_kernels.py
 tests/differential/stdlib/binascii_simd_paths.py
+tests/differential/stdlib/binascii_surface.py
 tests/differential/stdlib/bisect_api_surface.py
 tests/differential/stdlib/bisect_basic.py
 tests/differential/stdlib/bisect_custom_sequence.py
@@ -192,6 +200,8 @@ tests/differential/stdlib/bisect_edge_cases.py
 tests/differential/stdlib/bisect_edge_semantics.py
 tests/differential/stdlib/bisect_key_basic.py
 tests/differential/stdlib/bisect_sequence_protocol.py
+tests/differential/stdlib/builtin_argument_count_text.py
+tests/differential/stdlib/builtin_method_argument_count_text.py
 tests/differential/stdlib/builtins_on_demand_init.py
 tests/differential/stdlib/bz2_basic.py
 tests/differential/stdlib/cached_runtime_class_mutability.py
@@ -199,6 +209,8 @@ tests/differential/stdlib/cmath_basic.py
 tests/differential/stdlib/cmd_basic.py
 tests/differential/stdlib/code_basic.py
 tests/differential/stdlib/code_replace_execution_policy.py
+tests/differential/stdlib/codec_call_protocol.py
+tests/differential/stdlib/codec_callback_registry.py
 tests/differential/stdlib/codec_registered_encode_callback.py
 tests/differential/stdlib/codecs_basic.py
 tests/differential/stdlib/codecs_charmap_generic.py
@@ -1208,12 +1220,14 @@ tests/differential/stdlib/imghdr_version_gate.py
 tests/differential/stdlib/imp_import_state_functions.py
 tests/differential/stdlib/imp_pyc_constants.py
 tests/differential/stdlib/import_miss_in_denied_current_directory.py
+tests/differential/stdlib/import_miss_in_denied_relative_directory.py
 tests/differential/stdlib/import_missing_child_without_fs_read.py
 tests/differential/stdlib/import_spec_pep451.py
 tests/differential/stdlib/import_spec_shape.py
 tests/differential/stdlib/importlib_abc_frozen_import_intrinsic.py
 tests/differential/stdlib/importlib_basic.py
 tests/differential/stdlib/importlib_bootstrap_second_run.py
+tests/differential/stdlib/importlib_builtin_module_bodies.py
 tests/differential/stdlib/importlib_cached_module_identity.py
 tests/differential/stdlib/importlib_compiled_namespace_metadata.py
 tests/differential/stdlib/importlib_default_finders_append_first.py
@@ -1262,11 +1276,13 @@ tests/differential/stdlib/importlib_import_module_relative_package_typeerror.py
 tests/differential/stdlib/importlib_import_name_key_identity.py
 tests/differential/stdlib/importlib_invalidate_caches.py
 tests/differential/stdlib/importlib_load_module_transaction.py
+tests/differential/stdlib/importlib_loader_equality.py
 tests/differential/stdlib/importlib_loader_exec_metadata_pkg/__init__.py
 tests/differential/stdlib/importlib_loader_exec_metadata_pkg/plain.py
 tests/differential/stdlib/importlib_loader_exec_module_metadata.py
 tests/differential/stdlib/importlib_loader_exec_module_transaction.py
 tests/differential/stdlib/importlib_loader_name_identity.py
+tests/differential/stdlib/importlib_loader_of_each_kind.py
 tests/differential/stdlib/importlib_meta_path_member_demand.py
 tests/differential/stdlib/importlib_metadata_bulk_payload_intrinsic.py
 tests/differential/stdlib/importlib_metadata_dist_paths_intrinsic.py
@@ -1470,6 +1486,7 @@ tests/differential/stdlib/json_bytes_bom_roundtrip.py
 tests/differential/stdlib/json_cls_kwargs_forwarding.py
 tests/differential/stdlib/json_coverage.py
 tests/differential/stdlib/json_decode_error_details.py
+tests/differential/stdlib/json_encoder_contract.py
 tests/differential/stdlib/json_encoder_hooks.py
 tests/differential/stdlib/json_error_positions.py
 tests/differential/stdlib/json_errors_edge_cases.py
@@ -1483,6 +1500,7 @@ tests/differential/stdlib/json_object_pairs_hook.py
 tests/differential/stdlib/json_parse_hooks.py
 tests/differential/stdlib/json_raw_decode_idx_semantics.py
 tests/differential/stdlib/json_raw_decode_out_of_range_linecol.py
+tests/differential/stdlib/json_scanner_contract.py
 tests/differential/stdlib/json_strict_kwarg_and_bom.py
 tests/differential/stdlib/json_trailing_comma_diagnostics.py
 tests/differential/stdlib/linecache_basic.py
@@ -1551,6 +1569,7 @@ tests/differential/stdlib/math_trunc_frexp.py
 tests/differential/stdlib/module_annotations_spec_dropped_during_read.py
 tests/differential/stdlib/module_metadata_at_first_statement.py
 tests/differential/stdlib/module_metadata_pkg/__init__.py
+tests/differential/stdlib/module_metadata_pkg/as_script.py
 tests/differential/stdlib/module_metadata_pkg/fails.py
 tests/differential/stdlib/module_metadata_pkg/leaf.py
 tests/differential/stdlib/module_metadata_pkg/rebinds.py
@@ -1608,6 +1627,7 @@ tests/differential/stdlib/operator_methodcaller_basic.py
 tests/differential/stdlib/operator_methodcaller_kwargs.py
 tests/differential/stdlib/operator_truth_length_hint.py
 tests/differential/stdlib/os_access_chdir_cpu_count.py
+tests/differential/stdlib/os_dir_fd_bool_warning.py
 tests/differential/stdlib/os_dir_fd_error_badf.py
 tests/differential/stdlib/os_dir_fd_error_notdir.py
 tests/differential/stdlib/os_dir_fd_follow_symlinks_false.py
@@ -1683,6 +1703,7 @@ tests/differential/stdlib/pickle_protocols_2_5_roundtrip.py
 tests/differential/stdlib/pickle_reduce_copyreg_extension.py
 tests/differential/stdlib/pickle_reduce_state_setter.py
 tests/differential/stdlib/pkgutil_basic.py
+tests/differential/stdlib/pkgutil_compiled_package.py
 tests/differential/stdlib/platform_basic.py
 tests/differential/stdlib/plistlib_basic.py
 tests/differential/stdlib/poplib_basic.py
@@ -1710,6 +1731,7 @@ tests/differential/stdlib/random_distributions_basic.py
 tests/differential/stdlib/random_randbytes_basic.py
 tests/differential/stdlib/random_state_basic.py
 tests/differential/stdlib/random_state_roundtrip.py
+tests/differential/stdlib/re_error_cycles.py
 tests/differential/stdlib/re_parity.py
 tests/differential/stdlib/removed_stdlib_modules_version_gate.py
 tests/differential/stdlib/res_pkg/__init__.py
@@ -1837,6 +1859,7 @@ tests/differential/stdlib/socket_websocket_handshake_basic.py
 tests/differential/stdlib/socket_websocket_handshake_headers.py
 tests/differential/stdlib/socket_zero_length_io.py
 tests/differential/stdlib/sre_internal_basic.py
+tests/differential/stdlib/sre_pinned_c_module.py
 tests/differential/stdlib/ssl_alpn_selection_basic.py
 tests/differential/stdlib/ssl_context_basic.py
 tests/differential/stdlib/ssl_context_check_hostname_verify.py
@@ -1978,9 +2001,14 @@ tests/differential/stdlib/test_support_import_helper_basic.py
 tests/differential/stdlib/test_unittest_basic.py
 tests/differential/stdlib/textwrap_basic.py
 tests/differential/stdlib/this_basic.py
+tests/differential/stdlib/thread_daemon_exit.py
+tests/differential/stdlib/thread_excepthook_direct.py
 tests/differential/stdlib/thread_exit_non_daemon.py
 tests/differential/stdlib/thread_interrupt_inline_poll.py
+tests/differential/stdlib/thread_joinable_handle.py
+tests/differential/stdlib/thread_local_data.py
 tests/differential/stdlib/thread_lock_basic.py
+tests/differential/stdlib/thread_start_in_exit_callback.py
 tests/differential/stdlib/threading_active_count_intrinsic.py
 tests/differential/stdlib/threading_barrier_basic.py
 tests/differential/stdlib/threading_basic.py
@@ -2030,6 +2058,7 @@ tests/differential/stdlib/tkinter_tix_version_gate.py
 tests/differential/stdlib/token_core_api.py
 tests/differential/stdlib/tokenize_basic.py
 tests/differential/stdlib/tokenize_edge_cases.py
+tests/differential/stdlib/tokenize_token_stream.py
 tests/differential/stdlib/tomllib_error_positions.py
 tests/differential/stdlib/trace_basic.py
 tests/differential/stdlib/traceback_assert_caret_intrinsic.py
@@ -2055,6 +2084,7 @@ tests/differential/stdlib/types_module_subclass.py
 tests/differential/stdlib/types_new_class_failures.py
 tests/differential/stdlib/types_new_class_helpers.py
 tests/differential/stdlib/types_simplenamespace_parity.py
+tests/differential/stdlib/types_without_instances.py
 tests/differential/stdlib/typing_alias_repr_equality.py
 tests/differential/stdlib/typing_annotated.py
 tests/differential/stdlib/typing_basic.py

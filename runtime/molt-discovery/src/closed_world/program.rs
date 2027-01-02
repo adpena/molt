@@ -35,6 +35,7 @@ mod demand;
 mod identity;
 pub use identity::{OwnedSourceIdentity, SourceIdentity, TextId};
 mod demand_flow;
+mod pattern;
 mod schedule;
 mod settled;
 pub use demand::{
@@ -63,6 +64,7 @@ pub struct ProgramSource {
     symbols: Arc<symtable::SymbolTable>,
     target: TargetMinor,
     tree: Tree,
+    warnings: Box<[SourceWarning]>,
     code_metadata: symtable::CodeMetadata,
     scopes: OnceLock<Arc<ScopeTree>>,
     table: OnceLock<ModuleTable>,
@@ -91,6 +93,15 @@ pub struct ClassStatementPlan<'a> {
     pub first_line: u32,
     pub code: CodeNameLayout<'a>,
     pub static_attributes: &'a [Box<str>],
+}
+
+/// The code object that evaluates a statement's type parameters (PEP 695).
+pub struct TypeParameterPlan<'a> {
+    /// The name of the statement as the source spells it. A private name in a
+    /// class keeps its spelling here.
+    pub name: &'a str,
+    pub first_line: u32,
+    pub code: CodeNameLayout<'a>,
 }
 
 /// One function definition's publication inputs. The executable body may
@@ -182,11 +193,113 @@ impl DocstringEncodingError {
     }
 }
 
+/// A place in a source that some release of CPython warns about when it
+/// compiles the source. The reader knows the releases and the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceWarning {
+    pub position: Position,
+    pub kind: SourceWarningKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceWarningKind {
+    /// The statement leaves a `finally` suite.
+    FinallyExit(ExitStatement),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitStatement {
+    Return,
+    Break,
+    Continue,
+}
+
+/// The context of `Python/ast_preprocess.c`. A new suite replaces all three.
+#[derive(Clone, Copy, Default)]
+struct ExitScope {
+    in_finally: bool,
+    in_function: bool,
+    in_loop: bool,
+}
+
+/// Each statement that leaves a `finally` suite, in source order. Code that
+/// cannot run counts too, and a class body keeps the context around it.
+fn finally_exits(tree: &Tree, id: NodeId, scope: ExitScope, found: &mut Vec<SourceWarning>) {
+    let mut walk = |body: &[NodeId], scope| {
+        for &child in body {
+            finally_exits(tree, child, scope, found);
+        }
+    };
+    let (exit, contained) = match tree.node(id) {
+        Node::Module { body }
+        | Node::ClassDef { body, .. }
+        | Node::With { body, .. }
+        | Node::MatchCase { body, .. }
+        | Node::ExceptHandler { body, .. } => return walk(body, scope),
+        Node::Match { cases, .. } => return walk(cases, scope),
+        Node::FunctionDef { body, .. } => {
+            let in_function = true;
+            return walk(
+                body,
+                ExitScope {
+                    in_function,
+                    ..ExitScope::default()
+                },
+            );
+        }
+        Node::For { body, orelse, .. } | Node::While { body, orelse, .. } => {
+            let in_loop = true;
+            walk(
+                body,
+                ExitScope {
+                    in_loop,
+                    ..ExitScope::default()
+                },
+            );
+            return walk(orelse, scope);
+        }
+        Node::If { body, orelse, .. } => {
+            walk(body, scope);
+            return walk(orelse, scope);
+        }
+        Node::Try {
+            body,
+            handlers,
+            orelse,
+            finalbody,
+            ..
+        } => {
+            for suite in [body, handlers, orelse] {
+                walk(suite, scope);
+            }
+            let in_finally = true;
+            return walk(
+                finalbody,
+                ExitScope {
+                    in_finally,
+                    ..ExitScope::default()
+                },
+            );
+        }
+        Node::Return { .. } => (ExitStatement::Return, scope.in_function),
+        Node::Break => (ExitStatement::Break, scope.in_loop),
+        Node::Continue => (ExitStatement::Continue, scope.in_loop),
+        _ => return,
+    };
+    if scope.in_finally && !contained {
+        found.push(SourceWarning {
+            position: tree.position(id).expect("statement position"),
+            kind: SourceWarningKind::FinallyExit(exit),
+        });
+    }
+}
+
 /// One lowered source, together with its target's symbol table. Declarations
 /// read the original spelling before the source moves into canonical form.
 pub struct ProgramSyntax {
     target: TargetMinor,
     tree: Tree,
+    warnings: Box<[SourceWarning]>,
     symbols: Result<std::sync::Arc<symtable::SymbolTable>, symtable::SymtableError>,
 }
 
@@ -224,10 +337,13 @@ impl ProgramSyntax {
     pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ParseRefusal> {
         let parsed = parse_module(text, target)?;
         let tree = lower::lower_module(parsed.parsed.syntax(), text, parsed.target);
+        let mut warnings = Vec::new();
+        finally_exits(&tree, Tree::ROOT, ExitScope::default(), &mut warnings);
         let symbols = symtable::build(&tree, target);
         Ok(Self {
             target,
             tree,
+            warnings: warnings.into(),
             symbols,
         })
     }
@@ -344,48 +460,13 @@ impl ProgramSyntax {
                         unreachable!("match cases are match_case nodes")
                     };
                     // CPython compiles each pattern before its body.
-                    self.irrefutable_pattern(*pattern, guard.is_some() || index == last)
+                    let irrefutable = guard.is_some() || index == last;
+                    self.codegen_pattern(*pattern, irrefutable, &mut Vec::new())
                         .or_else(|| self.codegen_statement(case, scope))
                 })
             }
             _ => None,
         }
-    }
-
-    /// CPython's `allow_irrefutable` check (`codegen_pattern_as`,
-    /// `codegen_pattern_or`): a bare capture or wildcard where the pattern
-    /// may not be irrefutable. Sub-patterns of sequence, mapping and class
-    /// patterns allow it, so the walk stops there.
-    fn irrefutable_pattern(&self, pattern: NodeId, allow: bool) -> Option<CodegenRefusal> {
-        let message = match self.tree.node(pattern) {
-            Node::MatchAs {
-                pattern: Some(inner),
-                ..
-            } => return self.irrefutable_pattern(*inner, allow),
-            Node::MatchOr { patterns } => {
-                let last = patterns.len().saturating_sub(1);
-                return patterns
-                    .iter()
-                    .enumerate()
-                    .find_map(|(index, &alternative)| {
-                        self.irrefutable_pattern(alternative, allow && index == last)
-                    });
-            }
-            Node::MatchAs { pattern: None, .. } if allow => return None,
-            Node::MatchAs {
-                pattern: None,
-                name: Some(name),
-            } => format!("name capture '{name}' makes remaining patterns unreachable"),
-            Node::MatchAs {
-                pattern: None,
-                name: None,
-            } => "wildcard makes remaining patterns unreachable".to_owned(),
-            _ => return None,
-        };
-        Some(CodegenRefusal::Syntax {
-            position: self.tree.position(pattern).expect("pattern position"),
-            message: message.into(),
-        })
     }
 
     pub fn declarations(&self) -> Result<crate::ModuleNames, &symtable::SymtableError> {
@@ -456,12 +537,14 @@ impl CanonicalProgramSyntax {
         let ProgramSyntax {
             target,
             tree,
+            warnings,
             symbols,
         } = self.0;
         match symbols {
             Ok(symbols) => Ok(ProgramSource {
                 target,
                 tree,
+                warnings,
                 code_metadata: symbols.code_metadata(),
                 symbols,
                 scopes: OnceLock::new(),
@@ -501,6 +584,11 @@ impl ProgramSource {
         })
     }
 
+    /// What the source, as it was written, makes the compiler warn about.
+    pub fn warnings(&self) -> &[SourceWarning] {
+        &self.warnings
+    }
+
     pub fn tree(&self) -> &Tree {
         &self.tree
     }
@@ -518,7 +606,6 @@ impl ProgramSource {
             noncanonical_imports: &[],
             callback_member_writes: Bits([u64::MAX; 3]),
             entry_invalid_members: Bits([u64::MAX; 3]),
-            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: true,
             target_minor: self.target().minor(),
             target_sys_platform: platform,
@@ -724,6 +811,40 @@ impl ProgramSource {
                 .static_attributes
                 .get(&owner)
                 .map_or(&[], Vec::as_slice),
+        })
+    }
+
+    /// The statements that have type parameters, in source order.
+    pub fn type_parameter_owners(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.code_metadata
+            .type_parameters
+            .iter()
+            .map(|scope| scope.owner)
+    }
+
+    /// The scope around a generic class, function or alias.
+    pub fn type_parameter_scope(&self, owner: NodeId) -> Option<TypeParameterPlan<'_>> {
+        let decorators = match self.tree.node(owner) {
+            Node::ClassDef { decorator_list, .. } | Node::FunctionDef { decorator_list, .. } => {
+                &decorator_list[..]
+            }
+            Node::TypeAlias { .. } => &[],
+            _ => return None,
+        };
+        let rows = &self.code_metadata.type_parameters;
+        let index = rows
+            .binary_search_by_key(&owner.index(), |scope| scope.owner.index())
+            .ok()?;
+        let scope = &rows[index];
+        Some(TypeParameterPlan {
+            name: self.tree.definition_name(owner)?,
+            first_line: self.definition_first_line(self.tree.position(owner)?.line, decorators),
+            code: self.scopes().type_parameter_layout(
+                &self.tree,
+                owner,
+                &scope.freevars,
+                &scope.cellvars,
+            )?,
         })
     }
 
@@ -1826,7 +1947,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
             return;
         };
         let exports = evaluate(provider).initializer;
-        if let SourceAllExports::Known(names) = &exports.all_exports {
+        if let Some(names) = &exports.initializer_exports {
             let unicode = provider.source.target().unicode();
             for member in names.iter().filter(|name| {
                 name.split('.')
@@ -1928,6 +2049,62 @@ mod tests {
     use crate::closed_world::transfer::CodeRebinding;
 
     const ENTRY: ModuleId = ModuleId(0);
+
+    /// The rows are those of CPython 3.15.2 for this text. A suite inside the
+    /// `finally` can contain the exit, and a nested class or `try` cannot.
+    #[test]
+    fn an_exit_from_a_finally_suite_is_a_warning_of_the_source() {
+        let text = r#"def f(items):
+    try:
+        return 1
+    finally:
+        for item in items:
+            break
+        else:
+            return 2
+        class Inner:
+            def g(self):
+                return 3
+            for item in items:
+                try:
+                    continue
+                finally:
+                    continue
+        try:
+            return 4
+        finally:
+            while items:
+                return 5
+        return 6
+    return 7
+for item in ():
+    try:
+        break
+    except OSError:
+        continue
+    finally:
+        with item:
+            if item:
+                break
+"#;
+        let source = ProgramSource::parse(text, TargetMinor::Py315).unwrap();
+        let found: Vec<_> = source
+            .warnings()
+            .iter()
+            .map(|row| (row.position.line, row.kind))
+            .collect();
+        let exit = SourceWarningKind::FinallyExit;
+        assert_eq!(
+            found,
+            [
+                (8, exit(ExitStatement::Return)),
+                (16, exit(ExitStatement::Continue)),
+                (18, exit(ExitStatement::Return)),
+                (22, exit(ExitStatement::Return)),
+                (32, exit(ExitStatement::Break)),
+            ]
+        );
+    }
 
     #[test]
     fn named_declarations_share_syntax_authority_without_constructing_graphs() {
@@ -2750,13 +2927,7 @@ mod tests {
         let inventory = source.lowering_import_inventory(&context, &policy, &log);
         assert_eq!(
             inventory.providers.into_iter().collect::<Vec<_>>(),
-            [
-                "deferred",
-                "eager",
-                "literal",
-                "string.templatelib",
-                "typing"
-            ],
+            ["deferred", "eager", "literal", "typing"],
         );
         assert!(
             inventory.obligations.is_empty(),
@@ -2792,10 +2963,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(
-            activated.imports,
-            ["deferred", "literal", "typing", "string.templatelib"]
-        );
+        assert_eq!(activated.imports, ["deferred", "literal", "typing"]);
     }
 
     #[test]
@@ -3073,7 +3241,6 @@ mod tests {
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
             entry_invalid_members: Default::default(),
-            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
@@ -3578,8 +3745,48 @@ f(getattr)()",
     /// The fixture name of a text, whose caller passes its globals.
     const TEXT: &str = "<string>";
 
+    /// A library module binds a public name to a runtime entry. The program
+    /// needs the modules of that entry when it can call it.
+    #[test]
+    fn a_called_library_entry_brings_the_modules_it_imports() {
+        use molt_codegen_abi::{RuntimeCallable, RuntimeRoot};
+        let provider = concat!(
+            "from _intrinsics import require_intrinsic as _require\n",
+            "lookup = _require('molt_codecs_lookup')\n",
+            "register = _require('molt_codecs_register')\n",
+        );
+        let client = concat!(
+            "from native import *\n",
+            "def getencoder(name): return lookup(name).encode\n",
+        );
+        let reaches = |text: &str| {
+            closed_demands(&[("app", text), ("native", provider), ("client", client)])
+                .runtime_calls
+                .contains(&RuntimeCallable::molt_codecs_lookup)
+        };
+        assert!(
+            RuntimeCallable::molt_codecs_lookup
+                .runtime_roots()
+                .contains(&RuntimeRoot::EncodingsUtf8)
+        );
+        for (text, expected) in [
+            ("import native\nnative.lookup('utf-8')", true),
+            ("import client\nclient.lookup('utf-8')", true),
+            ("from client import lookup as find\nfind('utf-8')", true),
+            ("import client\nclient.getencoder('utf-8')", true),
+            ("import client\nprint(*map(client.lookup, ['ascii']))", true),
+            ("import client\ngetattr(client, input())('ascii')", true),
+            ("import client", false),
+            ("import client\nclient.lookup", false),
+            ("import client\nclient.register(len)", false),
+        ] {
+            assert_eq!(reaches(text), expected, "{text}");
+        }
+    }
+
     /// A native import object runs a pinned module only in a program that such
     /// an object reaches.
+    /// The loader of a source module has members of `_bootstrap_external`.
     #[test]
     fn importer_dependencies_follow_the_native_import_objects() {
         use molt_codegen_abi::RuntimeRoot::{
@@ -3616,37 +3823,43 @@ f(getattr)()",
                 vec![],
             ),
             ("import sys\nsys.meta_path".to_owned(), vec![]),
-            (finders("get_source('m')"), vec![Core]),
+            (finders("get_source('m')"), vec![Core, External]),
             (finders("find_distributions()"), vec![External]),
             (finders("find_spec('m')"), vec![External]),
             (
                 "import sys\nsys.path_hooks[1]('.')".to_owned(),
                 vec![External, Zipimport],
             ),
-            ("__spec__.loader.get_source('m')".to_owned(), vec![Core]),
+            (
+                "__spec__.loader.get_source('m')".to_owned(),
+                vec![Core, External],
+            ),
             (
                 "globals()['__loader__'].get_source('m')".to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
-            ("globals()[input()].get_source('m')".to_owned(), vec![Core]),
+            (
+                "globals()[input()].get_source('m')".to_owned(),
+                vec![Core, External],
+            ),
             (
                 "for value in globals().values(): value.get_source('m')".to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
             (
                 "import other\nmatch other:\n  case object(__spec__=s): s.loader.get_source('m')"
                     .to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
             ("globals().get('x').get_source('m')".to_owned(), vec![]),
             (
                 "import other\ngetattr(other, input()).get_source('m')".to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
             (
                 "import other\nm = [other, 1][len(input())]\ngetattr(m, input()).get_source('m')"
                     .to_owned(),
-                vec![Core],
+                vec![Core, External],
             ),
         ] {
             assert_eq!(roots(&text, &[]), expected, "{text}");
@@ -3660,7 +3873,7 @@ f(getattr)()",
             "        print(value.is_package('sys'))\n",
         );
         let evaluated = [(TEXT, "x = 1")];
-        assert_eq!(roots(held, &evaluated), [Core]);
+        assert_eq!(roots(held, &evaluated), [Core, External]);
         assert_eq!(roots("d = {}\nexec('x = 1', d)", &evaluated), []);
     }
 
@@ -4103,6 +4316,31 @@ f(getattr)()",
                 );
             }
         }
+    }
+
+    /// A computed name that other code writes hides the proof of `__all__`. The
+    /// list that the package itself leaves still names files of the program.
+    #[test]
+    fn a_star_needs_the_children_that_the_package_lists_under_foreign_writes() {
+        let callback = CallbackWritable::from_premise(None, None, Some(&[]));
+        let policy = premise_policy(&callback);
+        let entry = "from pkg import *\n";
+        let sources = [entry, "__all__ = ['child']\n", ""]
+            .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
+        let modules = [("entry", 0), ("pkg", 1), ("pkg.child", 2)].map(|(name, i)| ProgramModule {
+            identity: SourceIdentity::Module(name),
+            source: &sources[i],
+            context: ModuleContext {
+                module_name: Some(name),
+                is_package: i == 1,
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        });
+        let answer = discover_program(&modules, &[ENTRY]).unwrap();
+        assert!(answer.contains_key(&ModuleId(2)));
+        let package = answer[&ModuleId(1)].initializer.scan();
+        assert!(matches!(package.all_exports, SourceAllExports::Unknown(_)));
     }
 
     #[test]
@@ -4865,73 +5103,6 @@ f(getattr)()",
     }
 
     #[test]
-    fn selected_intrinsic_normal_result_preserves_handler_and_requalifies_on_profile_change() {
-        use molt_python_identity::{IdentityMask, PythonIdentity};
-
-        let text = concat!(
-            "import neutral\n",
-            "from _intrinsics import require_intrinsic\n",
-            "probe = require_intrinsic('molt_importlib_zip_archive_path')\n",
-            "try:\n",
-            "    if probe('example.zip') is not None:\n",
-            "        import archive_provider\n",
-            "except Exception:\n",
-            "    import handled_provider\n",
-        );
-        let revision = Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap());
-        let neutral = Arc::new(ProgramSource::parse("value = 1\n", TargetMinor::Py312).unwrap());
-        let callback = closed_callback();
-        let mut cache = ProgramScanCache::default();
-        for (mask, archive, evaluations) in [
-            (IdentityMask::EMPTY, true, 2),
-            (
-                PythonIdentity::INTRINSIC_IMPORTLIB_ZIP_ARCHIVE_PATH.mask(),
-                false,
-                3,
-            ),
-            (IdentityMask::EMPTY, true, 3),
-        ] {
-            let mut policy = premise_policy(&callback);
-            policy.normal_none_intrinsics = mask;
-            let modules = [
-                ProgramModule {
-                    identity: SourceIdentity::Module("entry"),
-                    source: &revision,
-                    context: ModuleContext {
-                        module_name: Some("entry"),
-                        is_package: false,
-                    },
-                    policy: &policy,
-                    opaque_activation_sources: None,
-                },
-                ProgramModule {
-                    identity: SourceIdentity::Module("neutral"),
-                    source: &neutral,
-                    context: ModuleContext {
-                        module_name: Some("neutral"),
-                        is_package: false,
-                    },
-                    policy: &policy,
-                    opaque_activation_sources: None,
-                },
-            ];
-            let catalog = ProgramCatalog::new(&modules).unwrap();
-            let retained = cache.settle(&catalog, &[ENTRY]).unwrap();
-            let fresh = ProgramScanCache::default()
-                .settle(&catalog, &[ENTRY])
-                .unwrap();
-            assert_eq!(retained.demand(), fresh.demand());
-            assert_eq!(cache.evaluations, evaluations);
-            let imports = &retained.demand().modules[&ENTRY].initializer.scan.imports;
-            assert_eq!(
-                imports.iter().any(|name| name == "archive_provider"),
-                archive
-            );
-            assert!(imports.iter().any(|name| name == "handled_provider"));
-        }
-    }
-
-    #[test]
     fn cached_scans_reject_changed_consumed_callback_reads() {
         let revision = Arc::new(
             ProgramSource::parse(
@@ -5454,7 +5625,6 @@ f(getattr)()",
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
             entry_invalid_members: Default::default(),
-            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,

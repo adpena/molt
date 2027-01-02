@@ -86,14 +86,7 @@ fn callback_namespace(_py: &PyToken<'_>) -> (u64, u64, u64) {
     let dict = alloc_dict_with_pairs(_py, &[slot, function]);
     assert!(!dict.is_null());
     let dict = MoltObject::from_ptr(dict).bits();
-    let class = crate::builtins::types::molt_type_new_attached_body(
-        _py,
-        builtin_classes(_py).type_obj,
-        name,
-        MoltObject::none().bits(),
-        dict,
-        MoltObject::none().bits(),
-    );
+    let class = crate::test_support::new_class(_py, builtin_classes(_py).type_obj, name, &[], dict);
     assert!(!exception_pending(_py));
     let namespace =
         unsafe { crate::alloc_instance_for_class(_py, obj_from_bits(class).as_ptr().unwrap()) };

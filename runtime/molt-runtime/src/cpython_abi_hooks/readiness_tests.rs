@@ -65,8 +65,32 @@ fn c_type_exposure_failure_keeps_hooks_live_and_can_retry() {
                 assert!(!(*ty).tp_dict.is_null());
                 assert!(!(*ty).tp_mro.is_null());
                 assert!(!(*ty).tp_bases.is_null());
+                let name = std::ffi::CStr::from_ptr((*ty).tp_name).to_bytes();
+                assert_eq!(
+                    (*ty).tp_new.is_none(),
+                    NULL_CONSTRUCTORS.contains(&name),
+                    "tp_new of {}",
+                    String::from_utf8_lossy(name)
+                );
             }
             assert!(!crate::exception_pending(py));
         });
     });
 }
+
+/// The `tp_name` of each exposed static type whose `tp_new` is null, by
+/// `PyType_GetSlot` on CPython 3.12.16 and 3.15.2, and Molt's own carrier. C
+/// code calls the `tp_new` of every other type through the pointer.
+const NULL_CONSTRUCTORS: &[&[u8]] = &[
+    b"PyCapsule",
+    b"builtin_function_or_method",
+    b"builtin_method",
+    b"classmethod_descriptor",
+    b"getset_descriptor",
+    b"member_descriptor",
+    b"method-wrapper",
+    b"method_descriptor",
+    b"molt.managed",
+    b"moduledef",
+    b"wrapper_descriptor",
+];

@@ -7,6 +7,7 @@ use super::{
     BodyRefusal, Emitter, Lowered, NO_FRAME_FAILURE, Operand, SOURCE_FAILURE, SourceOp,
     StatementExit,
 };
+use molt_codegen_abi::module_registry::{InitializerEntry, ModuleBodyEntry};
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::closed_world::scope::CodeNameLayout;
 use molt_discovery::pinned_class::PinnedClass;
@@ -14,6 +15,7 @@ use molt_discovery::{Constant, Node, NodeId, Position, SourceKey, Tree};
 use molt_ir::addressed_program::AddressedProgram;
 use molt_ir::call_binding::{KeywordNames, PythonSignature};
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
+use molt_ir::function_table::FunctionId;
 use molt_ir::ir::{BackendIrDocument, CodeTemperature, GlobalSlotRef, SimpleIR};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::op_kinds_generated::{
@@ -28,12 +30,14 @@ mod class;
 mod constants;
 mod declaration;
 pub(super) use class::NamespaceDeclarations;
+pub(super) use class::TypeSlots;
 pub use constants::emit_tuple_constants;
 pub(super) use declaration::TypeBinding;
 mod imports;
 mod suspension;
 pub(super) use suspension::StatefulFrame;
 mod task;
+pub(super) use annotations::AnnotationSuite;
 mod text;
 pub(super) use imports::ImportDependency;
 pub use imports::{FixedImportRow, ImportHook, ModuleImportPolicy};
@@ -178,6 +182,8 @@ pub struct ModuleInitializer {
     /// Callable shapes issued by class and callable frames of this source.
     pub callable_declarations: ModuleCallableDeclarations,
     pub entry_origins: Option<EntryOrigins>,
+    /// The sites of each body of this source that lost a fact.
+    pub declines: Vec<super::DeclinedClassFact>,
 }
 
 /// Identity within a source revision. The annotation body and the callable
@@ -194,7 +200,7 @@ enum ModuleCallableEntry {
 #[derive(Clone, Copy)]
 pub enum EntryOrigin {
     Definition {
-        body: molt_ir::function_table::FunctionId,
+        body: FunctionId,
         decorated: bool,
         execution: CodeExecutionKind,
         captures: bool,
@@ -279,7 +285,7 @@ impl ModuleInitializer {
         &self.function
     }
 
-    pub fn declared_body(&self, id: molt_ir::function_table::FunctionId) -> Option<&FunctionIR> {
+    pub fn declared_body(&self, id: FunctionId) -> Option<&FunctionIR> {
         self.declared_functions.get(id.index().checked_sub(1)?)
     }
 
@@ -462,7 +468,7 @@ fn lower_initializer(
             BodyRefusal::syntax(tree, Tree::ROOT),
         ));
     };
-    let layout = source.code_name_layout(Tree::ROOT).ok_or_else(|| {
+    let mut layout = source.code_name_layout(Tree::ROOT).ok_or_else(|| {
         ModuleInitializerRefusal::unopened(source, BodyRefusal::MissingCodeLayout)
     })?;
     // A module code object starts at line one. Individual source operations
@@ -529,6 +535,8 @@ fn lower_initializer(
         varkw: false,
         future_annotations: source.future_annotations(),
         module_scope: true,
+        type_parameters: false,
+        nested: false,
         method: false,
         has_docstring: false,
         name: "<module>",
@@ -555,6 +563,8 @@ fn lower_initializer(
     emit.push(enter, None);
     emit.check(SOURCE_FAILURE);
 
+    emit.install_tuple_constants(input.module);
+
     // The runtime publishes the metadata of the registry row here.
     let publication_index = emit.ops.len();
     emit.emit_effect(OpKind::FrameLocalsSet, [globals.clone()], None);
@@ -569,8 +579,7 @@ fn lower_initializer(
         frame_locals_exposed: frame_locals_writer.unwrap_or(false),
         declarations: &mut declarations,
     });
-    emit.module_code = Some(&layout);
-    emit.open_annotations(&module, globals, &layout);
+    emit.open_annotations(&module, globals, &mut layout);
     let (doc, statements) = body
         .split_first()
         .and_then(|(&first, rest)| tree.statement_docstring(first).map(|doc| (doc, rest)))
@@ -601,6 +610,14 @@ fn lower_initializer(
     emit.current_line = None;
     emit.push(OpIR::new(OpKind::TraceExit), None);
     emit.push(OpIR::new(OpKind::RetVoid), None);
+    // The runtime calls this body through `ModuleBodyEntry`. The body reads no
+    // operand and gives no result, so an entry of another shape must not compile.
+    const {
+        assert!(
+            <ModuleBodyEntry as InitializerEntry>::OPERANDS == 0
+                && !<ModuleBodyEntry as InitializerEntry>::RESULT
+        )
+    };
     emit.module_failure(&input, SOURCE_FAILURE, true, is_main);
     emit.module_failure(&input, NO_FRAME_FAILURE, false, is_main);
 
@@ -615,15 +632,9 @@ fn lower_initializer(
         regions: class_regions,
         published: callable_declarations,
         entry: entry_origins,
+        declines,
         ..
     } = declarations;
-    if callable_declarations
-        .ordered_bindings()
-        .windows(2)
-        .any(|pair| pair[0].0 == pair[1].0)
-    {
-        return Err(refused(Tree::ROOT, BodyRefusal::DuplicateDeclaration));
-    }
     let (ops, _) = class::publish_locations(ops, class_regions, |rows, locations| {
         rows[location_index].op.bytes = Some(locations.code_table(first_line));
     });
@@ -648,6 +659,7 @@ fn lower_initializer(
         failure_label: SOURCE_FAILURE,
         entry_origins,
         callable_declarations,
+        declines,
     })
 }
 
@@ -692,7 +704,7 @@ fn global_slot_index(layout: &[String], name: &str) -> Option<u32> {
 
 impl<'t> Emitter<'t> {
     /// Publish what the annotations of a module body need before it runs.
-    fn open_annotations(&mut self, module: &str, globals: String, layout: &CodeNameLayout<'_>) {
+    fn open_annotations(&mut self, module: &str, globals: String, layout: &mut CodeNameLayout<'t>) {
         if !layout.deferred_annotations.is_empty() {
             match self.namespace_annotation_function(Tree::ROOT, None, layout) {
                 Ok(evaluator) => self.store_module_attribute(
@@ -716,6 +728,8 @@ impl<'t> Emitter<'t> {
         if layout.setup_annotations {
             self.setup_annotation_mapping(globals, None);
         }
+        let plan = std::mem::take(&mut layout.deferred_annotations);
+        self.annotations = Some(AnnotationSuite::new(plan));
     }
 
     pub(super) fn emit_declaration(&mut self, id: NodeId) -> Lowered<StatementExit> {
@@ -837,7 +851,6 @@ impl<'t> Emitter<'t> {
         }
         let names = self.keyword_operands(keywords, &mut values)?;
         if call.is_some()
-            && self.diagnose_class_facts
             && self.class_namespace.is_none()
             && let Node::Name { id, .. } = self.tree.node(func)
             && !self.guardable_builtin(func, id)
@@ -911,7 +924,7 @@ impl<'t> Emitter<'t> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use molt_discovery::TargetMinor;
+    use molt_discovery::{SourceKind, TargetMinor};
     use molt_ir::addressed_program::AddressedProgram;
     use molt_ir::code_slots::CodeSlotBindings;
     use molt_ir::ir::{BackendIrDocument, SimpleIR};
@@ -1382,6 +1395,18 @@ mod tests {
             assert_eq!(error.reason, BodyRefusal::ReservedNameWrite);
             assert_eq!(error.source.line, 2);
         }
+    }
+
+    #[test]
+    fn debug_name_loads_the_constant_and_no_namespace() {
+        let text = "a = __debug__\nb = [__debug__ for x in data]\nclass C:\n    c = __debug__\n";
+        let init = script(text).unwrap();
+        let ops = &init.function.ops;
+        assert!(!ops.iter().any(|op| {
+            op.kind == OpKind::ConstStr && op.s_value.as_deref() == Some("__debug__")
+        }));
+        let constants = |op: &&OpIR| op.kind == OpKind::ConstBool && op.value == Some(1);
+        assert!(ops.iter().filter(constants).count() >= 3);
     }
 
     #[test]
@@ -2012,24 +2037,24 @@ mod tests {
         use super::super::RefusalOrigin;
         let text = "class C:\n    if a:\n        x: int\n    def m(self):\n        class D:\n            if b:\n                y: int\n";
         let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
-        let error = script(text).err().unwrap();
-        assert_eq!(error.reason, BodyRefusal::ConditionalAnnotations);
-        assert_eq!(error.source.kind, molt_discovery::SourceKind::ClassDef);
+        let error = missing_symbols(&source, &[SourceKind::ClassDef]);
+        assert_eq!(error.reason, BodyRefusal::MissingSymbol);
+        assert_eq!(error.source.kind, SourceKind::ClassDef);
         assert_eq!(error.source.line, 1);
         assert!(error.remaining.iter().any(|site| {
             matches!(site.origin, RefusalOrigin::NotExamined(root, n) if n > 1 && root == site.node && source.tree().line(root)==1)
         }), "{error:?}");
     }
 
-    // Withhold only lambda reservations so each lambda is an independent
-    // lowering failure even when every expression form is supported.
-    fn missing_lambda_symbols(source: &ProgramSource) -> ModuleInitializerRefusal {
+    // Withhold the reservations of some kinds, so each such definition is an
+    // independent lowering failure even when every form is supported.
+    fn missing_symbols(source: &ProgramSource, kinds: &[SourceKind]) -> ModuleInitializerRefusal {
         let reserved = super::super::reserve_code_symbols(source, "py.__main__.").unwrap();
         let symbols = reserved
             .iter()
-            .filter(|(site, _)| {
-                !matches!(site, CodeSite::Definition(key) if key.kind == molt_discovery::SourceKind::Lambda)
-            })
+            .filter(
+                |(site, _)| !matches!(site, CodeSite::Definition(key) if kinds.contains(&key.kind)),
+            )
             .map(|(site, symbol)| (*site, symbol.as_str()))
             .collect();
         script_with(source, &symbols).err().unwrap()
@@ -2037,28 +2062,24 @@ mod tests {
 
     #[test]
     fn declaration_and_default_keep_independent_causes() {
-        use super::super::RefusalOrigin;
-        let text =
-            "def f(a=(x := lambda: 1)):\n    class C:\n        if flag:\n            z: int\n";
+        let text = "def f(a=(x := lambda: 1)):\n    class C:\n        z = 1\n";
         let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
-        let error = missing_lambda_symbols(&source);
-        let roots = std::iter::once(error.reason)
+        let error = missing_symbols(&source, &[SourceKind::Lambda, SourceKind::ClassDef]);
+        assert_eq!(error.reason, BodyRefusal::MissingSymbol);
+        let roots = std::iter::once(error.source.kind)
             .chain(
                 error
                     .remaining
                     .iter()
-                    .filter(|s| s.origin == RefusalOrigin::Root)
-                    .map(|s| s.cause),
+                    .filter(|site| site.origin == super::super::RefusalOrigin::Root)
+                    .inspect(|site| assert_eq!(site.cause, BodyRefusal::MissingSymbol))
+                    .map(|site| source.tree().source_key(site.node).kind),
             )
             .collect::<Vec<_>>();
         assert!(
-            roots.contains(&BodyRefusal::ConditionalAnnotations),
-            "{error:?}"
-        );
-        assert!(
-            roots
+            [SourceKind::Lambda, SourceKind::ClassDef]
                 .iter()
-                .any(|cause| matches!(cause, BodyRefusal::MissingSymbol)),
+                .all(|kind| roots.contains(kind)),
             "{error:?}"
         );
     }
@@ -2067,7 +2088,7 @@ mod tests {
     fn independent_sibling_expressions_keep_both_roots() {
         let text = "f((a := lambda: 1), (b := lambda: 2))\n";
         let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
-        let error = missing_lambda_symbols(&source);
+        let error = missing_symbols(&source, &[SourceKind::Lambda]);
         assert!(matches!(error.reason, BodyRefusal::MissingSymbol));
         let roots = error
             .remaining
@@ -2097,7 +2118,7 @@ mod tests {
             ("(x := lambda: 1)\ndef read():\n    return x\n", &[3]),
         ] {
             let source = ProgramSource::parse(text, TargetMinor::from_minor(15).unwrap()).unwrap();
-            let error = missing_lambda_symbols(&source);
+            let error = missing_symbols(&source, &[SourceKind::Lambda]);
             assert!(
                 matches!(error.reason, BodyRefusal::MissingSymbol),
                 "{text} {error:?}"
@@ -2509,10 +2530,12 @@ mod tests {
             .filter(|op| op.kind == OpKind::ModuleSlot)
             .map(|op| op.s_value.as_deref().unwrap())
             .collect();
-        // The fromlist is a literal in the importing compilation unit.
+        // The module installs its tuple constants before it imports. The fromlist
+        // is a literal in the importing compilation unit.
         assert_eq!(
             slots,
             [
+                "__main__",
                 "package.leaf",
                 "package",
                 "other",

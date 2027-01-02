@@ -20,7 +20,7 @@ pub(super) fn run_native_batch_worker(
     scope: &EmissionScope,
 ) -> io::Result<NativeWorkerOrigin> {
     use crate::backend_process::input::ContentIdentity;
-    use std::io::{Read as _, Write as _};
+    use std::io::Read as _;
 
     let exe = std::env::current_exe().map_err(|err| {
         io::Error::other(format!(
@@ -30,7 +30,7 @@ pub(super) fn run_native_batch_worker(
     // A backend whose admitted generation exceeds MAX_PATH can launch itself
     // on Windows when the application path uses the verbatim namespace.
     #[cfg(windows)]
-    let exe = exe.canonicalize()?;
+    let exe = molt_source_capture::host::physical(&exe).required(&exe)?;
     let mut command = std::process::Command::new(&exe);
     command
         .arg("--native-batch-job-file")
@@ -57,9 +57,11 @@ pub(super) fn run_native_batch_worker(
     })?;
     // The worker reads the whole job before it compiles; its bounded receipt is
     // emitted only after consuming that complete input, so writing first cannot deadlock.
+    // A stream that took the job stays open until the worker has ended: a worker
+    // whose stream ends sooner has lost its parent and stops.
     let mut stdin = child.stdin.take().expect("worker stdin is piped");
-    let streamed = stdin.write_all(job);
-    drop(stdin);
+    let streamed = super::compile::stream_native_batch_job(&mut stdin, job);
+    let held = streamed.is_ok().then_some(stdin);
     let process_id = child.id();
     let mut receipt = Vec::new();
     let read_result = child
@@ -79,6 +81,7 @@ pub(super) fn run_native_batch_worker(
     let status = child.wait().map_err(|err| {
         io::Error::other(format!("failed to wait for native batch worker: {err}"))
     })?;
+    drop(held);
     let receipt: Result<NativeWorkerReceipt, _> = serde_json::from_slice(&receipt);
     // Admission reserves the largest peak a worker has reported; this line
     // shows how those peaks scale with job size.

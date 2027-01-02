@@ -1,18 +1,12 @@
 //! String encoding and decoding — extracted from ops.rs for maintainability.
 
 use crate::BuiltinExc;
-use molt_obj_model::text_storage::push_backslash_bytes;
-use molt_stdlib_text::charmap_codecs_generated::{
-    decode_single_byte_charmap_with_errors, encode_single_byte_charmap_byte, single_byte_charmap,
-};
+use crate::object::text_codec::{decode_kind_host, encode_kind_host};
 pub(crate) use molt_stdlib_text::codec_errors::DecodeFailure;
 pub(crate) use molt_stdlib_text::codec_registry::{
     CodecRuntimeClass, EncodingKind, normalize_encoding,
 };
-
-pub(crate) fn encoding_kind_name(kind: EncodingKind) -> &'static str {
-    kind.name()
-}
+use std::borrow::Cow;
 
 #[derive(Debug)]
 pub(crate) enum EncodeError {
@@ -20,10 +14,11 @@ pub(crate) enum EncodeError {
     UnknownErrorHandler(String),
     InvalidSequence {
         encoding: &'static str,
-        start: usize,
-        end: usize,
-        reason: &'static str,
+        span: DecodeErrorSpan,
+        initial: Option<DecodeErrorSpan>,
     },
+    /// A handler or a mapping raised. The exception is pending.
+    Raised,
 }
 
 impl EncodeError {
@@ -42,25 +37,92 @@ impl EncodeError {
             Self::UnknownErrorHandler(name) => crate::raise_exception(
                 py,
                 BuiltinExc::LookupError,
-                &format!("unknown error handler name '{name}'"),
+                &format!("unknown error handler name '{name:.400}'"),
             ),
             Self::InvalidSequence {
                 encoding,
-                start,
-                end,
-                reason,
-            } => crate::raise_unicode_encode_error(py, encoding, object_bits, start, end, reason),
+                span,
+                initial,
+            } => crate::raise_unicode_encode_error(
+                py,
+                encoding,
+                object_bits,
+                span.place(),
+                initial.map(DecodeErrorSpan::place),
+            ),
+            Self::Raised => T::exception_sentinel(),
         }
     }
 }
 
-#[derive(Clone, Copy)]
-enum Endian {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Endian {
     Little,
     Big,
 }
 
-fn native_endian() -> Endian {
+// Python/codecs.c accepts a narrower set of labels here than normal codec lookup.
+// The callback consumes exactly one surrogate, without BOM processing.
+#[derive(Clone, Copy)]
+pub(crate) enum SurrogateEncoding {
+    Utf8,
+    Utf16(Endian),
+    Utf32(Endian),
+}
+impl SurrogateEncoding {
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        if name == "cp65001" {
+            return Some(Self::Utf8);
+        }
+        let lower = name.to_ascii_lowercase();
+        let tail = lower.strip_prefix("utf")?;
+        let tail = tail.strip_prefix(['-', '_']).unwrap_or(tail);
+        if tail == "8" {
+            return Some(Self::Utf8);
+        }
+        let (size, suffix) = tail.split_at_checked(2)?;
+        let endian = match suffix {
+            "" => native_endian(),
+            "le" | "-le" | "_le" => Endian::Little,
+            "be" | "-be" | "_be" => Endian::Big,
+            _ => return None,
+        };
+        match size {
+            "16" => Some(Self::Utf16(endian)),
+            "32" => Some(Self::Utf32(endian)),
+            _ => None,
+        }
+    }
+    pub(crate) fn encode(self, out: &mut Vec<u8>, point: u32) -> Option<()> {
+        if !is_surrogate(point) {
+            return None;
+        }
+        match self {
+            Self::Utf8 => molt_obj_model::text_storage::push_code_point(out, point),
+            Self::Utf16(endian) => push_u16(out, point as u16, endian),
+            Self::Utf32(endian) => push_u32(out, point, endian),
+        }
+        Some(())
+    }
+    pub(crate) fn decode(self, bytes: &[u8]) -> Option<(u32, usize)> {
+        let (point, width) = match self {
+            Self::Utf8 => {
+                let [0xed, b @ 0xa0..=0xbf, c @ 0x80..=0xbf, ..] = bytes else {
+                    return None;
+                };
+                (
+                    0xd000 | (u32::from(*b & 0x3f) << 6) | u32::from(*c & 0x3f),
+                    3,
+                )
+            }
+            Self::Utf16(endian) => (u32::from(read_u16(bytes.get(..2)?, 0, endian)), 2),
+            Self::Utf32(endian) => (read_u32(bytes.get(..4)?, 0, endian), 4),
+        };
+        is_surrogate(point).then_some((point, width))
+    }
+}
+
+pub(crate) fn native_endian() -> Endian {
     if cfg!(target_endian = "big") {
         Endian::Big
     } else {
@@ -68,14 +130,14 @@ fn native_endian() -> Endian {
     }
 }
 
-fn push_u16(out: &mut Vec<u8>, val: u16, endian: Endian) {
+pub(crate) fn push_u16(out: &mut Vec<u8>, val: u16, endian: Endian) {
     match endian {
         Endian::Little => out.extend_from_slice(&val.to_le_bytes()),
         Endian::Big => out.extend_from_slice(&val.to_be_bytes()),
     }
 }
 
-fn push_u32(out: &mut Vec<u8>, val: u32, endian: Endian) {
+pub(crate) fn push_u32(out: &mut Vec<u8>, val: u32, endian: Endian) {
     match endian {
         Endian::Little => out.extend_from_slice(&val.to_le_bytes()),
         Endian::Big => out.extend_from_slice(&val.to_be_bytes()),
@@ -105,11 +167,7 @@ pub(crate) fn unicode_name_escape(code: u32) -> String {
     unicode_escape_codepoint(code)
 }
 
-pub(crate) fn unicode_escape(ch: char) -> String {
-    unicode_escape_codepoint(ch as u32)
-}
-
-fn push_hex_escape(out: &mut Vec<u8>, prefix: u8, code: u32, width: usize) {
+pub(crate) fn push_hex_escape(out: &mut Vec<u8>, prefix: u8, code: u32, width: usize) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     out.push(b'\\');
     out.push(prefix);
@@ -143,22 +201,6 @@ pub(crate) fn push_xmlcharref_ascii(out: &mut Vec<u8>, code: u32) {
     let mut buf = [0u8; 16];
     let bytes = xmlcharref_bytes(code, &mut buf);
     out.extend_from_slice(bytes);
-}
-
-fn push_xmlcharref_utf16(out: &mut Vec<u8>, code: u32, endian: Endian) {
-    let mut buf = [0u8; 16];
-    let bytes = xmlcharref_bytes(code, &mut buf);
-    for &byte in bytes {
-        push_u16(out, byte as u16, endian);
-    }
-}
-
-fn push_xmlcharref_utf32(out: &mut Vec<u8>, code: u32, endian: Endian) {
-    let mut buf = [0u8; 16];
-    let bytes = xmlcharref_bytes(code, &mut buf);
-    for &byte in bytes {
-        push_u32(out, byte as u32, endian);
-    }
 }
 
 /// RFC 2152 with the CPython direct set. While shifted, at most four
@@ -221,348 +263,25 @@ pub(crate) fn encode_string_with_errors(
     let Some(kind) = normalize_encoding(encoding) else {
         return Err(EncodeError::UnknownEncoding(encoding.to_string()));
     };
-    encode_text_kind(bytes, kind, errors)
+    encode_text_kind(bytes, kind, errors).map(Cow::into_owned)
 }
 
-pub(crate) fn encode_text_kind(
-    bytes: &[u8],
+pub(crate) fn encode_text_kind<'b>(
+    bytes: &'b [u8],
     kind: EncodingKind,
     errors: Option<&str>,
-) -> Result<Vec<u8>, EncodeError> {
-    let handler = errors.unwrap_or("strict");
-    // Error-handler lookup remains lazy: valid text accepts an unknown name.
-    let unknown_handler = match handler {
-        "surrogatepass" | "strict" | "surrogateescape" | "ignore" | "replace"
-        | "backslashreplace" | "namereplace" | "xmlcharrefreplace" => None,
-        other => Some(other),
-    };
-    let handler = if unknown_handler.is_some() {
-        "strict"
-    } else {
-        handler
-    };
-    let error_encoding = kind.encode_error_label();
-    let invalid_sequence = |start, end| {
-        if let Some(name) = unknown_handler {
-            EncodeError::UnknownErrorHandler(name.to_owned())
-        } else {
-            let reason = match kind.runtime_class() {
-                CodecRuntimeClass::Ascii => "ordinal not in range(128)",
-                CodecRuntimeClass::Latin1 => "ordinal not in range(256)",
-                CodecRuntimeClass::Charmap => "character maps to <undefined>",
-                _ => "surrogates not allowed",
-            };
-            EncodeError::InvalidSequence {
-                encoding: error_encoding,
-                start,
-                end,
-                reason,
-            }
-        }
-    };
-    let encode_charmap = |kind: EncodingKind| -> Result<Vec<u8>, EncodeError> {
-        let Some(table) = single_byte_charmap(kind) else {
-            unreachable!("single-byte charmap encoder called for non-charmap encoding");
-        };
-        let mut out = Vec::new();
-        let mut points = molt_obj_model::text_storage::code_points(bytes)
-            .enumerate()
-            .peekable();
-        while let Some((idx, code)) = points.next() {
-            if code <= 0x7F {
-                out.push(code as u8);
-                continue;
-            }
-            if let Some(byte) = encode_single_byte_charmap_byte(table, code) {
-                out.push(byte);
-                continue;
-            }
-            match handler {
-                "ignore" => {}
-                "replace" => out.push(b'?'),
-                "backslashreplace" => {
-                    out.extend_from_slice(unicode_escape_codepoint(code).as_bytes());
-                }
-                "namereplace" => {
-                    out.extend_from_slice(unicode_name_escape(code).as_bytes());
-                }
-                "xmlcharrefreplace" => {
-                    push_xmlcharref_ascii(&mut out, code);
-                }
-                "surrogateescape" | "surrogatepass" | "strict" => {
-                    let mut end = idx + 1;
-                    let mut escapable = (0xDC80..=0xDCFF).contains(&code);
-                    if handler == "surrogateescape" && escapable {
-                        out.push((code - 0xDC00) as u8);
-                    }
-                    while let Some((_, next)) = points.peek() {
-                        let next = *next;
-                        if encode_single_byte_charmap_byte(table, next).is_some() {
-                            break;
-                        }
-                        points.next();
-                        end += 1;
-                        escapable &= (0xDC80..=0xDCFF).contains(&next);
-                        if handler == "surrogateescape" && escapable {
-                            out.push((next - 0xDC00) as u8);
-                        }
-                    }
-                    // Unlike the ordinal and UTF-8 encoders, CPython's charmap
-                    // callback sees the original whole span if escape fails.
-                    if handler != "surrogateescape" || !escapable {
-                        return Err(invalid_sequence(idx, end));
-                    }
-                }
-                other => {
-                    return Err(EncodeError::UnknownErrorHandler(other.to_string()));
-                }
-            }
-        }
-        Ok(out)
-    };
-    let mut out = Vec::new();
-    let encode_utf8 = |handler: &str,
-                       bytes: &[u8],
-                       out: &mut Vec<u8>|
-     -> Result<Vec<u8>, EncodeError> {
-        match handler {
-            "surrogatepass" => Ok(bytes.to_vec()),
-            "strict" => {
-                if std::str::from_utf8(bytes).is_ok() {
-                    return Ok(bytes.to_vec());
-                }
-                let mut points = molt_obj_model::text_storage::code_points(bytes).enumerate();
-                while let Some((idx, code)) = points.next() {
-                    if is_surrogate(code) {
-                        let end = idx + 1 + points.take_while(|(_, cp)| is_surrogate(*cp)).count();
-                        return Err(invalid_sequence(idx, end));
-                    }
-                }
-                Ok(bytes.to_vec())
-            }
-            "surrogateescape" => {
-                let mut points = molt_obj_model::text_storage::code_points(bytes).enumerate();
-                while let Some((idx, code)) = points.next() {
-                    if (0xDC80..=0xDCFF).contains(&code) {
-                        out.push((code - 0xDC00) as u8);
-                    } else if is_surrogate(code) {
-                        let end = idx + 1 + points.take_while(|(_, cp)| is_surrogate(*cp)).count();
-                        return Err(invalid_sequence(idx, end));
-                    } else {
-                        molt_obj_model::text_storage::push_code_point(out, code);
-                    }
-                }
-                Ok(std::mem::take(out))
-            }
-            "ignore" | "replace" | "backslashreplace" | "namereplace" | "xmlcharrefreplace" => {
-                for code in molt_obj_model::text_storage::code_points(bytes) {
-                    if is_surrogate(code) {
-                        match handler {
-                            "ignore" => {}
-                            "replace" => out.push(b'?'),
-                            "backslashreplace" => {
-                                out.extend_from_slice(unicode_escape_codepoint(code).as_bytes())
-                            }
-                            "namereplace" => {
-                                out.extend_from_slice(unicode_name_escape(code).as_bytes())
-                            }
-                            "xmlcharrefreplace" => {
-                                push_xmlcharref_ascii(out, code);
-                            }
-                            _ => {}
-                        }
-                        continue;
-                    }
-                    molt_obj_model::text_storage::push_code_point(out, code);
-                }
-                Ok(std::mem::take(out))
-            }
-            other => Err(EncodeError::UnknownErrorHandler(other.to_string())),
-        }
-    };
-    match kind.runtime_class() {
-        CodecRuntimeClass::Utf8 => encode_utf8(handler, bytes, &mut out),
-        CodecRuntimeClass::Utf8Sig => {
-            let encoded = encode_utf8(handler, bytes, &mut out)?;
-            let mut with_bom = Vec::with_capacity(encoded.len() + 3);
-            with_bom.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-            with_bom.extend_from_slice(&encoded);
-            Ok(with_bom)
-        }
-        CodecRuntimeClass::Charmap => encode_charmap(kind),
-        CodecRuntimeClass::Latin1 | CodecRuntimeClass::Ascii => {
-            let limit = kind.ordinal_limit();
-            let mut points = molt_obj_model::text_storage::code_points(bytes).enumerate();
-            while let Some((idx, code)) = points.next() {
-                if code < limit {
-                    out.push(code as u8);
-                    continue;
-                }
-                match handler {
-                    "ignore" => {}
-                    "replace" => out.push(b'?'),
-                    "backslashreplace" => {
-                        out.extend_from_slice(unicode_escape_codepoint(code).as_bytes());
-                    }
-                    "namereplace" => {
-                        out.extend_from_slice(unicode_name_escape(code).as_bytes());
-                    }
-                    "xmlcharrefreplace" => {
-                        push_xmlcharref_ascii(&mut out, code);
-                    }
-                    "surrogateescape" => {
-                        if (0xDC80..=0xDCFF).contains(&code) {
-                            out.push((code - 0xDC00) as u8);
-                        } else {
-                            let end = idx + 1 + points.take_while(|(_, cp)| *cp >= limit).count();
-                            return Err(invalid_sequence(idx, end));
-                        }
-                    }
-                    "surrogatepass" | "strict" => {
-                        let end = idx + 1 + points.take_while(|(_, cp)| *cp >= limit).count();
-                        return Err(invalid_sequence(idx, end));
-                    }
-                    other => {
-                        return Err(EncodeError::UnknownErrorHandler(other.to_string()));
-                    }
-                }
-            }
-            Ok(out)
-        }
-        CodecRuntimeClass::UnicodeEscape => {
-            for code in molt_obj_model::text_storage::code_points(bytes) {
-                match code {
-                    0x5C => out.extend_from_slice(b"\\\\"),
-                    0x09 => out.extend_from_slice(b"\\t"),
-                    0x0A => out.extend_from_slice(b"\\n"),
-                    0x0D => out.extend_from_slice(b"\\r"),
-                    0x20..=0x7E => out.push(code as u8),
-                    _ if code <= 0xFF => push_hex_escape(&mut out, b'x', code, 2),
-                    _ if code <= 0xFFFF => push_hex_escape(&mut out, b'u', code, 4),
-                    _ => push_hex_escape(&mut out, b'U', code, 8),
-                }
-            }
-            Ok(out)
-        }
-        CodecRuntimeClass::Utf16 | CodecRuntimeClass::Utf16LE | CodecRuntimeClass::Utf16BE => {
-            let (endian, with_bom) = match kind {
-                EncodingKind::Utf16 => (native_endian(), true),
-                EncodingKind::Utf16LE => (Endian::Little, false),
-                EncodingKind::Utf16BE => (Endian::Big, false),
-                _ => (native_endian(), false),
-            };
-            if with_bom {
-                push_u16(&mut out, 0xFEFF, endian);
-            }
-            for (idx, code) in molt_obj_model::text_storage::code_points(bytes).enumerate() {
-                if is_surrogate(code) {
-                    match handler {
-                        "surrogatepass" => {
-                            push_u16(&mut out, code as u16, endian);
-                            continue;
-                        }
-                        "ignore" => continue,
-                        "replace" => {
-                            push_u16(&mut out, b'?' as u16, endian);
-                            continue;
-                        }
-                        "backslashreplace" => {
-                            for ch in unicode_escape_codepoint(code).chars() {
-                                push_u16(&mut out, ch as u16, endian);
-                            }
-                            continue;
-                        }
-                        "namereplace" => {
-                            for ch in unicode_name_escape(code).chars() {
-                                push_u16(&mut out, ch as u16, endian);
-                            }
-                            continue;
-                        }
-                        "xmlcharrefreplace" => {
-                            push_xmlcharref_utf16(&mut out, code, endian);
-                            continue;
-                        }
-                        "strict" | "surrogateescape" => {
-                            return Err(invalid_sequence(idx, idx + 1));
-                        }
-                        other => {
-                            return Err(EncodeError::UnknownErrorHandler(other.to_string()));
-                        }
-                    }
-                }
-                if code <= 0xFFFF {
-                    push_u16(&mut out, code as u16, endian);
-                } else {
-                    let val = code - 0x10000;
-                    let high = 0xD800 | ((val >> 10) as u16);
-                    let low = 0xDC00 | ((val & 0x3FF) as u16);
-                    push_u16(&mut out, high, endian);
-                    push_u16(&mut out, low, endian);
-                }
-            }
-            Ok(out)
-        }
-        CodecRuntimeClass::Utf32 | CodecRuntimeClass::Utf32LE | CodecRuntimeClass::Utf32BE => {
-            let (endian, with_bom) = match kind {
-                EncodingKind::Utf32 => (native_endian(), true),
-                EncodingKind::Utf32LE => (Endian::Little, false),
-                EncodingKind::Utf32BE => (Endian::Big, false),
-                _ => (native_endian(), false),
-            };
-            if with_bom {
-                push_u32(&mut out, 0x0000_FEFF, endian);
-            }
-            for (idx, code) in molt_obj_model::text_storage::code_points(bytes).enumerate() {
-                if is_surrogate(code) {
-                    match handler {
-                        "surrogatepass" => {
-                            push_u32(&mut out, code, endian);
-                            continue;
-                        }
-                        "ignore" => continue,
-                        "replace" => {
-                            push_u32(&mut out, b'?' as u32, endian);
-                            continue;
-                        }
-                        "backslashreplace" => {
-                            for ch in unicode_escape_codepoint(code).chars() {
-                                push_u32(&mut out, ch as u32, endian);
-                            }
-                            continue;
-                        }
-                        "namereplace" => {
-                            for ch in unicode_name_escape(code).chars() {
-                                push_u32(&mut out, ch as u32, endian);
-                            }
-                            continue;
-                        }
-                        "xmlcharrefreplace" => {
-                            push_xmlcharref_utf32(&mut out, code, endian);
-                            continue;
-                        }
-                        "strict" | "surrogateescape" => {
-                            return Err(invalid_sequence(idx, idx + 1));
-                        }
-                        other => {
-                            return Err(EncodeError::UnknownErrorHandler(other.to_string()));
-                        }
-                    }
-                }
-                push_u32(&mut out, code, endian);
-            }
-            Ok(out)
-        }
-    }
+) -> Result<Cow<'b, [u8]>, EncodeError> {
+    encode_kind_host(kind, errors.unwrap_or("strict"), bytes)
 }
 
-fn read_u16(bytes: &[u8], idx: usize, endian: Endian) -> u16 {
+pub(crate) fn read_u16(bytes: &[u8], idx: usize, endian: Endian) -> u16 {
     match endian {
         Endian::Little => u16::from_le_bytes([bytes[idx], bytes[idx + 1]]),
         Endian::Big => u16::from_be_bytes([bytes[idx], bytes[idx + 1]]),
     }
 }
 
-fn read_u32(bytes: &[u8], idx: usize, endian: Endian) -> u32 {
+pub(crate) fn read_u32(bytes: &[u8], idx: usize, endian: Endian) -> u32 {
     match endian {
         Endian::Little => {
             u32::from_le_bytes([bytes[idx], bytes[idx + 1], bytes[idx + 2], bytes[idx + 3]])
@@ -571,35 +290,6 @@ fn read_u32(bytes: &[u8], idx: usize, endian: Endian) -> u32 {
             u32::from_be_bytes([bytes[idx], bytes[idx + 1], bytes[idx + 2], bytes[idx + 3]])
         }
     }
-}
-
-fn decode_ascii_with_errors(bytes: &[u8], errors: &str) -> Result<Vec<u8>, DecodeFailure> {
-    let mut out = Vec::with_capacity(bytes.len());
-    for (idx, &byte) in bytes.iter().enumerate() {
-        if byte <= 0x7f {
-            out.push(byte);
-            continue;
-        }
-        match errors {
-            "ignore" => {}
-            "replace" => molt_obj_model::text_storage::push_code_point(&mut out, 0xFFFD),
-            "backslashreplace" => push_backslash_bytes(&mut out, &[byte]),
-            "surrogateescape" => {
-                molt_obj_model::text_storage::push_code_point(&mut out, 0xDC00 + byte as u32)
-            }
-            "strict" | "surrogatepass" => {
-                return Err(DecodeFailure::Byte {
-                    pos: idx,
-                    byte,
-                    message: "ordinal not in range(128)",
-                });
-            }
-            other => {
-                return Err(DecodeFailure::UnknownErrorHandler(other.to_string()));
-            }
-        }
-    }
-    Ok(out)
 }
 
 /// The first handler-created UnicodeDecodeError keeps these arguments even
@@ -611,538 +301,19 @@ pub(crate) struct DecodeErrorSpan {
     pub(crate) reason: &'static str,
 }
 
-fn decode_utf8_bytes_with_errors(
-    bytes: &[u8],
-    errors: &str,
-    final_input: bool,
-    initial_error: &mut Option<DecodeErrorSpan>,
-) -> Result<(Vec<u8>, usize), DecodeFailure> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut idx = 0usize;
-    let allow_surrogates = errors == "surrogatepass";
-    while idx < bytes.len() {
-        let first = bytes[idx];
-        if first < 0x80 {
-            out.push(first);
-            idx += 1;
-            continue;
-        }
-        let needed = match first {
-            0xC2..=0xDF => 1,
-            0xE0..=0xEF => 2,
-            0xF0..=0xF4 => 3,
-            _ => {
-                idx = handle_decode_failure(
-                    &mut out,
-                    bytes,
-                    errors,
-                    DecodeErrorSpan {
-                        start: idx,
-                        end: idx + 1,
-                        reason: "invalid start byte",
-                    },
-                    None,
-                    None,
-                )?;
-                continue;
-            }
-        };
-        // CPython defers the two-byte surrogate prefix in non-final input,
-        // even under strict handling; surrogatepass consumes only a complete
-        // three-byte surrogate, leaving malformed sequences to the scanner.
-        if first == 0xED
-            && bytes
-                .get(idx + 1)
-                .is_some_and(|b| (0xA0..=0xBF).contains(b))
-        {
-            if !final_input && bytes.len() - idx == 2 {
-                return Ok((out, idx));
-            }
-            if allow_surrogates
-                && bytes
-                    .get(idx + 2)
-                    .is_some_and(|b| (0x80..=0xBF).contains(b))
-            {
-                let code = ((first & 0x0F) as u32) << 12
-                    | ((bytes[idx + 1] & 0x3F) as u32) << 6
-                    | (bytes[idx + 2] & 0x3F) as u32;
-                initial_error.get_or_insert(DecodeErrorSpan {
-                    start: idx,
-                    end: idx + 1,
-                    reason: "invalid continuation byte",
-                });
-                molt_obj_model::text_storage::push_code_point(&mut out, code);
-                idx += 3;
-                continue;
-            }
-        }
-        let mut code: u32 = (first & (0x7F >> needed)) as u32;
-        let mut failure = None;
-        for off in 1..=needed {
-            let Some(&byte) = bytes.get(idx + off) else {
-                if !final_input {
-                    return Ok((out, idx));
-                }
-                failure = Some((idx + off, "unexpected end of data"));
-                break;
-            };
-            // CPython's UTF-8 scanner excludes the offending continuation from
-            // the error span. Restricted second bytes reject overlong values,
-            // surrogates (unless surrogatepass), and values above U+10FFFF.
-            if !(0x80..=0xBF).contains(&byte)
-                || (off == 1
-                    && ((first == 0xE0 && byte < 0xA0)
-                        || (first == 0xED && byte >= 0xA0)
-                        || (first == 0xF0 && byte < 0x90)
-                        || (first == 0xF4 && byte >= 0x90)))
-            {
-                failure = Some((idx + off, "invalid continuation byte"));
-                break;
-            }
-            code = (code << 6) | (byte & 0x3F) as u32;
-        }
-        if let Some((end, reason)) = failure {
-            idx = handle_decode_failure(
-                &mut out,
-                bytes,
-                errors,
-                DecodeErrorSpan {
-                    start: idx,
-                    end,
-                    reason,
-                },
-                None,
-                None,
-            )?;
-            continue;
-        }
-        molt_obj_model::text_storage::push_code_point(&mut out, code);
-        idx += needed + 1;
-    }
-    Ok((out, idx))
-}
-
-// Resume at the handler's consumed boundary, not necessarily the scanner's
-// error end. CPython surrogatepass consumes one whole surrogate; surrogateescape
-// consumes only a non-ASCII byte prefix (up to four bytes).
-fn handle_decode_failure(
-    out: &mut Vec<u8>,
-    bytes: &[u8],
-    errors: &str,
-    span: DecodeErrorSpan,
-    surrogate: Option<(u32, usize)>,
-    initial_error: Option<&mut Option<DecodeErrorSpan>>,
-) -> Result<usize, DecodeFailure> {
-    let DecodeErrorSpan {
-        start,
-        end,
-        reason: message,
-    } = span;
-    let failure = || {
-        if end == start + 1 {
-            DecodeFailure::Byte {
-                pos: start,
-                byte: bytes[start],
-                message,
-            }
-        } else {
-            DecodeFailure::Range {
-                start,
-                end: end - 1,
-                message,
-            }
-        }
-    };
-    match errors {
-        "ignore" => Ok(end),
-        "replace" => {
-            molt_obj_model::text_storage::push_code_point(out, 0xfffd);
-            Ok(end)
-        }
-        "backslashreplace" => {
-            push_backslash_bytes(out, &bytes[start..end]);
-            Ok(end)
-        }
-        "surrogatepass" => {
-            if let Some((code, width)) = surrogate {
-                if let Some(initial_error) = initial_error {
-                    initial_error.get_or_insert(span);
-                }
-                molt_obj_model::text_storage::push_code_point(out, code);
-                Ok(start + width)
-            } else {
-                Err(failure())
-            }
-        }
-        "surrogateescape" => {
-            let mut next = start;
-            while next < end && next - start < 4 && bytes[next] >= 0x80 {
-                molt_obj_model::text_storage::push_code_point(out, 0xdc00 + u32::from(bytes[next]));
-                next += 1;
-            }
-            if next == start {
-                Err(failure())
-            } else {
-                if let Some(initial_error) = initial_error {
-                    initial_error.get_or_insert(span);
-                }
-                Ok(next)
-            }
-        }
-        "strict" => Err(failure()),
-        other => Err(DecodeFailure::UnknownErrorHandler(other.to_string())),
-    }
-}
-
-/// The incremental UTF-8 consumer retains only the scanner's unconsumed suffix.
-/// Incomplete input is not an error until final input, independent of the error
-/// handler. Ordinary decoders use this same scanner with final_input=true.
-pub(crate) fn decode_utf8_incremental(
-    bytes: &[u8],
-    errors: &str,
-    final_input: bool,
-) -> Result<(Vec<u8>, usize), DecodeTextError> {
-    let mut initial_error = None;
-    decode_utf8_bytes_with_errors(bytes, errors, final_input, &mut initial_error)
-        .map_err(|failure| DecodeTextError::Failure(failure, "utf-8".to_string(), 0, initial_error))
-}
-
-fn handle_unicode_escape_failure(
-    errors: &str,
-    out: &mut Vec<u8>,
-    bytes: &[u8],
-    start: usize,
-    end: usize,
-    failure: DecodeFailure,
-) -> Result<usize, DecodeFailure> {
-    match errors {
-        "ignore" => Ok(end + 1),
-        "replace" => {
-            molt_obj_model::text_storage::push_code_point(out, 0xFFFD);
-            Ok(end + 1)
-        }
-        "backslashreplace" => {
-            if start <= end && end < bytes.len() {
-                push_backslash_bytes(out, &bytes[start..=end]);
-            }
-            Ok(end + 1)
-        }
-        "strict" | "surrogatepass" | "surrogateescape" => Err(failure),
-        other => Err(DecodeFailure::UnknownErrorHandler(other.to_string())),
-    }
-}
-
-fn decode_unicode_escape_with_errors(bytes: &[u8], errors: &str) -> Result<Vec<u8>, DecodeFailure> {
-    use molt_obj_model::text_storage::push_code_point;
-    use molt_obj_model::unicode_escape::{EscapeError, decode_escape};
-
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut idx = 0;
-    while let Some(&byte) = bytes.get(idx) {
-        if byte != b'\\' {
-            push_code_point(&mut out, u32::from(byte));
-            idx += 1;
-            continue;
-        }
-        match decode_escape(bytes, idx, unicode_names2::character) {
-            Ok((length, point)) => {
-                if let Some(point) = point {
-                    push_code_point(&mut out, point);
-                }
-                idx += length;
-            }
-            Err(error) => {
-                let (end, failure) = match error {
-                    EscapeError::TrailingBackslash => (
-                        idx,
-                        DecodeFailure::Byte {
-                            pos: idx,
-                            byte,
-                            message: "\\ at end of string",
-                        },
-                    ),
-                    EscapeError::Invalid { end, message } => (
-                        end,
-                        DecodeFailure::Range {
-                            start: idx,
-                            end,
-                            message,
-                        },
-                    ),
-                };
-                idx = handle_unicode_escape_failure(errors, &mut out, bytes, idx, end, failure)?;
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn utf16_decode_config(bytes: &[u8], kind: EncodingKind) -> (Endian, String, usize) {
-    match kind {
-        EncodingKind::Utf16 => {
-            if bytes.len() >= 2 {
-                if bytes[0] == 0xFF && bytes[1] == 0xFE {
-                    return (Endian::Little, "utf-16-le".to_string(), 2);
-                }
-                if bytes[0] == 0xFE && bytes[1] == 0xFF {
-                    return (Endian::Big, "utf-16-be".to_string(), 2);
-                }
-            }
-            let endian = native_endian();
-            let label = match endian {
-                Endian::Little => "utf-16-le".to_string(),
-                Endian::Big => "utf-16-be".to_string(),
-            };
-            (endian, label, 0)
-        }
-        EncodingKind::Utf16LE => (Endian::Little, "utf-16-le".to_string(), 0),
-        EncodingKind::Utf16BE => (Endian::Big, "utf-16-be".to_string(), 0),
-        _ => (native_endian(), "utf-16-le".to_string(), 0),
-    }
-}
-
-fn decode_utf16_with_errors(
-    bytes: &[u8],
-    errors: &str,
-    endian: Endian,
-    offset: usize,
-    initial_error: &mut Option<DecodeErrorSpan>,
-) -> Result<Vec<u8>, DecodeFailure> {
-    let mut idx = offset;
-    let mut out = Vec::new();
-    while idx < bytes.len() {
-        let remaining = bytes.len() - idx;
-        if remaining < 2 {
-            idx = handle_decode_failure(
-                &mut out,
-                bytes,
-                errors,
-                DecodeErrorSpan {
-                    start: idx,
-                    end: bytes.len(),
-                    reason: "truncated data",
-                },
-                None,
-                Some(&mut *initial_error),
-            )?;
-            continue;
-        }
-        let unit = read_u16(bytes, idx, endian);
-        if (0xd800..=0xdbff).contains(&unit) {
-            if remaining < 4 {
-                idx = handle_decode_failure(
-                    &mut out,
-                    bytes,
-                    errors,
-                    DecodeErrorSpan {
-                        start: idx,
-                        end: bytes.len(),
-                        reason: "unexpected end of data",
-                    },
-                    Some((u32::from(unit), 2)),
-                    Some(&mut *initial_error),
-                )?;
-            } else {
-                let next = read_u16(bytes, idx + 2, endian);
-                if (0xdc00..=0xdfff).contains(&next) {
-                    molt_obj_model::text_storage::push_code_point(
-                        &mut out,
-                        0x10000 + ((u32::from(unit) - 0xd800) << 10) + u32::from(next) - 0xdc00,
-                    );
-                    idx += 4;
-                } else {
-                    idx = handle_decode_failure(
-                        &mut out,
-                        bytes,
-                        errors,
-                        DecodeErrorSpan {
-                            start: idx,
-                            end: idx + 2,
-                            reason: "illegal UTF-16 surrogate",
-                        },
-                        Some((u32::from(unit), 2)),
-                        Some(&mut *initial_error),
-                    )?;
-                }
-            }
-        } else if (0xdc00..=0xdfff).contains(&unit) {
-            idx = handle_decode_failure(
-                &mut out,
-                bytes,
-                errors,
-                DecodeErrorSpan {
-                    start: idx,
-                    end: idx + 2,
-                    reason: "illegal encoding",
-                },
-                Some((u32::from(unit), 2)),
-                Some(&mut *initial_error),
-            )?;
-        } else {
-            molt_obj_model::text_storage::push_code_point(&mut out, u32::from(unit));
-            idx += 2;
-        }
-    }
-    Ok(out)
-}
-
-fn utf32_decode_config(bytes: &[u8], kind: EncodingKind) -> (Endian, String, usize) {
-    match kind {
-        EncodingKind::Utf32 => {
-            if bytes.len() >= 4 {
-                if bytes[0] == 0xFF && bytes[1] == 0xFE && bytes[2] == 0x00 && bytes[3] == 0x00 {
-                    return (Endian::Little, "utf-32-le".to_string(), 4);
-                }
-                if bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0xFE && bytes[3] == 0xFF {
-                    return (Endian::Big, "utf-32-be".to_string(), 4);
-                }
-            }
-            let endian = native_endian();
-            let label = match endian {
-                Endian::Little => "utf-32-le".to_string(),
-                Endian::Big => "utf-32-be".to_string(),
-            };
-            (endian, label, 0)
-        }
-        EncodingKind::Utf32LE => (Endian::Little, "utf-32-le".to_string(), 0),
-        EncodingKind::Utf32BE => (Endian::Big, "utf-32-be".to_string(), 0),
-        _ => (native_endian(), "utf-32-le".to_string(), 0),
-    }
-}
-
-fn decode_utf32_with_errors(
-    bytes: &[u8],
-    errors: &str,
-    endian: Endian,
-    offset: usize,
-    initial_error: &mut Option<DecodeErrorSpan>,
-) -> Result<Vec<u8>, DecodeFailure> {
-    let mut idx = offset;
-    let mut out = Vec::new();
-    while idx < bytes.len() {
-        if bytes.len() - idx < 4 {
-            idx = handle_decode_failure(
-                &mut out,
-                bytes,
-                errors,
-                DecodeErrorSpan {
-                    start: idx,
-                    end: bytes.len(),
-                    reason: "truncated data",
-                },
-                None,
-                Some(&mut *initial_error),
-            )?;
-            continue;
-        }
-        let code = read_u32(bytes, idx, endian);
-        if is_surrogate(code) {
-            idx = handle_decode_failure(
-                &mut out,
-                bytes,
-                errors,
-                DecodeErrorSpan {
-                    start: idx,
-                    end: idx + 4,
-                    reason: "code point in surrogate code point range(0xd800, 0xe000)",
-                },
-                Some((code, 4)),
-                Some(&mut *initial_error),
-            )?;
-        } else if code > 0x10ffff {
-            idx = handle_decode_failure(
-                &mut out,
-                bytes,
-                errors,
-                DecodeErrorSpan {
-                    start: idx,
-                    end: idx + 4,
-                    reason: "code point not in range(0x110000)",
-                },
-                None,
-                Some(&mut *initial_error),
-            )?;
-        } else {
-            molt_obj_model::text_storage::push_code_point(&mut out, code);
-            idx += 4;
-        }
-    }
-    Ok(out)
-}
-
-fn decode_bytes_with_errors(
-    bytes: &[u8],
-    kind: EncodingKind,
-    errors: &str,
-) -> Result<(Vec<u8>, String), DecodeTextError> {
-    let mut initial_error = None;
-    let result = match kind.runtime_class() {
-        CodecRuntimeClass::Utf8 => {
-            match decode_utf8_bytes_with_errors(bytes, errors, true, &mut initial_error) {
-                Ok((text, _)) => Ok((text, "utf-8".to_string())),
-                Err(err) => Err((err, "utf-8".to_string(), 0)),
-            }
-        }
-        CodecRuntimeClass::Utf8Sig => {
-            let data =
-                if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
-                    &bytes[3..]
-                } else {
-                    bytes
-                };
-            match decode_utf8_bytes_with_errors(data, errors, true, &mut initial_error) {
-                Ok((text, _)) => Ok((text, "utf-8".to_string())),
-                Err(err) => Err((err, "utf-8".to_string(), bytes.len() - data.len())),
-            }
-        }
-        CodecRuntimeClass::Charmap => {
-            match decode_single_byte_charmap_with_errors(bytes, kind, errors) {
-                Ok(text) => Ok((text, "charmap".to_string())),
-                Err(err) => Err((err, "charmap".to_string(), 0)),
-            }
-        }
-        CodecRuntimeClass::Ascii => match decode_ascii_with_errors(bytes, errors) {
-            Ok(text) => Ok((text, "ascii".to_string())),
-            Err(err) => Err((err, "ascii".to_string(), 0)),
-        },
-        CodecRuntimeClass::Latin1 => {
-            let mut out = Vec::with_capacity(bytes.len());
-            for &byte in bytes {
-                molt_obj_model::text_storage::push_code_point(&mut out, byte as u32);
-            }
-            Ok((out, "latin-1".to_string()))
-        }
-        CodecRuntimeClass::UnicodeEscape => {
-            match decode_unicode_escape_with_errors(bytes, errors) {
-                Ok(text) => Ok((text, "unicodeescape".to_string())),
-                Err(err) => Err((err, "unicodeescape".to_string(), 0)),
-            }
-        }
-        CodecRuntimeClass::Utf16 | CodecRuntimeClass::Utf16LE | CodecRuntimeClass::Utf16BE => {
-            let (endian, label, offset) = utf16_decode_config(bytes, kind);
-            match decode_utf16_with_errors(bytes, errors, endian, offset, &mut initial_error) {
-                Ok(text) => Ok((text, label)),
-                Err(err) => Err((err, label, 0)),
-            }
-        }
-        CodecRuntimeClass::Utf32 | CodecRuntimeClass::Utf32LE | CodecRuntimeClass::Utf32BE => {
-            let (endian, label, offset) = utf32_decode_config(bytes, kind);
-            match decode_utf32_with_errors(bytes, errors, endian, offset, &mut initial_error) {
-                Ok(text) => Ok((text, label)),
-                Err(err) => Err((err, label, 0)),
-            }
-        }
-    };
-    result.map_err(|(failure, label, input_start)| {
-        DecodeTextError::Failure(failure, label, input_start, initial_error)
-    })
-}
-
 #[derive(Debug)]
 pub(crate) enum DecodeTextError {
     UnknownEncoding(String),
     UnknownErrorHandler(String),
     Failure(DecodeFailure, String, usize, Option<DecodeErrorSpan>),
+    /// A handler or a mapping raised. The exception is pending.
+    Raised,
+}
+
+impl DecodeErrorSpan {
+    pub(crate) const fn place(self) -> (usize, usize, &'static str) {
+        (self.start, self.end, self.reason)
+    }
 }
 
 impl DecodeTextError {
@@ -1162,8 +333,8 @@ impl DecodeTextError {
                     &format!("unknown encoding: {name}"),
                 );
             }
-            Self::UnknownErrorHandler(name)
-            | Self::Failure(DecodeFailure::UnknownErrorHandler(name), _, _, _) => {
+            Self::Raised => return T::exception_sentinel(),
+            Self::UnknownErrorHandler(name) => {
                 // These registered handlers accept encoding errors only. Like
                 // CPython, consult them only after an actual decoding failure.
                 if matches!(name.as_str(), "xmlcharrefreplace" | "namereplace") {
@@ -1176,7 +347,7 @@ impl DecodeTextError {
                 return crate::raise_exception(
                     py,
                     BuiltinExc::LookupError,
-                    &format!("unknown error handler name '{name}'"),
+                    &format!("unknown error handler name '{name:.400}'"),
                 );
             }
             Self::Failure(
@@ -1230,18 +401,7 @@ pub(crate) fn decode_bytes_text(
     let Some(kind) = normalize_encoding(encoding) else {
         return Err(DecodeTextError::UnknownEncoding(encoding.to_string()));
     };
-    let errors_known = matches!(
-        errors,
-        "strict" | "ignore" | "replace" | "backslashreplace" | "surrogateescape" | "surrogatepass"
-    );
-    if errors_known {
-        decode_bytes_with_errors(bytes, kind, errors)
-    } else {
-        match decode_bytes_with_errors(bytes, kind, "strict") {
-            Ok(result) => Ok(result),
-            Err(_) => Err(DecodeTextError::UnknownErrorHandler(errors.to_string())),
-        }
-    }
+    decode_kind_host(kind, errors, bytes).map(|(text, label)| (text, label.to_owned()))
 }
 
 #[cfg(test)]
@@ -1399,7 +559,6 @@ mod encode_tests {
                     end,
                     message,
                 } => (start, end + 1, message),
-                other => panic!("unexpected failure: {other:?}"),
             };
             assert_eq!(
                 (actual_label.as_str(), input_start, actual),
@@ -1407,6 +566,15 @@ mod encode_tests {
                 "{encoding}/{errors}: {input:?}"
             );
         }
+    }
+
+    fn decode_utf8_incremental(
+        input: &[u8],
+        errors: &str,
+        last: bool,
+    ) -> Result<(Vec<u8>, usize), DecodeTextError> {
+        let mut decoder = crate::object::text_codec::Utf8;
+        crate::object::text_codec::decode_host(&mut decoder, errors, input, last)
     }
 
     #[test]
@@ -1432,8 +600,10 @@ mod encode_tests {
             (b"a\xed\xa0", 1, 2, "invalid continuation byte"),
         ];
         for &(input, start, end, reason) in cases {
-            let failure =
-                decode_utf8_bytes_with_errors(input, "strict", true, &mut None).unwrap_err();
+            let failure = decode_utf8_incremental(input, "strict", true).unwrap_err();
+            let DecodeTextError::Failure(failure, ..) = failure else {
+                panic!("unexpected failure: {failure:?}");
+            };
             let actual = match failure {
                 DecodeFailure::Byte { pos, message, .. } => (pos, pos + 1, message),
                 DecodeFailure::Range {
@@ -1441,7 +611,6 @@ mod encode_tests {
                     end,
                     message,
                 } => (start, end + 1, message),
-                other => panic!("unexpected failure: {other:?}"),
             };
             assert_eq!(actual, (start, end, reason), "input={input:?}");
         }
@@ -1772,9 +941,8 @@ mod encode_tests {
             }
             let EncodeError::InvalidSequence {
                 encoding,
-                start,
-                end,
-                reason,
+                span: DecodeErrorSpan { start, end, reason },
+                ..
             } = encode_string_with_errors(&bytes, codec, Some(policy)).unwrap_err()
             else {
                 panic!("{codec}/{policy}: expected UnicodeEncodeError");

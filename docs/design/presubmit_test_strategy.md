@@ -142,6 +142,10 @@ files. Enforce annotated parameters and returns (ANN001–003, ANN201–202),
 no `Any` signatures (ANN401), scoped ignores (PGH003) and the generated
 boxing and layout ABI (`TYPED-BOX-ABI`). Key inherent members by declaring
 type and name. Protect free ABI names and wire values in every scope.
-Identity-like strings and `Any` variables are advisory. Tighten existing
+Block new variable annotations containing `Any` (`TYPED-ANY`) and casts
+to types containing `Any` (`TYPED-CAST`). Use a named record for fixed
+fields and narrow external `object` values before use. Identity-like strings
+and direct literal field writes to inferred empty dictionaries (`TYPED-FIELD`)
+remain advisory. Tighten existing
 debt by rule family through `gate_flip`. Run from the edited checkout
 through its selected environment.

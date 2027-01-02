@@ -163,7 +163,7 @@ impl<'a, 'py> ModuleRetirement<'a, 'py> {
             };
             if unsafe { object_type_id(ptr) } == TYPE_ID_DICT {
                 cleared.push(dictionary);
-                unsafe { dict_clear_in_place_shutdown(self.py, ptr) };
+                unsafe { crate::object::ops::dict_wipe_module_names(self.py, ptr) };
                 // A cell-eligible module's globals are its static cells
                 // (call_anatomy.md 4.5a); they retire with its dictionary.
                 crate::builtins::namespace_slots::retire_static_cells(self.py, ptr);
@@ -341,9 +341,10 @@ mod tests {
                             .as_ptr()
                             .unwrap(),
                     )
-                    .flat_map(|row| [row.key, row.value])
-                    .collect::<Vec<_>>()
-                    .is_empty()
+                    .any(|row| {
+                        crate::object::ops::exact_string_bytes(py, row.key) == Some(b"sentinel")
+                            && obj_from_bits(row.value).is_none()
+                    })
                 });
                 assert!(retirement.advance());
                 assert!(retirement.drain(state));

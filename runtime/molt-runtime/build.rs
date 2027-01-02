@@ -16,6 +16,7 @@ fn main() {
         let value = env::var(key).unwrap_or_else(|_| panic!("Cargo {key} missing"));
         println!("cargo:rustc-env=MOLT_CARGO_{key}={value}");
     }
+    emit_generated_object_abi_symbol();
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let target_family = env::var("CARGO_CFG_TARGET_FAMILY").unwrap_or_default();
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR missing"));
@@ -59,6 +60,17 @@ fn main() {
     println!("cargo:rerun-if-changed=../build_support/variadic_exports.rs");
     println!("cargo:rerun-if-changed=src/object/ops.rs");
     println!("cargo:rerun-if-changed=build.rs");
+}
+
+/// `export_name` takes a literal, so Cargo carries the computed link symbol to
+/// the witness. The runtime asserts that its target build computes the same one.
+fn emit_generated_object_abi_symbol() {
+    let symbol = if env::var_os("CARGO_FEATURE_FREE_THREADED").is_some() {
+        molt_codegen_abi::GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL
+    } else {
+        molt_codegen_abi::GENERATED_OBJECT_ABI_GIL_SYMBOL
+    };
+    println!("cargo:rustc-env=MOLT_GENERATED_OBJECT_ABI_SYMBOL={symbol}");
 }
 
 fn emit_cpython_abi_variadic_export_anchors(manifest_dir: &Path, out_dir: &Path) {

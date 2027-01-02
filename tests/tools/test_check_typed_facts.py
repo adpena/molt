@@ -14,7 +14,7 @@ import pytest
 
 from tests.process_guard_common import run_guarded_test_process
 from tools import check_typed_facts
-from tools.check_typed_facts import Severity
+from tools.check_typed_facts import Finding, Severity
 
 OLD = "def old(value):\n    return value\n"
 
@@ -26,6 +26,26 @@ def _git(root: Path, *args: str) -> None:
         capture_output=True,
         text=True,
     )
+
+
+def _commit(root: Path) -> None:
+    _git(root, "add", "-A")
+    _git(
+        root,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "base",
+    )
+
+
+def _findings(root: Path, path: str) -> tuple[Finding, ...]:
+    change = check_typed_facts.added_lines(root, "HEAD")
+    return check_typed_facts.check(root, change, (Path(path),))
 
 
 @pytest.fixture
@@ -40,18 +60,7 @@ def repo(tmp_path: Path) -> Path:
     )
     (root / "lib.py").write_text(OLD, encoding="utf-8")
     _git(root, "init", "-q", "-b", "main")
-    _git(root, "add", "-A")
-    _git(
-        root,
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@example.invalid",
-        "commit",
-        "-q",
-        "-m",
-        "base",
-    )
+    _commit(root)
     return root
 
 
@@ -64,9 +73,35 @@ def test_a_new_untyped_signature_blocks_and_the_old_backlog_does_not(
         "    return value\n",
         encoding="utf-8",
     )
-    findings = check_typed_facts.check(repo, "HEAD", (Path("lib.py"),))
+    findings = _findings(repo, "lib.py")
     blocking = [f for f in findings if f.severity is Severity.BLOCKING]
     assert {(f.line, f.rule) for f in blocking} == {(5, "ANN001"), (5, "ANN201")}
+
+
+BODY = OLD + "".join(f"\n\nROW_{n} = {n}\n" for n in range(20))
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (BODY, set()),
+        (BODY + "\n\ndef new(value) -> int:\n    return 1\n", {(65, "ANN001")}),
+        (BODY.replace("old(value)", "old(other)"), {(1, "ANN001"), (1, "ANN201")}),
+    ],
+    ids=["moved", "one new line", "one edited line"],
+)
+def test_a_moved_line_is_old_and_a_line_that_the_move_adds_is_new(
+    repo: Path, text: str, expected: set[tuple[int, str]]
+) -> None:
+    # The switch moved the frozen front end; a diff of one path called each of
+    # its lines new, and 144 old signatures blocked the landing.
+    (repo / "lib.py").write_text(BODY, encoding="utf-8")
+    _commit(repo)
+    (repo / "donor").mkdir()
+    _git(repo, "mv", "lib.py", "donor/lib.py")
+    (repo / "donor" / "lib.py").write_text(text, encoding="utf-8")
+    findings = _findings(repo, "donor/lib.py")
+    assert {(f.line, f.rule) for f in findings} == expected
 
 
 def test_an_identity_shaped_str_is_advisory_and_other_strings_are_not(
@@ -77,9 +112,77 @@ def test_an_identity_shaped_str_is_advisory_and_other_strings_are_not(
         + "\n\nclass Row:\n    kind: str\n    reason: str\n    surface_kind: str | None\n",
         encoding="utf-8",
     )
-    findings = check_typed_facts.check(repo, "HEAD", (Path("lib.py"),))
+    findings = _findings(repo, "lib.py")
     advisory = {(f.line, f.rule) for f in findings if f.severity is Severity.ADVISORY}
     assert advisory == {(6, "TYPED-IDENTITY"), (8, "TYPED-IDENTITY")}
+
+
+def test_new_type_erasure_blocks_but_record_metadata_and_old_debt_do_not(
+    repo: Path,
+) -> None:
+    path = Path("lib.py")
+    source = """import typing as t
+from typing import Any as Dynamic, cast as convert
+old: Dynamic
+pair: tuple[
+    Dynamic,
+    int,
+]
+"""
+    (repo / path).write_text(source, encoding="utf-8")
+    _commit(repo)
+    (repo / path).write_text(
+        source.replace("    int,", "    t.Any,")
+        + """row: 'dict[str, Dynamic]' = {}
+value = convert(list[Dynamic], row)
+other = t.cast(t.Any, row)
+label: t.Literal["Any"]
+amount: t.Annotated[int, "Any"]
+counts: dict[str, int] = {}
+counts["name"] = 1
+data = {}
+data["name"] = value
+data = counts
+data["other"] = 2
+""",
+        encoding="utf-8",
+    )
+    findings = check_typed_facts.check(
+        repo, check_typed_facts.added_lines(repo, "HEAD"), (path,)
+    )
+    assert [(f.line, f.rule, f.severity) for f in findings] == [
+        (6, "TYPED-ANY", Severity.BLOCKING),
+        (8, "TYPED-ANY", Severity.BLOCKING),
+        (9, "TYPED-CAST", Severity.BLOCKING),
+        (10, "TYPED-CAST", Severity.BLOCKING),
+        (16, "TYPED-FIELD", Severity.ADVISORY),
+    ]
+
+
+def test_any_in_a_signature_container_and_behind_an_alias_blocks(repo: Path) -> None:
+    (repo / "lib.py").write_text(
+        """from typing import Any
+Report = dict[str, Any]
+def take(row: dict[str, Any]) -> list[Any]:
+    return [row]
+def give(report: Report) -> int:
+    held: Report = report
+    return len(held)
+""",
+        encoding="utf-8",
+    )
+    assert [(f.line, f.rule) for f in _findings(repo, "lib.py")] == [
+        (3, "TYPED-ANY"),
+        (3, "TYPED-ANY"),
+        (5, "TYPED-ANY"),
+        (6, "TYPED-ANY"),
+    ]
+
+
+def test_non_python_change_needs_no_python_manifest_or_git(tmp_path: Path) -> None:
+    paths = check_typed_facts.checked_python_paths(tmp_path, ["README.md"])
+    nothing = check_typed_facts.AddedLines(tmp_path, {}, frozenset())
+    assert check_typed_facts.check(tmp_path, nothing, paths) == ()
 
 
 def test_excluded_and_generated_files_are_not_checked(repo: Path) -> None:

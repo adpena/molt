@@ -8,7 +8,7 @@ use crate::builtins::exceptions::{
 use crate::object::payload_refs;
 use crate::{
     MoltObject, PyToken, TYPE_ID_DICT, TYPE_ID_TYPE, call_callable0, call_callable1,
-    call_callable3, class_dict_bits, class_mro_pinned, clear_exception,
+    call_callable3, class_mro_pinned, clear_exception,
     contextlib_async_exitstack_enter_context_poll_fn_addr,
     contextlib_async_exitstack_exit_poll_fn_addr, contextlib_asyncgen_enter_poll_fn_addr,
     contextlib_asyncgen_exit_poll_fn_addr, dec_ref_bits, dict_get_in_place, dynamic_attr_name_bits,
@@ -149,9 +149,8 @@ fn contextlib_check_methods(
             let Some(class_ptr) = class_obj.as_ptr() else {
                 continue;
             };
-            let dict_bits = unsafe { class_dict_bits(class_ptr) };
-            let dict_obj = obj_from_bits(dict_bits);
-            let Some(dict_ptr) = dict_obj.as_ptr() else {
+            let Some(dict_ptr) = (unsafe { crate::object::native_base::namespace(class_ptr) })
+            else {
                 continue;
             };
             if unsafe { object_type_id(dict_ptr) } != TYPE_ID_DICT {

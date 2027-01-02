@@ -5,6 +5,7 @@
 //! `extern "C"` imports and they are resolved at link time.
 
 use crate::audit::AuditArgs;
+use crate::builtins::type_names::object_type_name;
 use crate::object::ops::string_obj_to_owned as _string_obj_to_owned;
 use crate::*;
 use num_bigint::{BigInt, Sign};
@@ -104,15 +105,16 @@ pub extern "C" fn __molt_crypto_string_obj_to_owned(
 #[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_crypto_type_name"))]
 pub extern "C" fn __molt_crypto_type_name(
     __molt_context: u64,
+    form: u32,
     bits: u64,
     out_ptr: *mut *const u8,
     out_len: *mut usize,
 ) -> i32 {
     {
         let _py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
-        let obj = obj_from_bits(bits);
-        let name = type_name(_py, obj);
-        let bytes = name.into_owned().into_bytes().into_boxed_slice();
+        let form = TypeNameForm::from_code(form).expect("a code that a runtime crate sent");
+        let name = object_type_name(_py, form, bits);
+        let bytes = name.into_bytes().into_boxed_slice();
         unsafe { crate::resource::bridge_buffer::export_u8_box(bytes, out_ptr, out_len) }
     }
 }

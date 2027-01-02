@@ -356,7 +356,7 @@ pub(crate) fn utf8_codepoint_count_cached(
     utf8_count_prefix_blocked(bytes, bytes.len())
 }
 
-pub(super) fn utf8_byte_to_char_index_cached(
+pub(crate) fn utf8_byte_to_char_index_cached(
     _py: &PyToken<'_>,
     bytes: &[u8],
     byte_idx: usize,

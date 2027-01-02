@@ -202,10 +202,13 @@ pub(super) struct CompiledTexts {
     pub report: Vec<String>,
 }
 
-fn code_slots(ops: &[OpIR]) -> usize {
-    ops.iter()
-        .filter(|op| op.kind == OpKind::CodeSlotSet)
-        .count()
+/// The slots that some operations fill. Copies of a `finally` suite fill the
+/// slot of one definition more than once.
+fn code_slots<'a>(ops: impl Iterator<Item = &'a OpIR>) -> usize {
+    ops.filter(|op| op.kind == OpKind::CodeSlotSet)
+        .filter_map(|op| op.s_value.as_deref())
+        .collect::<BTreeSet<_>>()
+        .len()
 }
 
 /// The image already numbered every definition. A wire request reports
@@ -215,11 +218,47 @@ pub(super) enum EntrySlots<'a> {
     AddText(&'a [FunctionIR]),
 }
 
+/// The package of a module that the program runs by name. `runpy` imports it
+/// before the first statement of that module.
+#[derive(Clone, Copy)]
+pub(super) enum EntryPackage<'a> {
+    /// A registry row with an initializer. The row starts its own parents.
+    Source(&'a str),
+    /// A namespace has no initializer. The import system makes the module.
+    Namespace(&'a str),
+}
+
+impl EntryPackage<'_> {
+    fn import(self) -> Vec<OpIR> {
+        use molt_ir::runtime_fn_generated::RuntimeFn;
+        const NAME: &str = "package";
+        const MODULE: &str = "package_module";
+        match self {
+            Self::Source(name) => {
+                const SLOT: &str = "package_slot";
+                let mut slot = OpIR::new(OpKind::ModuleSlot);
+                slot.s_value = Some(name.to_owned());
+                slot.out = Some(SLOT.to_owned());
+                vec![
+                    slot,
+                    operands(OpKind::Box, &[SLOT], Some(NAME)),
+                    call(RuntimeFn::ModuleEnsure.symbol(), &[NAME], MODULE),
+                ]
+            }
+            Self::Namespace(name) => vec![
+                text(name, NAME),
+                call(RuntimeFn::ModuleImport.symbol(), &[NAME], MODULE),
+            ],
+        }
+    }
+}
+
 pub(super) fn build(
     input: &wire::ProgramApplicationEntries,
     minor: TargetMinor,
     constants: Vec<OpIR>,
     source_slots: EntrySlots<'_>,
+    package: Option<EntryPackage<'_>>,
 ) -> Result<Vec<FunctionIR>, String> {
     let slots =
         i64::try_from(input.code_slots).map_err(|_| "invalid application code-slot count")?;
@@ -268,14 +307,13 @@ pub(super) fn build(
     }
     let slots = match source_slots {
         EntrySlots::Complete => slots,
-        EntrySlots::AddText(bodies) => bodies
-            .iter()
-            .map(|body| body.ops.as_slice())
-            .chain([constants.as_slice()])
-            .try_fold(slots, |total, ops| {
-                total.checked_add(i64::try_from(code_slots(ops)).ok()?)
-            })
-            .ok_or("too many code slots")?,
+        EntrySlots::AddText(bodies) => {
+            let ops = bodies.iter().flat_map(|body| &body.ops).chain(&constants);
+            i64::try_from(code_slots(ops))
+                .ok()
+                .and_then(|texts| slots.checked_add(texts))
+                .ok_or("too many code slots")?
+        }
     };
     let bootstrap = prefix(input, minor, slots);
     // Materialize the image once per interpreter. Keep the large object
@@ -288,6 +326,7 @@ pub(super) fn build(
     if let Some(symbol) = &input.sys_initializer {
         attached.push(call(symbol, &[], "v9"));
     }
+    attached.extend(package.into_iter().flat_map(EntryPackage::import));
     let mut host = attached.clone();
     host.extend([
         call(&input.entry_symbol, &[], "v1"),
@@ -367,6 +406,7 @@ impl super::OwnerSession {
             minor,
             constants,
             EntrySlots::AddText(&texts.functions),
+            None,
         )?;
         let entries = functions.len();
         functions.extend(texts.functions);
@@ -451,7 +491,14 @@ mod tests {
     fn each_application_entry_matches_the_previous_operation_stream() {
         for (name, baseline) in baselines() {
             let minor = TargetMinor::from_minor(baseline.minor).unwrap();
-            let actual = build(&baseline.request, minor, Vec::new(), EntrySlots::Complete).unwrap();
+            let actual = build(
+                &baseline.request,
+                minor,
+                Vec::new(),
+                EntrySlots::Complete,
+                None,
+            )
+            .unwrap();
             assert_eq!(
                 rmp_serde::to_vec_named(&actual).unwrap(),
                 rmp_serde::to_vec_named(&baseline.functions).unwrap(),
@@ -517,12 +564,18 @@ mod tests {
     fn text_slots_extend_partial_counts_once_and_refuse_overflow() {
         let mut request = baselines().remove("named_full_spawn").unwrap().request;
         let minor = TargetMinor::from_minor(14).unwrap();
+        let set = |symbol: &str| {
+            let mut op = OpIR::new(OpKind::CodeSlotSet);
+            op.s_value = Some(symbol.into());
+            op
+        };
+        // Two exits of one `finally` suite install the same code.
         let text = FunctionIR {
-            ops: vec![OpIR::new(OpKind::CodeSlotSet)],
+            ops: vec![set("inner"), set("inner")],
             ..Default::default()
         };
         let slots = |request: &wire::ProgramApplicationEntries, mode| {
-            build(request, minor, vec![OpIR::new(OpKind::CodeSlotSet)], mode).map(|functions| {
+            build(request, minor, vec![set("text")], mode, None).map(|functions| {
                 functions
                     .into_iter()
                     .flat_map(|f| f.ops)
@@ -553,7 +606,8 @@ mod tests {
                 &source,
                 TargetMinor::from_minor(13).unwrap(),
                 Vec::new(),
-                EntrySlots::Complete
+                EntrySlots::Complete,
+                None,
             )
             .is_err()
         );
@@ -564,7 +618,8 @@ mod tests {
                 &compiled,
                 TargetMinor::from_minor(14).unwrap(),
                 Vec::new(),
-                EntrySlots::Complete
+                EntrySlots::Complete,
+                None,
             )
             .is_err()
         );

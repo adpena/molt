@@ -1,6 +1,7 @@
 mod admission;
 mod archive;
 mod files;
+pub(crate) use files::refresh_cache_entry_recency;
 mod lock;
 mod objects;
 mod paths;

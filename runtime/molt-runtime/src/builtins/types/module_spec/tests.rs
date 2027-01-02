@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    molt_call_bind_attached_body, molt_callargs_new_attached_body,
+    molt_callargs_push_pos_attached_body,
+};
 
 fn str_bits(py: &PyToken<'_>, value: &[u8]) -> u64 {
     let ptr = alloc_string(py, value);

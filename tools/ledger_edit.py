@@ -3,9 +3,8 @@
 next-key.
 
 ``docs/agent/V1_HANDOFF_FINDINGS.md`` owns the burndown. Its protocol moves a
-row, its family in the dependency order and the generated finding identities
-together. Each command edits through ``tools.finding_status``'s projection,
-rewrites ``tests/findings/finding_ids.py`` and refuses to write unless the
+row and its family in the dependency order together. Each command edits
+through ``tools.finding_status``'s projection and refuses to write unless the
 family-coverage check (``tools/finding_coverage.py``) passes afterwards, so a
 row never lands outside the DAG.
 
@@ -52,7 +51,7 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 bind_repository_imports(__file__)
 
-from tools import finding_coverage, finding_status, gen_finding_ids  # noqa: E402
+from tools import finding_coverage, finding_status  # noqa: E402
 
 LEDGER = Path("docs/agent/V1_HANDOFF_FINDINGS.md")
 FIXED_HEADING = "## Fixed after the handoff"
@@ -746,11 +745,7 @@ def main(argv: list[str] | None = None, *, root: Path = _REPO_ROOT) -> int:
         )
         return 1
     path.write_text(updated, encoding="utf-8")
-    projection = root / gen_finding_ids.OUTPUT
-    projection.write_text(gen_finding_ids.render(root), encoding="utf-8")
-    print(
-        f"ledger_edit: {args.command} {subject}; wrote {LEDGER} and {gen_finding_ids.OUTPUT}"
-    )
+    print(f"ledger_edit: {args.command} {subject}; wrote {LEDGER}")
     if args.command in ("close", "merge"):
         for reference in _references(updated, args.key):
             print(f"  still names {args.key}: {reference}")

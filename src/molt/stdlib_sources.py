@@ -11,6 +11,8 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
+from molt import input_report
+
 if TYPE_CHECKING:
     from molt._stdlib_members_generated import Member, ReleaseIndex, SourcePin
     from molt._stdlib_reference_pins_generated import ReferencePin, ReferenceUse
@@ -39,6 +41,7 @@ def upstream_lib(checkout: Path, release: str) -> Path:
     """Discovery checks selected hashes at capture. Do no whole-tree work here."""
     index = source_index(release)
     lib = _directory(checkout, index) / "Lib"
+    input_report.report_probe(lib)
     if not lib.is_dir() or lib.resolve(strict=True) != lib:
         raise RuntimeError(
             f"missing pinned CPython {release} sources at {lib}. "
@@ -57,11 +60,20 @@ class _SourceTree(NamedTuple):
     use: ReferenceUse | None = None
 
 
+def _pins_digest(files: Mapping[str, SourcePin | ReferencePin]) -> str:
+    pins = "".join(f"{path} {pin.git_object}\n" for path, pin in sorted(files.items()))
+    return hashlib.sha256(pins.encode("ascii")).hexdigest()
+
+
+def pinned_c_digest(index: ReleaseIndex) -> str:
+    """The identity of the C text that Molt admits from one release."""
+    return _pins_digest(index.c_sources)
+
+
 def _pinned_name(prefix: str, files: Mapping[str, SourcePin | ReferencePin]) -> str:
     # The admitted files change without a new revision, so their pins name
     # the directory.
-    pins = "".join(f"{path} {pin.git_object}\n" for path, pin in sorted(files.items()))
-    return f"{prefix}-{hashlib.sha256(pins.encode('ascii')).hexdigest()[:16]}"
+    return f"{prefix}-{_pins_digest(files)[:16]}"
 
 
 def _c_tree(checkout: Path, index: ReleaseIndex) -> _SourceTree:
@@ -106,6 +118,20 @@ def upstream_c_sources(checkout: Path, release: str) -> Path:
             f"missing pinned CPython {release} C sources at {root}. "
             f"Run molt setup --install-stdlib-sources {release}"
         )
+    return root
+
+
+def verified_c_sources(checkout: Path, release: str) -> Path:
+    """The same root, after a check of every file against its pin."""
+    root = upstream_c_sources(checkout, release)
+    try:
+        for _ in _verified_files(_c_tree(checkout, source_index(release)), root):
+            pass
+    except (OSError, ValueError) as error:
+        raise RuntimeError(
+            f"{error}. The build compiles only the pinned text. Run "
+            f"molt setup --install-stdlib-sources {release}"
+        ) from error
     return root
 
 

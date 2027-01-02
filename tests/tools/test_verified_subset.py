@@ -492,7 +492,10 @@ def test_excluded_scope_is_typed_and_distinct_from_conformance_debt(
     source.parent.mkdir(parents=True)
     source.write_text(
         "# MOLT_META: verified_subset_scope=capability_policy "
-        "expect_fail=molt expect_fail_reason=requires_ffi\n",
+        "expect_fail=molt expect_fail_reason=requires_ffi "
+        "expect_molt_returncode=1 expect_molt_stdout_sha256="
+        + "0" * 64
+        + " expect_molt_error=none\n",
         encoding="utf-8",
     )
 

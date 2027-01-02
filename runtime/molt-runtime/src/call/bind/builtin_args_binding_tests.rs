@@ -330,24 +330,10 @@ fn specialized_builtin_binding_owns_raw_admission_with_or_without_trampolines() 
             // Cover ordinary arguments, direct dictionary mutation, and
             // closure-owned exception init: all three execution strategies.
             for (name, symbol, arity) in [
-                (
-                    "molt_object_init_subclass",
-                    fn_ref!(molt_object_init_subclass),
-                    1,
-                ),
                 ("molt_object_init", fn_ref!(molt_object_init), 1),
                 ("molt_object_new_bound", fn_ref!(molt_object_new_bound), 1),
                 ("molt_file_reconfigure", fn_ref!(molt_file_reconfigure), 6),
                 ("molt_memoryview_cast", fn_ref!(molt_memoryview_cast), 4),
-                #[cfg(feature = "stdlib_serial")]
-                (
-                    "molt_binascii_a2b_base64",
-                    crate::builtins::functions::RuntimeCallableRef {
-                        key: fn_key!(molt_binascii_a2b_base64),
-                        target: crate::molt_binascii_a2b_base64 as *const (),
-                    },
-                    2,
-                ),
                 ("dict_update_method", fn_ref!(dict_update_method), 2),
                 (
                     "molt_exception_init_owned",
@@ -434,9 +420,7 @@ fn published_native_constructors_own_raw_admission_and_argument_custody() {
                 ("memoryview", builtins.memoryview),
             ] {
                 assert!(
-                    crate::builtins::types::native_constructors::owns_constructor_descriptors(
-                        py, class
-                    )
+                    crate::builtins::types::native_constructors::call_runs_phases(builtins, class)
                 );
                 let function = crate::molt_get_attr_name_attached_body(py, class, key);
                 assert!(!exception_pending(py), "{name}.__new__ lookup");
@@ -447,8 +431,12 @@ fn published_native_constructors_own_raw_admission_and_argument_custody() {
                     builtins.builtin_function_or_method
                 );
                 assert_eq!(
-                    class_attr_lookup_raw_mro(py, obj_from_bits(class).as_ptr().unwrap(), key)
-                        .expect("operation succeeds"),
+                    crate::class_attr_lookup_raw_mro(
+                        py,
+                        obj_from_bits(class).as_ptr().unwrap(),
+                        key
+                    )
+                    .expect("operation succeeds"),
                     Some(function),
                     "{name}.__new__ must use the published callable"
                 );

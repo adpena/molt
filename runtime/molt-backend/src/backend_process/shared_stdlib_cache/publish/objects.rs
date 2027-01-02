@@ -5,7 +5,8 @@
 //! there is no mixed object/sidecar generation.
 
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
-use std::fs::File;
+use molt_source_capture::host::{self, Host};
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -16,7 +17,8 @@ use sha2::{Digest, Sha256};
 use super::files::{refresh_cache_entry_recency, sha256_file_hex};
 use super::lock::{with_shared_stdlib_cache_producer_lock, with_shared_stdlib_cache_publish_lock};
 use super::paths::{
-    NATIVE_STDLIB_OBJECT_DIRECTORY, native_stdlib_archive_entry_path, stdlib_archive_cache_root,
+    NATIVE_STDLIB_OBJECT_DIRECTORY, native_stdlib_archive_entry_path, resolved_archive_path,
+    stdlib_archive_cache_root,
 };
 use crate::backend_process::native_batch::{
     MappedObject, NativeBatchObjectJob, NativeWorkerOrigin, validate_native_object_bytes,
@@ -75,8 +77,11 @@ impl Constituent {
 pub(crate) struct NativeObjectCache {
     /// Only constituent objects can outlive the run that links them.
     object_root: PathBuf,
-    /// Request-owned projections, application plans and refused emissions.
+    /// Request-owned projections and application plans.
     cache_root: PathBuf,
+    /// Refused emissions. An error names one, so they outlive the build and
+    /// end with the workspace that holds the build.
+    refused_root: PathBuf,
     authority: ObjectAuthority,
     /// The backend executable whose bytes the authority binds, and its file
     /// stamp when they were hashed. Workers run that path; a rebuild that
@@ -131,7 +136,7 @@ struct ExecutableStamp {
 
 impl ExecutableStamp {
     fn of(path: &Path) -> io::Result<Self> {
-        let metadata = std::fs::metadata(path)?;
+        let metadata = host::metadata(path).required(path)?;
         Ok(Self {
             len: metadata.len(),
             modified: metadata.modified().ok(),
@@ -195,6 +200,29 @@ impl Write for DigestWriter<'_> {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// Where constituent objects and refused emissions go. A private archive root
+/// inside the run's workspace ends with its build, so neither may stay there.
+/// The CLI names that root by its resolved path, so the comparison resolves too.
+fn outliving_roots(
+    cache_root: &Path,
+    workspace: Option<OsString>,
+    cache: Option<OsString>,
+) -> io::Result<(PathBuf, PathBuf)> {
+    let shared = || Ok((cache_root.to_path_buf(), cache_root.to_path_buf()));
+    let Some(workspace) = workspace.filter(|root| !root.is_empty()) else {
+        return shared();
+    };
+    let workspace = resolved_archive_path(Path::new(&workspace))?;
+    if !resolved_archive_path(cache_root)?.starts_with(&workspace) {
+        return shared();
+    }
+    let objects = cache.filter(|root| !root.is_empty()).map(PathBuf::from);
+    Ok((
+        objects.unwrap_or_else(|| cache_root.to_path_buf()),
+        workspace,
+    ))
 }
 
 impl NativeObjectCache {
@@ -304,16 +332,15 @@ impl NativeObjectCache {
         };
         eprintln!("MOLT_BACKEND: native objects keyed by {basis}");
         let cache_root = stdlib_archive_cache_root(archive)?;
-        let object_root = environment
-            .var_os(BackendEnv::MOLT_RUN_WORKSPACE)
-            .filter(|workspace| !workspace.is_empty() && cache_root.starts_with(workspace))
-            .and_then(|_| environment.var_os(BackendEnv::MOLT_CACHE))
-            .filter(|root| !root.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| cache_root.clone());
+        let (object_root, refused_root) = outliving_roots(
+            &cache_root,
+            environment.var_os(BackendEnv::MOLT_RUN_WORKSPACE),
+            environment.var_os(BackendEnv::MOLT_CACHE),
+        )?;
         Ok(Some(Self {
             object_root,
             cache_root,
+            refused_root,
             authority: ObjectAuthority::from_manifest(&authority)?,
             executable,
             stamp,
@@ -436,11 +463,13 @@ impl NativeObjectCache {
     /// the same input holds different bytes. Outside every entry directory, so
     /// keeping it is not a use of the entry; eviction owns no name here.
     fn refused_object_path(&self, key: &[u8; 32], digest: &[u8; 32]) -> PathBuf {
-        self.cache_root.join("native-stdlib-refused").join(format!(
-            "{}-{}.o",
-            bytes_to_lower_hex(key),
-            bytes_to_lower_hex(digest)
-        ))
+        self.refused_root
+            .join("native-stdlib-refused")
+            .join(format!(
+                "{}-{}.o",
+                bytes_to_lower_hex(key),
+                bytes_to_lower_hex(digest)
+            ))
     }
 
     /// Admit an immutable generation as a mapping of its object bytes.
@@ -456,10 +485,8 @@ impl NativeObjectCache {
     ) -> io::Result<Option<(MappedObject, NativeWorkerOrigin)>> {
         let path = self.path(key);
         with_shared_stdlib_cache_publish_lock(&path, || {
-            let file = match File::open(&path) {
-                Ok(file) => file,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-                Err(error) => return Err(error),
+            let Some(file) = host::open(&path).found()? else {
+                return Ok(None);
             };
             let bytes = unsafe { memmap2::MmapOptions::new().map(&file) }?;
             // Older envelopes have no emission origin. They are unadmitted
@@ -493,8 +520,8 @@ impl NativeObjectCache {
         }
         let path = self.path(key);
         with_shared_stdlib_cache_publish_lock(&path, || {
-            match File::open(&path) {
-                Ok(existing) => {
+            match host::open(&path) {
+                Host::Present(existing) => {
                     let bytes = unsafe { memmap2::MmapOptions::new().map(&existing) }?;
                     if bytes.starts_with(MAGIC) {
                         let (offset, winner) = admitted_object(&bytes, key)?;
@@ -545,8 +572,8 @@ impl NativeObjectCache {
                     // Unsupported old envelopes are replaced only under this
                     // publication lock, after the complete new origin is bound.
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+                Host::Absent => {}
+                Host::Fault(fault) => return Err(fault.into()),
             }
             molt_artifact_publish::write_atomically(&path, |writer| {
                 writer.write_all(MAGIC)?;

@@ -23,7 +23,7 @@ known-bad list — is exactly what the parity contract forbids. This ratchet mak
 
 | File | Role |
 |---|---|
-| `differential_expectations.json` | **Single source of truth** for every KNOWN-failing differential test, dimensioned by backend (`native`/`llvm`/`wasm`) × CPython version. Each `fail` dimension carries its owner + `root_cause` + `evidence`. The owner is `finding`, an open row of the findings ledger as the typed identity of `tests/findings/finding_ids.py`; entries of families that have not migrated keep a legacy free-text `tracking` owner (exactly one of the two). The `regrtest` block keys CPython's own tests (`test.<module>[::<Class>::<method>]`, dimensions `<backend>@<version>`); its entries always name a `finding`, and `tools/cpython_regrtest.py` classifies every run against them. |
+| `differential_expectations.json` | **Single source of truth** for every KNOWN-failing differential test, dimensioned by backend (`native`/`llvm`/`wasm`) × CPython version. Each `fail` dimension carries its owner + `root_cause` + `evidence`. The owner is `finding`, an open row of the findings ledger checked by `tests/findings`; entries of families that have not migrated keep a legacy free-text `tracking` owner (exactly one of the two). The `regrtest` block keys CPython's own tests (`test.<module>[::<Class>::<method>]`, dimensions `<backend>@<version>`); its entries always name a `finding`, and `tools/cpython_regrtest.py` classifies every run against them. |
 | `honesty_baseline.json` | The committed one-way ratchet: per-backend `expected_fail_ceiling` (may only **decrease**). |
 | `native_calibration.jsonl` | The committed NATIVE reality snapshot: one JSON line per test with its **raw** status (before the xfail/xpass overlay), produced by `tests/molt_diff.py` with `MOLT_DIFF_RESULTS_JSONL` set. |
 | `../check_suite_honesty.py` | The guard. Reconciles the manifest against the snapshot in **both directions** and against the baseline. |
@@ -193,9 +193,11 @@ The test suite is `tests/test_check_suite_honesty.py`.
 
 | Channel | Owns | Tracking | Mechanism |
 |---|---|---|---|
-| per-test `verified_subset_scope=dynamic_execution_policy` + `expect_fail=molt` + `expect_fail_reason=too_dynamic_policy` | exec/eval/compile — **excluded by design** | source metadata | `molt_diff` xfails; verified-subset projection excludes |
-| inline `# MOLT_META: expect_fail=molt` | per-test known gaps with an inline `expect_fail_reason`; `expect_fail_reason=open_finding finding=HF-n` with a pinned exit status and stdout names the open ledger row that owns the gap | the inline reason, or the typed `finding` | `molt_diff` xfails → resolved `pass`; a pin mismatch or a pass fails |
+| per-test `verified_subset_scope=dynamic_execution_policy` + `expect_fail=molt` + `expect_fail_reason=too_dynamic_policy` + the ending (below) | exec/eval/compile — **excluded by design** | source metadata | `molt_diff` xfails; verified-subset projection excludes |
+| inline `# MOLT_META: expect_fail=molt expect_fail_reason=<reason>` + the ending (below) | per-test known gaps; `expect_fail_reason=open_finding finding=HF-n` names the open ledger row that owns the gap | the inline reason, or the typed `finding` | `molt_diff` xfails → resolved `pass`; a pin mismatch or a pass fails |
 | **this ratchet** | **silent fixable debts** | owner (`finding` or legacy `tracking`) + `root_cause` + `evidence`, machine-checked | down-only manifest gate |
+
+The ending is `expect_molt_returncode=<n> expect_molt_stdout_sha256=<digest> expect_molt_error=<percent-encoded stderr, or none>`. A mark without it does not load.
 
 The first two are *runtime suppressions* (they make a fail resolve to a green
 `pass` inside `molt_diff`). This ratchet is a *contract* over what remains — the

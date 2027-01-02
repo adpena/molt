@@ -15,7 +15,7 @@ loads the memory index itself. It reports:
   * the live worktree count against the drift gate's SPRAWL threshold.
 
 Every section is guarded, and the whole digest runs under the fail-open
-wrapper. It is the only hook (owner, 2026-10-21): no hook stops work.
+wrapper. No hook stops work (owner, 2026-10-21).
 """
 
 from __future__ import annotations

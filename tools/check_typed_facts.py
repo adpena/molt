@@ -13,15 +13,17 @@ Classes of finding:
   (ANN001, ANN002, ANN003, ANN201, ANN202), ``Any`` in a signature (ANN401),
   and a ``type: ignore`` without a rule code (PGH003).
 * **Blocking** (TYPED-BOX-ABI): a second definition of a generated ABI fact.
+* **Blocking** (AST): variable annotations and typing casts containing Any.
 * **Advisory** (AST): an identity-shaped name (``kind``, ``role``, ``mode``,
-  ``state``, ``status``, ``tier``, ``surface`` ...) annotated as plain ``str``,
-  and ``Any`` in a variable annotation. A closed type (a generated ``Literal``
+  ``state``, ``status``, ``tier``, ``surface`` ...) annotated as plain ``str``.
+  Literal field writes to inferred empty dictionaries are advisory too.
+  A closed type (a generated ``Literal``
   or an enum from the fact's one authority) is the default; the advisory asks
   for one or for the reason a string is necessary.
 
 ``--changed --base SHA`` is the landing gate (blocking findings exit 1).
-``tools/hooks/typed_facts.py`` calls ``hook_context`` after every Python edit
-and shows every finding to the author; it never blocks.
+``hook_context`` gives the findings of one edited file as text for a hook; it
+never blocks. No hook calls it today.
 """
 
 from __future__ import annotations
@@ -105,12 +107,15 @@ def generated_outputs(root: Path) -> frozenset[str]:
 
 def checked_python_paths(root: Path, paths: Iterable[str]) -> tuple[Path, ...]:
     """The existing, type-checked, hand-written Python files among *paths*."""
+    paths = tuple(raw for raw in paths if raw.endswith(".py"))
+    if not paths:
+        return ()
     exclusions = untyped_exclusions(root)
     generated = generated_outputs(root)
     selected: list[Path] = []
     for raw in paths:
         posix = Path(raw).as_posix()
-        if not posix.endswith(".py") or posix in generated:
+        if posix in generated:
             continue
         if any(fnmatch(posix, pattern) for pattern in exclusions):
             continue
@@ -119,7 +124,7 @@ def checked_python_paths(root: Path, paths: Iterable[str]) -> tuple[Path, ...]:
     return tuple(sorted(set(selected), key=Path.as_posix))
 
 
-_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_HUNK = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
 def _git(root: Path, *args: str) -> str:
@@ -132,32 +137,58 @@ def _git(root: Path, *args: str) -> str:
     ).stdout
 
 
-def added_lines(root: Path, merge_base: str, path: Path) -> frozenset[int]:
-    """Line numbers *path* adds since *merge_base*, working tree included."""
-    diff = _git(root, "diff", "-U0", "--no-color", merge_base, "--", path.as_posix())
-    if not diff and not _tracked(root, path):
+@dataclass(frozen=True, slots=True)
+class AddedLines:
+    """The lines that a change adds, working tree included, by path."""
+
+    root: Path
+    diffed: Mapping[str, frozenset[int]]
+    tracked: frozenset[str]
+
+    def of(self, path: Path) -> frozenset[int]:
+        name = path.as_posix()
+        if name in self.tracked:
+            return self.diffed.get(name, frozenset())
         # An untracked file: every line is new.
-        count = len((root / path).read_text(encoding="utf-8").splitlines())
+        count = len((self.root / path).read_text(encoding="utf-8").splitlines())
         return frozenset(range(1, count + 1))
+
+
+def added_lines(root: Path, base: str) -> AddedLines:
+    """What the checkout adds since its merge base with *base*.
+
+    One diff of the whole tree: a diff limited to one path cannot pair a moved
+    file with its source, so each moved line would be a new line.
+    """
+    merge_base = _git(root, "merge-base", base, "HEAD").strip()
+    # The two indicators keep file text from the shape of a header or a hunk.
+    # Bytes, because a carriage return in a line is not the end of a line.
+    diff = _COMMANDS.run(
+        [
+            *("git", "-C", str(root), "-c", "core.quotePath=false", "diff"),
+            *("-U0", "--no-color", "--no-ext-diff", "--diff-filter=d"),
+            *("--find-renames", "-l0", "--src-prefix=a/", "--dst-prefix=b/"),
+            *("--output-indicator-new=>", "--output-indicator-old=<"),
+            *(merge_base, "--"),
+        ],
+        capture_output=True,
+        check=True,
+    ).stdout
+    diffed: dict[str, set[int]] = {}
     lines: set[int] = set()
-    for line in diff.splitlines():
-        match = _HUNK.match(line)
-        if match is None:
-            continue
-        start = int(match.group(1))
-        length = 1 if match.group(2) is None else int(match.group(2))
-        lines.update(range(start, start + length))
-    return frozenset(lines)
-
-
-def _tracked(root: Path, path: Path) -> bool:
-    return (
-        _COMMANDS.run(
-            ["git", "-C", str(root), "ls-files", "--error-unmatch", path.as_posix()],
-            capture_output=True,
-            check=False,
-        ).returncode
-        == 0
+    for row in diff.split(b"\n"):
+        if row.startswith(b"+++ b/"):
+            # Git ends a name that has a space with a tab.
+            name = row.removeprefix(b"+++ b/").removesuffix(b"\t")
+            lines = diffed.setdefault(name.decode("utf-8", "surrogateescape"), set())
+        elif match := _HUNK.match(row):
+            start = int(match.group(1))
+            length = 1 if match.group(2) is None else int(match.group(2))
+            lines.update(range(start, start + length))
+    return AddedLines(
+        root,
+        {name: frozenset(added) for name, added in diffed.items()},
+        frozenset(_git(root, "ls-files", "-z").split("\0")),
     )
 
 
@@ -218,18 +249,67 @@ def _is_plain_str(annotation: ast.expr) -> bool:
     return False
 
 
-def _mentions_any(annotation: ast.expr) -> bool:
-    return any(
-        (isinstance(node, ast.Name) and node.id == "Any")
-        or (isinstance(node, ast.Attribute) and node.attr == "Any")
-        for node in ast.walk(annotation)
-    )
+def _any_line(
+    annotation: ast.expr,
+    names: set[str],
+    modules: set[str],
+    lines: frozenset[int] | None = None,
+) -> int | None:
+    """Locate the type leaf, including quoted forward references."""
+    if (
+        isinstance(annotation, (ast.Name, ast.Attribute, ast.Constant))
+        and lines is not None
+        and annotation.lineno not in lines
+    ):
+        return None
+    if isinstance(annotation, ast.Name):
+        return annotation.lineno if annotation.id in names else None
+    if isinstance(annotation, ast.Attribute):
+        if (
+            annotation.attr == "Any"
+            and isinstance(annotation.value, ast.Name)
+            and annotation.value.id in modules
+        ):
+            return annotation.lineno
+        return None
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+        try:
+            inner = ast.parse(annotation.value, mode="eval").body
+        except SyntaxError:
+            return None
+        return annotation.lineno if _any_line(inner, names, modules) else None
+    if isinstance(annotation, ast.Subscript):
+        owner = annotation.value
+        kind = owner.id if isinstance(owner, ast.Name) else getattr(owner, "attr", None)
+        if kind == "Literal":
+            return None
+        if (
+            kind == "Annotated"
+            and isinstance(annotation.slice, ast.Tuple)
+            and annotation.slice.elts
+        ):
+            return _any_line(annotation.slice.elts[0], names, modules, lines)
+    for child in ast.iter_child_nodes(annotation):
+        if isinstance(child, ast.expr) and (
+            line := _any_line(child, names, modules, lines)
+        ):
+            return line
+    return None
 
 
-def advisory_findings(
+def annotation_findings(
     root: Path, path: Path, lines: frozenset[int]
 ) -> tuple[Finding, ...]:
-    """Identity-shaped ``str`` and variable ``Any`` on *lines* of *path*."""
+    """Check type erasure on the lines that a change adds.
+
+    The unit is the line, as in Ruff: a line that a change touches pays for the
+    Any or the cast it holds, also when only its value changed. A declaration
+    whose first line changed pays for all its lines. No comment switches a rule
+    off. Where a library type needs a parameter, give the real one
+    (``CompletedProcess[str]``, ``Callable[..., object]``).
+    """
+    if not lines:
+        return ()
     try:
         tree = ast.parse(
             (root / path).read_text(encoding="utf-8"), filename=path.as_posix()
@@ -237,7 +317,143 @@ def advisory_findings(
     except SyntaxError:
         return ()
     findings: list[Finding] = []
+    modules = {"typing", "typing_extensions"}
+    names = {"Any"}
+    casts: set[str] = set()
     for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(
+                alias.asname
+                for alias in node.names
+                if alias.name in {"typing", "typing_extensions"} and alias.asname
+            )
+        elif isinstance(node, ast.ImportFrom) and node.module in {
+            "typing",
+            "typing_extensions",
+        }:
+            for alias in node.names:
+                if alias.name == "Any":
+                    names.add(alias.asname or alias.name)
+                elif alias.name == "cast":
+                    casts.add(alias.asname or alias.name)
+    # A module-level alias of a type that holds Any is Any where it is used.
+    aliases: set[str] = set()
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+            target, value = statement.targets[0], statement.value
+        elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+            target, value = statement.target, statement.value
+        elif isinstance(statement, ast.TypeAlias):
+            target, value = statement.name, statement.value
+        else:
+            continue
+        if (
+            isinstance(target, ast.Name)
+            and isinstance(
+                value, (ast.Subscript, ast.BinOp, ast.Name, ast.Attribute, ast.Constant)
+            )
+            and _any_line(value, names, modules) is not None
+        ):
+            names.add(target.id)
+            aliases.add(target.id)
+
+    for node in ast.walk(tree):
+        if isinstance(
+            node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        ):
+            builders: set[str] = set()
+            for statement in node.body:
+                if not isinstance(statement, ast.Assign):
+                    continue
+                for target in statement.targets:
+                    if isinstance(target, ast.Name):
+                        if (
+                            isinstance(statement.value, ast.Dict)
+                            and not statement.value.keys
+                        ):
+                            builders.add(target.id)
+                        else:
+                            builders.discard(target.id)
+                    elif (
+                        isinstance(target, ast.Subscript)
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id in builders
+                        and isinstance(target.slice, ast.Constant)
+                        and isinstance(target.slice.value, str)
+                        and target.lineno in lines
+                    ):
+                        findings.append(
+                            Finding(
+                                path,
+                                target.lineno,
+                                "TYPED-FIELD",
+                                "use a named record for fixed fields or annotate the dynamic map",
+                                Severity.ADVISORY,
+                            )
+                        )
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # Ruff's ANN401 refuses a bare Any in a signature. This refuses
+            # an Any inside a container there too.
+            signature = [
+                *node.args.posonlyargs,
+                *node.args.args,
+                *node.args.kwonlyargs,
+                *filter(None, (node.args.vararg, node.args.kwarg)),
+            ]
+            for annotation in (
+                *(arg.annotation for arg in signature),
+                node.returns,
+            ):
+                if annotation is None or (
+                    # Ruff's ANN401 owns a bare Any. An alias is not bare.
+                    isinstance(annotation, (ast.Name, ast.Attribute))
+                    and not (
+                        isinstance(annotation, ast.Name) and annotation.id in aliases
+                    )
+                ):
+                    continue
+                line = _any_line(annotation, names, modules, lines)
+                if line is not None:
+                    findings.append(
+                        Finding(
+                            path,
+                            line,
+                            "TYPED-ANY",
+                            "replace Any with the domain type or validate unknown input from object",
+                            Severity.BLOCKING,
+                        )
+                    )
+        if isinstance(node, (ast.AnnAssign, ast.Call)):
+            if isinstance(node, ast.Call):
+                fn = node.func
+                if not node.args or not (
+                    (isinstance(fn, ast.Name) and fn.id in casts)
+                    or (
+                        isinstance(fn, ast.Attribute)
+                        and fn.attr == "cast"
+                        and isinstance(fn.value, ast.Name)
+                        and fn.value.id in modules
+                    )
+                ):
+                    continue
+                annotation = node.args[0]
+                rule = "TYPED-CAST"
+            else:
+                annotation = node.annotation
+                rule = "TYPED-ANY"
+            line = _any_line(
+                annotation, names, modules, None if node.lineno in lines else lines
+            )
+            if line is not None:
+                findings.append(
+                    Finding(
+                        path,
+                        line if line in lines else node.lineno,
+                        rule,
+                        "replace Any with the domain type or validate unknown input from object",
+                        Severity.BLOCKING,
+                    )
+                )
         if isinstance(node, ast.AnnAssign) and node.lineno in lines:
             name = (
                 node.target.id
@@ -248,16 +464,6 @@ def advisory_findings(
             )
             if IDENTITY_NAME.search(name) and _is_plain_str(node.annotation):
                 findings.append(_identity_finding(path, node.lineno, name))
-            elif _mentions_any(node.annotation):
-                findings.append(
-                    Finding(
-                        path,
-                        node.lineno,
-                        "TYPED-ANY",
-                        f"`{name or 'value'}` is annotated with Any; name its real type",
-                        Severity.ADVISORY,
-                    )
-                )
         elif isinstance(node, ast.arg) and node.lineno in lines and node.annotation:
             if IDENTITY_NAME.search(node.arg) and _is_plain_str(node.annotation):
                 findings.append(_identity_finding(path, node.lineno, node.arg))
@@ -275,17 +481,16 @@ def _identity_finding(path: Path, line: int, name: str) -> Finding:
     )
 
 
-def check(root: Path, base: str, paths: Sequence[Path]) -> tuple[Finding, ...]:
-    """Every finding on the lines *paths* add since their merge base with *base*."""
-    merge_base = _git(root, "merge-base", base, "HEAD").strip()
-    added = {path: added_lines(root, merge_base, path) for path in paths}
+def check(root: Path, change: AddedLines, paths: Sequence[Path]) -> tuple[Finding, ...]:
+    """Every finding on the lines that *change* adds to *paths*."""
+    added = {path: change.of(path) for path in paths}
     findings = [
         finding
         for finding in ruff_findings(root, [path for path in paths if added[path]])
         if finding.line in added.get(finding.path, frozenset())
     ]
     for path in paths:
-        findings.extend(advisory_findings(root, path, added[path]))
+        findings.extend(annotation_findings(root, path, added[path]))
     return tuple(sorted(findings, key=lambda f: (f.path.as_posix(), f.line, f.rule)))
 
 
@@ -321,7 +526,7 @@ def _abi_declarations(code: str) -> dict[int, set[tuple[str | None, str]]]:
 
 
 def boxed_abi_findings(
-    root: Path, base: str, paths: Iterable[str]
+    root: Path, change: AddedLines, paths: Iterable[str]
 ) -> tuple[Finding, ...]:
     """Reject handwritten representation facts on added Rust and C source lines."""
     from molt.rust_source_scan import mask_rust_comments_and_strings
@@ -622,13 +827,12 @@ def boxed_abi_findings(
         for source in ((root / projection).read_text(encoding="utf-8"),)
         for name in (*c_typedef.findall(source), *c_record.findall(source))
     )
-    merge_base = _git(root, "merge-base", base, "HEAD").strip()
     generated = generated_outputs(root)
     findings = []
     for path in candidates:
         if path.as_posix() in generated or path.as_posix() in c_projections:
             continue
-        added = added_lines(root, merge_base, path)
+        added = change.of(path)
         code = mask_rust_comments_and_strings((root / path).read_text(encoding="utf-8"))
         declarations = _abi_declarations(code)
         lines = code.splitlines()
@@ -905,7 +1109,7 @@ def hook_context(root: Path, event: Mapping[str, object]) -> str | None:
     paths = checked_python_paths(root, [relative.as_posix()])
     if not paths:
         return None
-    findings = check(root, "HEAD", paths)
+    findings = check(root, added_lines(root, "HEAD"), paths)
     if not findings:
         return None
     return (
@@ -929,9 +1133,10 @@ def main(argv: list[str] | None = None) -> int:
     changed = branch_changed_paths(
         args.base, run_git=lambda git_args: _git(ROOT, *git_args)
     )
+    change = added_lines(ROOT, args.base)
     findings = (
-        *check(ROOT, args.base, checked_python_paths(ROOT, changed)),
-        *boxed_abi_findings(ROOT, args.base, changed),
+        *check(ROOT, change, checked_python_paths(ROOT, changed)),
+        *boxed_abi_findings(ROOT, change, changed),
     )
     blocking = [f for f in findings if f.severity is Severity.BLOCKING]
     for finding in findings:

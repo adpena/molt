@@ -7,7 +7,7 @@
 
 use crate::runtime_image::RuntimeLaunchApi;
 use molt_backend_native::JitEntryPoints;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
 use std::ffi::{CString, OsString, c_char};
 
@@ -20,8 +20,22 @@ pub(crate) struct LaunchPlan {
     pub(crate) environment: BTreeMap<String, String>,
     /// External native artifact roots, prepended to `MOLT_MODULE_ROOTS`.
     pub(crate) runtime_module_roots: Vec<String>,
-    /// The program's own source files, for tracebacks without `fs.read`.
-    pub(crate) compiled_source_paths: Vec<String>,
+    /// The digest object of the program's source files, which the registry
+    /// install takes beside the image. JSON spells it in hexadecimal.
+    #[serde(deserialize_with = "hexadecimal")]
+    pub(crate) source_digests: Vec<u8>,
+}
+
+fn hexadecimal<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    let digit = |byte: u8| char::from(byte).to_digit(16);
+    let (pairs, rest) = text.as_bytes().as_chunks::<2>();
+    pairs
+        .iter()
+        .map(|&[high, low]| Some((digit(high)? << 4 | digit(low)?) as u8))
+        .collect::<Option<Vec<u8>>>()
+        .filter(|_| rest.is_empty())
+        .ok_or_else(|| serde::de::Error::custom("invalid hexadecimal bytes"))
 }
 
 /// The stub's exit status when it cannot install the launch environment.
@@ -96,13 +110,6 @@ pub(crate) unsafe fn run_program(
             )
         };
     }
-    let source_paths: Vec<CString> = plan
-        .compiled_source_paths
-        .iter()
-        .map(|path| c_string(path, "compiled source path"))
-        .collect();
-    let source_pointers: Vec<*const c_char> =
-        source_paths.iter().map(|path| path.as_ptr()).collect();
     let arguments: Vec<CString> = argv.iter().map(os_c_string).collect();
     let mut argument_pointers: Vec<*const c_char> =
         arguments.iter().map(|argument| argument.as_ptr()).collect();
@@ -112,16 +119,13 @@ pub(crate) unsafe fn run_program(
     // SAFETY: every function pointer was resolved in `runtime` with the C
     // signature the stub declares; `entry` belongs to this runtime's program.
     unsafe {
-        (api.molt_register_compiled_sources)(
-            if source_pointers.is_empty() {
-                std::ptr::null()
-            } else {
-                source_pointers.as_ptr()
-            },
-            source_pointers.len() as u64,
-        );
         (api.molt_set_app_callable_resolver)(entry.app_callable_resolver as u64);
-        (api.molt_module_registry_install)(entry.module_registry_blob, entry.module_ready);
+        // The plan lives until the process ends: this function does not return.
+        (api.molt_module_registry_install)(
+            entry.module_registry_blob,
+            entry.module_ready,
+            plan.source_digests.as_ptr(),
+        );
         (api.molt_runtime_init)();
         (api.molt_runtime_ensure_gil)();
         (api.molt_set_argv)(argc, argument_pointers.as_ptr());

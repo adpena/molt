@@ -55,6 +55,18 @@ def recording_command(
                 report_python_startup()
                 yield recorded_build
                 return
+    if args.command == "internal-build-toolchain":
+        from molt import build_record_handoff
+        from molt.build_record import report_python_startup
+        from molt.build_record_schema_generated import Handoff
+        from molt.cli.command_record import recording_command_inputs
+
+        handoff = build_record_handoff.current()
+        if isinstance(handoff, Handoff):
+            with recording_command_inputs(handoff) as args.recording:
+                report_python_startup()
+                yield build_fn
+            return
     if args.command == "run":
         from molt.cli.native_run import recording_native_run
 
@@ -103,6 +115,24 @@ def _dispatch_entrypoint_command(
             freestanding=args.freestanding,
             stdlib_profile=args.stdlib_profile,
             verbose=args.verbose,
+        )
+
+    if args.command == "internal-build-toolchain":
+        from molt.capability_policy import received_capability_input
+        from molt.cli.build_toolchain import write_build_toolchain
+
+        return write_build_toolchain(
+            outputs=args.output,
+            build_profile=args.build_profile,
+            stdlib_profile=args.stdlib_profile,
+            capabilities=(
+                args.capabilities
+                if args.capability_input is None
+                else [received_capability_input(args.capability_input)]
+            ),
+            main_stub=args.main_stub if args.capability_input is None else None,
+            hides_source_lines=args.hides_source_lines,
+            recording=vars(args).get("recording"),
         )
 
     if args.command == "internal-backend-build":
@@ -760,9 +790,21 @@ def _dispatch_entrypoint_command(
 
         return _quality_commands.lint(args.json, args.verbose)
     if args.command in ("setup", "doctor") and args.completion_shells is not None:
-        from molt.cli.setup_readiness import report_completion_shells
+        from molt.cli.setup_readiness import report_farm_tools
 
-        return report_completion_shells(args.command, args.completion_shells, args.json)
+        return report_farm_tools(
+            args.command, "completion_shells", args.completion_shells, args.json
+        )
+    if args.command in ("setup", "doctor") and args.cargo_tools is not None:
+        from molt.cli.setup_readiness import report_farm_tools
+
+        return report_farm_tools(
+            args.command, "cargo_tools", args.cargo_tools, args.json
+        )
+    if args.command in ("setup", "doctor") and args.miri is not None:
+        from molt.cli.setup_readiness import report_farm_tools
+
+        return report_farm_tools(args.command, "miri", args.miri, args.json)
     if args.command == "setup":
         from molt.cli.setup_readiness import setup
 

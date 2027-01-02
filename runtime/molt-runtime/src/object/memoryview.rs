@@ -1,4 +1,6 @@
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 #[cfg(target_arch = "wasm32")]
 use crate::libc_compat as libc;
 use crate::{
@@ -106,7 +108,7 @@ pub(crate) unsafe fn memoryview_assign_slice(
                     py,
                     &format!(
                         "a bytes-like object is required, not '{}'",
-                        crate::type_name(py, obj_from_bits(value)),
+                        object_type_name(py, TypeNameForm::TpName100, value),
                     ),
                 );
                 return None;

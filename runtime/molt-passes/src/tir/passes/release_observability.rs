@@ -40,7 +40,7 @@ use molt_ir::{
     ClassId, FunctionIR, ModuleRegistryIR, PartitionReleaseObservers, PartitionReleaseScan,
 };
 
-use crate::tir::function::{TirFunction, TirModule};
+use crate::tir::function::{ModuleReach, TirFunction, TirModule};
 use crate::tir::ops::{FreshContainer, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -59,6 +59,8 @@ pub enum ReleaseRefusal {
     ExternFunction { symbol: String },
     /// The module cannot see a module initializer's body.
     UnseenModule { module: String },
+    /// Any program can link the module.
+    OpenModule,
 }
 
 impl std::fmt::Display for ReleaseRefusal {
@@ -71,6 +73,7 @@ impl std::fmt::Display for ReleaseRefusal {
             Self::UnseenModule { module } => {
                 write!(f, "module {module} initializes outside this module")
             }
+            Self::OpenModule => f.write_str("a program that links this module can observe it"),
         }
     }
 }
@@ -150,6 +153,9 @@ pub fn partition_observers(functions: &[FunctionIR]) -> PartitionReleaseObserver
 /// module registry, when the build has one.
 pub fn analyze(module: &TirModule, registry: Option<&ModuleRegistryIR>) -> ReleaseObservability {
     let mut facts = ReleaseObservability::default();
+    if module.reach == ModuleReach::Open {
+        facts.refuse_all(ReleaseRefusal::OpenModule);
+    }
     let scan = registry.and_then(|registry| registry.partition_release_scan.as_ref());
     if let Some(scan) = scan {
         scan.verify(&module.table);

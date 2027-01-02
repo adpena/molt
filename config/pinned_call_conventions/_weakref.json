@@ -1,0 +1,26 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "_weakref",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Modules/_weakref.c": "387b8fa9d0a6f140275eeca4714c7f6f62eeae68", "Modules/clinic/_weakref.c.h": "48feb042cac039020a458c4a423ad6dc4c2b68cf"},
+   "functions": {
+    "_remove_dead_weakref": [{"convention": "positional", "minimum": 2, "maximum": 2}],
+    "getweakrefcount": [{"convention": "one_object"}],
+    "getweakrefs": [{"convention": "one_object"}],
+    "proxy": [{"convention": "positional", "minimum": 1, "maximum": 2}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Modules/_weakref.c": "623252728554f7a55a2ce043fdce7a0a446020c4", "Modules/clinic/_weakref.c.h": "8d7bc5dc936610253dde928e944f04c0028a8231"},
+   "functions": {
+    "_remove_dead_weakref": [{"convention": "positional", "minimum": 2, "maximum": 2}],
+    "getweakrefcount": [{"convention": "one_object"}],
+    "getweakrefs": [{"convention": "one_object"}],
+    "proxy": [{"convention": "positional", "minimum": 1, "maximum": 2}]
+   }
+  }
+ }
+}

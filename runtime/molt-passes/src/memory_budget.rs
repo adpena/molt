@@ -7,7 +7,10 @@
 
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 
-use molt_host_process::{current_process_rss_bytes, parse_nonnegative_gb};
+use molt_host_process::{
+    current_process_rss_bytes, default_process_max_rss_gb, parse_nonnegative_gb,
+    process_max_rss_bytes_from,
+};
 
 /// Raw memory availability, most specific first. The admitted process cap is
 /// separate: its host reserve has already been deducted.
@@ -102,6 +105,15 @@ pub fn backend_memory_limit_bytes(environment: &BackendEnvironment) -> Option<u6
         (Some(env_limit), Some(rlimit)) => Some(env_limit.min(rlimit)),
         (env_limit, rlimit) => env_limit.or(rlimit),
     }
+}
+
+/// What the limit leaves above the memory that the process has now. Without an
+/// admitted limit it is the cap that each compiler process takes from the memory
+/// of its host, also on a kernel that does not enforce one.
+pub fn backend_memory_headroom_bytes(environment: &BackendEnvironment) -> u64 {
+    backend_memory_limit_bytes(environment)
+        .unwrap_or_else(|| process_max_rss_bytes_from(None, default_process_max_rss_gb()))
+        .saturating_sub(current_process_rss_bytes().unwrap_or(0))
 }
 
 #[cfg(test)]

@@ -85,14 +85,6 @@ def _refusal_for_reached_symbols(
 # --- Cargo ladder/profile ceiling -----------------------------------------
 
 
-def test_micro_profile_excludes_stdlib_ast() -> None:
-    assert "stdlib_ast" not in _micro_features()
-
-
-def test_full_profile_includes_stdlib_ast() -> None:
-    assert "stdlib_ast" in _full_features()
-
-
 def test_full_profile_includes_sqlite() -> None:
     assert "sqlite" in _full_features()
 
@@ -123,7 +115,7 @@ def test_full_profile_includes_stdlib_zoneinfo() -> None:
 
 def test_representative_symbols_map_to_their_declared_features() -> None:
     cases = {
-        "molt_ast_parse": "stdlib_ast",
+        "molt_dbm_dumb_open": "stdlib_dbm",
         "molt_hash_new": "stdlib_crypto",
         "molt_sqlite3_connect": "sqlite",
         "molt_stringprep_in_table": "stdlib_stringprep",
@@ -132,7 +124,7 @@ def test_representative_symbols_map_to_their_declared_features() -> None:
         "molt_unicodedata_lookup": "stdlib_unicode_names",
         "molt_zoneinfo_new": "stdlib_zoneinfo",
         "molt_gpu_prim_device": "molt_gpu_primitives",
-        "molt_base64_b64encode": "stdlib_serial",
+        "molt_binascii_crc32": "stdlib_serial",
         "molt_email_message_new": "stdlib_email",
         "molt_math_sqrt": "stdlib_math",
         "molt_xml_fromstring": "stdlib_xml",
@@ -190,9 +182,8 @@ def test_unicode_names_demand_owns_auto_profile_and_explicit_ceiling(
 def test_compile_is_a_core_builtin() -> None:
     # The parser is linked into every runtime for traceback ranges, and the
     # import system (zipimport) retains compile(); gating it moved every such
-    # program to the full tier. Only the ast module needs stdlib_ast.
+    # program to the full tier.
     assert feature_for_symbol("molt_compile_builtin") is None
-    assert feature_for_symbol("molt_ast_parse") == "stdlib_ast"
 
 
 def test_ssl_context_abi_is_core_and_socket_operations_are_networking() -> None:
@@ -203,12 +194,8 @@ def test_ssl_context_abi_is_core_and_socket_operations_are_networking() -> None:
 
 
 def test_import_system_resources_are_always_defined() -> None:
-    # importlib.machinery binds its resource-reader intrinsics eagerly, so they
-    # belong to the import system, not to an optional feature.
-    assert (
-        feature_for_symbol("molt_importlib_resources_reader_contents_from_roots")
-        is None
-    )
+    # Every import reaches the search, so it belongs to no optional feature.
+    assert feature_for_symbol("molt_importlib_find_spec") is None
     assert "stdlib_importlib_extra" not in DECLARED_FEATURES
 
 
@@ -232,22 +219,22 @@ def test_no_feature_only_hides_resolver_arms() -> None:
 # --- Reachability-owned refusal -------------------------------------------
 
 
-def test_micro_profile_refuses_reached_ast_callable_loudly() -> None:
+def test_micro_profile_refuses_reached_gated_callable_loudly() -> None:
     message = _refusal_for_reached_symbols(
-        "molt_ast_parse", profile="micro", target_triple=None
+        "molt_dbm_dumb_open", profile="micro", target_triple=None
     )
     assert message is not None
-    assert "stdlib_ast" in message
+    assert "stdlib_dbm" in message
     assert "--stdlib-profile full" in message
     assert (
         _refusal_for_reached_symbols(
-            "molt_ast_parse", profile="full", target_triple=None
+            "molt_dbm_dumb_open", profile="full", target_triple=None
         )
         is None
     )
     assert message is not None
-    assert "stdlib_ast" in message
-    assert "molt_ast_parse" in message
+    assert "stdlib_dbm" in message
+    assert "molt_dbm_dumb_open" in message
     assert "'micro'" in message
     assert "--stdlib-profile full" in message
     assert "MOLT_STDLIB_PROFILE=full" in message
@@ -307,10 +294,10 @@ def test_target_without_a_networking_provider_refuses_at_build_time() -> None:
     assert "molt_socketpair (unsupported on target OS windows)" in message
 
 
-def test_full_profile_allows_reached_ast_callable() -> None:
+def test_full_profile_allows_reached_gated_callable() -> None:
     assert (
         _refusal_for_reached_symbols(
-            "molt_ast_parse", profile="full", target_triple=None
+            "molt_dbm_dumb_open", profile="full", target_triple=None
         )
         is None
     )
@@ -318,14 +305,14 @@ def test_full_profile_allows_reached_ast_callable() -> None:
 
 def test_refusal_groups_reached_symbols_by_feature_not_module() -> None:
     message = _refusal_for_reached_symbols(
-        "molt_ast_parse",
+        "molt_dbm_dumb_open",
         "molt_hash_new",
         profile="micro",
         target_triple=None,
     )
     assert message is not None
-    assert "stdlib_ast" in message
-    assert "molt_ast_parse" in message
+    assert "stdlib_dbm" in message
+    assert "molt_dbm_dumb_open" in message
     assert "stdlib_crypto" in message
     assert "molt_hash_new" in message
     assert "import graph requires" not in message
@@ -341,12 +328,12 @@ def test_core_intrinsic_reachability_is_unaffected() -> None:
     )
 
 
-def test_wasm_micro_uses_wasm_feature_surface_and_refuses_ast() -> None:
+def test_wasm_micro_uses_wasm_feature_surface_and_refuses_gated_callable() -> None:
     message = _refusal_for_reached_symbols(
-        "molt_ast_parse", profile="micro", target_triple="wasm32-wasip1"
+        "molt_dbm_dumb_open", profile="micro", target_triple="wasm32-wasip1"
     )
     assert message is not None
-    assert "stdlib_ast" in message
+    assert "stdlib_dbm" in message
 
 
 def test_wasm_full_excludes_sqlite_and_refuses_reached_sqlite() -> None:
@@ -535,7 +522,7 @@ def test_backend_refusal_combines_missing_target_and_profile_requirements(
     message = BACKEND_IR._reachability_feature_refusal(
         FR.reached_intrinsic_symbols(
             _functions_reaching(
-                "molt_sqlite3_connect", "molt_hash_new", "molt_ast_parse"
+                "molt_sqlite3_connect", "molt_hash_new", "molt_dbm_dumb_open"
             )
         ),
         stdlib_profile="micro",
@@ -547,8 +534,8 @@ def test_backend_refusal_combines_missing_target_and_profile_requirements(
     assert "wasm32" in message
     assert [line for line in message.splitlines() if ": reached " in line] == [
         "  sqlite: reached intrinsic molt_sqlite3_connect",
-        "  stdlib_ast: reached intrinsic molt_ast_parse",
         "  stdlib_crypto: reached intrinsic molt_hash_new",
+        "  stdlib_dbm: reached intrinsic molt_dbm_dumb_open",
     ]
     assert "--stdlib-profile full" in message
     assert "MOLT_STDLIB_PROFILE=full" in message
@@ -714,7 +701,6 @@ def test_native_feature_sets_unchanged_after_cargo_migration() -> None:
         "stdlib_serialization",
         "stdlib_serial",
         "stdlib_archive",
-        "stdlib_ast",
         "stdlib_unicode_names",
         "stdlib_stringprep",
         "stdlib_fs_extra",
@@ -746,14 +732,14 @@ def test_wasm_feature_surface_matches_cargo_ladder_after_migration() -> None:
     )
 
 
-def test_full_remedy_for_reached_ast_refusal_is_truthful() -> None:
-    assert "stdlib_ast" in _full_features()
+def test_full_remedy_for_reached_feature_refusal_is_truthful() -> None:
+    assert "stdlib_dbm" in _full_features()
     message = _refusal_for_reached_symbols(
-        "molt_ast_parse", profile="micro", target_triple=None
+        "molt_dbm_dumb_open", profile="micro", target_triple=None
     )
     # The refusal names the excluded feature and a remedy that really provides it.
     assert message is not None
-    assert "'stdlib_ast'" in message
+    assert "'stdlib_dbm'" in message
     assert "--stdlib-profile full" in message
 
 

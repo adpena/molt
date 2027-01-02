@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import shutil
+import signal
 import subprocess
 from types import SimpleNamespace
 import sys
@@ -574,6 +576,31 @@ def test_a_linux_process_exits_only_when_no_thread_remains(
     assert process_model._linux_stat_exited(fields) is exited
     # The stat row, which every Linux sampler reads, follows the same rule.
     assert (process_model._linux_proc_stat_row(41, tmp_path) is None) is exited
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_a_child_that_runs_in_its_parents_memory_is_counted_once() -> None:
+    # A spawned child shares its parent's memory until it calls exec. Summed
+    # per process, a 6 GB compiler then read as 12 GB (HF-1478).
+    clone_vm = 0x100
+    libc = ctypes.CDLL(None, use_errno=True)
+    stack = ctypes.create_string_buffer(1 << 16)
+    top = ctypes.c_void_p(ctypes.addressof(stack) + len(stack))
+    # The child waits on a semaphore in the memory that both share.
+    gate = ctypes.create_string_buffer(64)
+    assert libc.sem_init(gate, 0, 0) == 0
+    entry = ctypes.cast(libc.sem_wait, ctypes.c_void_p)
+    child = libc.clone(entry, top, clone_vm | signal.SIGCHLD, gate)
+    assert child > 0, os.strerror(ctypes.get_errno())
+    try:
+        raw = process_model._linux_stat_fields(child)
+        samples = process_model.sample_processes_linux_proc()
+    finally:
+        libc.sem_post(gate)
+        os.waitpid(child, 0)
+    assert raw is not None and int(raw[21]) > 0, "the kernel shows the memory twice"
+    assert samples[child].rss_kb == 0
+    assert samples[os.getpid()].rss_kb > 0
 
 
 def test_an_owner_reads_its_exited_unreaped_childs_birth(tmp_path: Path) -> None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -425,6 +425,14 @@ def read_module_initializer(
     }
 
 
+def _root_causes(roots: Iterable[tuple[str, int]]) -> str:
+    """Each independent cause that Rust reported, with its first line."""
+    first: dict[str, int] = {}
+    for cause, line in roots:
+        first.setdefault(cause, line)
+    return ", ".join(f"{cause} (line {line})" for cause, line in first.items())
+
+
 def publish_module_initializers(
     frontend: _PreparedFrontendPipelineBundle,
     registry: ModuleRegistry | None,
@@ -521,6 +529,20 @@ def publish_module_initializers(
         for record in records
         if record.refusal is None
     }
+    refusals = catalog.rust_refusals
+    for module in frontend.module_order:
+        if module not in ready:
+            refusals[module] = "Rust does not initialize this kind of module"
+    for record in records:
+        if (refusal := record.refusal) is not None:
+            refusals[record.publication.context.module] = _root_causes(
+                [
+                    (site.reason, site.site.line)
+                    for site in refusal.sites
+                    if site.provenance == "root"
+                ]
+                or [(refusal.reason, refusal.line)]
+            )
     for answer_row in table.publish_callables(
         target_python,
         execution.target_sys_platform,
@@ -528,6 +550,13 @@ def publish_module_initializers(
         fixed_imports,
         store,
     ):
+        bodies = _root_causes(
+            (row.cause, (row.site or row.owner).line)
+            for row in answer_row.refusals
+            if row.provenance == "root"
+        )
+        if bodies:
+            refusals[answer_row.module] += f"; in its functions: {bodies}"
         if answer_row.record is not None:
             lease = catalog.leases[answer_row.module]
             catalog.source_body_publications[answer_row.module] = SourceBodyPublication(

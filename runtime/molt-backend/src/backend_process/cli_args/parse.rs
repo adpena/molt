@@ -16,6 +16,8 @@ enum BackendOption {
     Socket,
     Stdio,
     Corpus,
+    Build,
+    Library,
     Image,
     NativeBatchJobFile,
     ExpectedWorkerImage,
@@ -38,6 +40,8 @@ impl BackendOption {
         Self::Socket,
         Self::Stdio,
         Self::Corpus,
+        Self::Build,
+        Self::Library,
         Self::Image,
         Self::NativeBatchJobFile,
         Self::ExpectedWorkerImage,
@@ -60,6 +64,8 @@ impl BackendOption {
             Self::Socket => "--socket",
             Self::Stdio => "--stdio",
             Self::Corpus => "--corpus",
+            Self::Build => "--build",
+            Self::Library => "--library",
             Self::Image => "--image",
             Self::NativeBatchJobFile => "--native-batch-job-file",
             Self::ExpectedWorkerImage => "--expected-worker-image",
@@ -77,7 +83,13 @@ impl BackendOption {
     fn takes_value(self) -> bool {
         !matches!(
             self,
-            Self::Features | Self::Daemon | Self::Stdio | Self::Corpus | Self::Image
+            Self::Features
+                | Self::Daemon
+                | Self::Stdio
+                | Self::Corpus
+                | Self::Build
+                | Self::Library
+                | Self::Image
         )
     }
 
@@ -160,6 +172,14 @@ impl<'a> BackendCommand<'a> {
         if supplied.has(BackendOption::Features) {
             supplied.only(BackendOption::Features, &[])?;
             return Ok(Self::Features);
+        }
+        if supplied.has(BackendOption::Build) {
+            supplied.only(BackendOption::Build, &[])?;
+            return Ok(Self::Build);
+        }
+        if supplied.has(BackendOption::Library) {
+            supplied.only(BackendOption::Library, &[])?;
+            return Ok(Self::Library);
         }
         if supplied.has(BackendOption::Image) {
             supplied.only(BackendOption::Image, &[BackendOption::Stdio])?;

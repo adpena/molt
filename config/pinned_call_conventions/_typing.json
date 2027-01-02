@@ -1,0 +1,20 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "_typing",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Modules/_typingmodule.c": "39a124a26adf3166c80accc1e4c97dc761b6da95", "Modules/clinic/_typingmodule.c.h": "f980aa0d0844da5166dda9e98f08797ecfe14954"},
+   "functions": {
+    "_idfunc": [{"convention": "one_object"}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Modules/_typingmodule.c": "9f698d3e48d5f0c078172e20790856873565bc61", "Modules/clinic/_typingmodule.c.h": "ea415e67153ed86d113f5eda25e226730d5cc9d5"},
+   "functions": {
+    "_idfunc": [{"convention": "one_object"}]
+   }
+  }
+ }
+}

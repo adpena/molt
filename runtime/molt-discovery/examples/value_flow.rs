@@ -1,6 +1,7 @@
 //! Compare sealed discovery images against observed imports and against
 //! the opposite work order. Run with the filesystem feature:
-//! value_flow MEMBERS ROOT[:ROOT...] image|image-orders MODULE_OR_FILE...
+//! value_flow MEMBERS ROOT[:ROOT...] image|image-orders [--upstream-lib PATH] MODULE_OR_FILE...
+//! PATH selects an existing root for frozen aliases. This probe does not validate release pins.
 //! MEMBERS has tab-separated owner, name, m|g and definer columns.
 //! VALUE_FLOW_ORACLE supplies CPython startup, provider and trace evidence.
 
@@ -15,7 +16,7 @@ use std::time::Duration;
 use molt_discovery::TargetMinor;
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::filesystem::{
-    FilesystemProvider, FilesystemResolver, LookupError, PlannedSearch, SearchPlan,
+    FilesystemProvider, FilesystemResolver, LookupError, PlannedSearch, RootOwner, SearchPlan,
 };
 use molt_discovery::flow::solve::image::{Image, ImageRefusal, ModuleId};
 use molt_discovery::flow::solve::{
@@ -105,7 +106,8 @@ struct Directories<'a> {
     expected: Vec<String>,
     literals: OnceCell<BTreeSet<String>>,
     refused: Vec<String>,
-    given: u32,
+    /// The module of each source, by its id.
+    given: Vec<String>,
 }
 
 impl Sources for Directories<'_> {
@@ -113,12 +115,21 @@ impl Sources for Directories<'_> {
         molt_discovery::flow::solve::Access::Independent
     }
 
-    fn load(&mut self, name: &str, _: Use) -> Load {
-        match self.resolve(name) {
-            Ok(FilesystemProvider::Source { file, is_package }) => {
-                self.parse(name, file, is_package)
+    fn load(&mut self, name: &str, usage: Use) -> Load {
+        if std::env::var_os("VALUE_FLOW_MODULES").is_some() {
+            match usage {
+                Use::Import(SourceId(id)) => {
+                    println!("  ASKED {name:?} by {:?}", self.given[id as usize]);
+                }
+                _ => println!("  ASKED {name:?} by {usage:?}"),
             }
+        }
+        match self.resolve(name) {
+            Ok(FilesystemProvider::Source {
+                file, is_package, ..
+            }) => self.parse(name, file, is_package),
             Ok(FilesystemProvider::Namespace(_)) => Load::Namespace,
+            Ok(FilesystemProvider::Extension(_)) => Load::Invalid,
             Ok(FilesystemProvider::Absent) => Load::Absent,
             Err(error) => Load::Failed(error.to_string().into()),
         }
@@ -135,6 +146,7 @@ impl Directories<'_> {
                     FilesystemProvider::Source {
                         file: file.clone(),
                         is_package: false,
+                        owner: RootOwner::Program,
                     }
                 }));
         }
@@ -151,12 +163,18 @@ impl Directories<'_> {
         match source {
             Err(reason) => Load::Failed(reason),
             Ok(Some(source)) => {
-                // This search admits each source for each use.
-                self.given += 1;
+                // This search admits each source for each use. A name keeps its
+                // id: modules that complete each other ask for one twice.
+                let known = self.given.iter().position(|given| given == name);
+                let id = SourceId(known.unwrap_or(self.given.len()) as u32);
+                if known.is_none() {
+                    self.given.push(name.to_owned());
+                }
                 Load::Source(Loaded {
+                    runtime_imports: &[],
                     source,
                     is_package,
-                    id: SourceId(self.given),
+                    id,
                 })
             }
             Ok(None) => {
@@ -167,9 +185,14 @@ impl Directories<'_> {
     }
 }
 
+struct Roots {
+    paths: Vec<PathBuf>,
+    upstream: Option<PathBuf>,
+}
+
 fn bind(
     parsed: &Parsed,
-    roots: &[PathBuf],
+    roots: &Roots,
     members: &[NativeMember<'_>],
     name: &str,
     options: SolveOptions,
@@ -178,16 +201,19 @@ fn bind(
     let entry = name.ends_with(".py").then(|| file.to_path_buf());
     let root = if entry.is_some() { "__main__" } else { name };
     let cwd = std::env::current_dir().expect("current directory");
-    let sdk = cwd.join(&roots[0]);
-    let plan = SearchPlan::new(
+    let sdk = cwd.join(&roots.paths[0]);
+    let mut plan = SearchPlan::of_program(
         entry
             .as_deref()
             .and_then(Path::parent)
             .into_iter()
-            .chain(roots.iter().map(PathBuf::as_path))
-            .map(|root| cwd.join(root))
-            .collect(),
+            .chain(roots.paths.iter().map(PathBuf::as_path))
+            .map(|root| cwd.join(root)),
     );
+    if let Some(lib) = &roots.upstream {
+        plan.install_frozen_sources(TargetMinor::Py315, &cwd.join(lib))
+            .expect("generated bootstrap aliases");
+    }
     let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).expect("search revision");
     let (extra, expected) = match entry.as_deref() {
         Some(path) => {
@@ -216,7 +242,7 @@ fn bind(
         sdk: &sdk,
         entry,
         refused: Vec::new(),
-        given: 0,
+        given: Vec::new(),
     };
     let start = std::time::Instant::now();
     let mut solver = Solver::new(&mut sources, members, options);
@@ -224,10 +250,24 @@ fn bind(
     if oracle.is_some() {
         solver.observe_natives();
     }
+    // The build names its target here. Without one each platform test stays open.
+    if let Ok(platform) = std::env::var("VALUE_FLOW_PLATFORM") {
+        solver.target_platform(&platform);
+    }
     let mut starts = vec![root.to_owned()];
     starts.extend(extra);
     solver.solve(&starts);
     let solved = start.elapsed();
+    if let Some(first) = solver.first_exposure() {
+        eprintln!(
+            "FIRST_EXPOSURE case={name:?} order={:?} unfinished={} cause={:?} destination={:?} charged={}",
+            options.order,
+            solver.report().unfinished,
+            first.cause,
+            first.destination,
+            first.charged
+        );
+    }
     let mut bottom = BTreeMap::new();
     for site in &solver.report().bottom {
         *bottom.entry(site.kind).or_insert(0usize) += 1;
@@ -674,7 +714,7 @@ fn coverage(
                 modules.contains(parent) || providers_missing.contains(parent)
             }) || image
                 .absent()
-                .binary_search_by(|asked| asked.as_ref().cmp(module))
+                .binary_search_by(|row| row.name.as_ref().cmp(module))
                 .is_ok()
             {
                 providers_missing.insert(module);
@@ -1045,7 +1085,7 @@ fn compare_images(name: &str, a: &Image, b: &Image) -> bool {
 /// With no CPython trace this command measures stability only.
 fn image_orders(
     parsed: &Parsed,
-    roots: &[PathBuf],
+    roots: &Roots,
     members: &[NativeMember<'_>],
     name: &str,
     limit: Option<Duration>,
@@ -1087,7 +1127,7 @@ fn image_orders(
 /// Solve one arm and print the observations of the resulting image.
 fn image(
     parsed: &Parsed,
-    roots: &[PathBuf],
+    roots: &Roots,
     members: &[NativeMember<'_>],
     name: &str,
     options: SolveOptions,
@@ -1161,7 +1201,7 @@ fn image(
         for &module in image.loaded() {
             println!("  MODULE {:?}", image.name(module));
         }
-        for name in image.absent() {
+        for name in image.absent_names() {
             println!("  ABSENT {name:?}");
         }
     }
@@ -1187,7 +1227,7 @@ fn image(
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let [members, roots, mode, names @ ..] = arguments.as_slice() else {
-        panic!("usage: value_flow MEMBERS ROOTS MODE NAME...");
+        panic!("usage: value_flow MEMBERS ROOTS MODE [--upstream-lib PATH] NAME...");
     };
     let text = std::fs::read_to_string(members).expect("member table");
     let members: Vec<_> = text
@@ -1219,13 +1259,29 @@ fn main() {
             }
         })
         .collect();
-    let roots: Vec<PathBuf> = std::env::split_paths(roots).collect();
+    let paths: Vec<PathBuf> = std::env::split_paths(roots).collect();
+    let (upstream, names) = match names {
+        [flag, path, rest @ ..] if flag == "--upstream-lib" => {
+            let lib = PathBuf::from(path);
+            assert!(
+                paths.contains(&lib) && lib.is_dir(),
+                "--upstream-lib must name a directory in ROOTS"
+            );
+            (Some(lib), rest)
+        }
+        _ => (None, names),
+    };
+    assert!(
+        !names.iter().any(|arg| arg == "--upstream-lib"),
+        "expected one --upstream-lib PATH before entries"
+    );
+    let roots = Roots { paths, upstream };
     let limit = std::env::var("VALUE_FLOW_LIMIT_MS")
         .ok()
         .and_then(|text| text.parse().ok())
         .map(std::time::Duration::from_millis);
     assert!(
-        !names.is_empty() && !roots.is_empty(),
+        !names.is_empty() && !roots.paths.is_empty(),
         "expected roots and at least one entry"
     );
     let order = if std::env::var_os("VALUE_FLOW_NEWEST").is_some() {
@@ -1265,7 +1321,10 @@ mod tests {
         std::fs::write(&file, "import left\n").unwrap();
         std::fs::write(home.path().join("left.py"), "pass\n").unwrap();
         let parsed = Parsed::default();
-        let roots = [home.path().to_owned()];
+        let roots = Roots {
+            paths: vec![home.path().to_owned()],
+            upstream: None,
+        };
         let run = || {
             bind(
                 &parsed,

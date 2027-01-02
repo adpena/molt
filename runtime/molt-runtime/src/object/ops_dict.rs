@@ -5,6 +5,8 @@
 //! drop the entire block when no dict builtins are referenced.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::object::ops::dict_read_backing_bits;
 use crate::*;
 use molt_codegen_abi::{DictionaryViewKind, DictionaryViewPayload};
@@ -136,7 +138,7 @@ pub(crate) fn molt_dict_update_missing_attached_body(
                     BuiltinExc::TypeError,
                     &format!(
                         "'{}' object does not support item assignment",
-                        type_name(_py, dict_obj)
+                        object_type_name(_py, TypeNameForm::TpName200, dict_obj.bits())
                     ),
                 );
             };
@@ -273,14 +275,9 @@ unsafe fn dict_update_mapping_only(py: &PyToken<'_>, target_bits: u64, source: u
         MergeOutcome::Error => false,
         MergeOutcome::NotMapping => {
             if !exception_pending(py) {
-                let Some(ptr) = obj_from_bits(source).as_ptr() else {
-                    return raise_exception(py, BuiltinExc::TypeError, "expected dictionary");
-                };
                 let name = crate::NameId::Keys.bits(py);
                 if name != 0 {
-                    unsafe {
-                        crate::builtins::attributes::raise_attribute_miss(py, ptr, name, "keys")
-                    };
+                    unsafe { crate::builtins::attributes::raise_attribute_miss(py, source, name) };
                 }
             }
             false
@@ -708,7 +705,7 @@ pub(crate) fn molt_dict_unpack_attached_body(
                             &message,
                         );
                     }
-                    let name = super::ops::protocol_type_name(_py, source_bits, 200);
+                    let name = object_type_name(_py, TypeNameForm::TpName200, source_bits);
                     return raise_exception::<u64>(
                         _py,
                         BuiltinExc::TypeError,

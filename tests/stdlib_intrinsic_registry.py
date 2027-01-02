@@ -69,7 +69,7 @@ def public_intrinsics(module: ModuleType) -> dict[str, object]:
     return {
         key: getattr(module, item.name)
         for key, item in load_public_objects().items()
-        if item.module == module.__name__
+        if item.module == module.__name__ and item.available(sys.version_info.minor)
     }
 
 

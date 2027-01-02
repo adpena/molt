@@ -5,6 +5,7 @@ use super::*;
 use crate::abi_types::{PyMappingMethods, PySequenceMethods};
 use crate::api::abstract_sequence::{MaterializedPointers, checked_py_ssize};
 use crate::api::{errors, object, refcount::OwnedPyObject, typeobj};
+use molt_lang_obj_model::TypeNameForm;
 
 static mut LIST_SEQUENCE: PySequenceMethods = PySequenceMethods {
     sq_length: Some(PyList_Size),
@@ -260,7 +261,7 @@ unsafe extern "C" fn concat(left: *mut PyObject, right: *mut PyObject) -> *mut P
     if unsafe { PyList_Check(right) } == 0 {
         if unsafe { errors::PyErr_Occurred() }.is_null() {
             let message = format!("can only concatenate list (not \"{}\") to list", unsafe {
-                object::type_name_lossy(right)
+                crate::api::typeobj::object_type_name(right, TypeNameForm::TpName200)
             });
             if let Ok(message) = std::ffi::CString::new(message) {
                 unsafe {

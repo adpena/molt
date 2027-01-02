@@ -1,0 +1,57 @@
+{
+ "schema": "molt.pinned-call-conventions.v1",
+ "module": "_imp",
+ "releases": {
+  "3.12": {
+   "revision": "2c2462afc5d978d31f3d073001fc202d269917ff",
+   "blobs": {"Python/clinic/import.c.h": "cb74be6a4221248cdb4afb7802e594700e5cf1f7", "Python/import.c": "ac741cb64f6b6136326369fa98dbe4806d292622"},
+   "functions": {
+    "_fix_co_filename": [{"convention": "positional", "minimum": 2, "maximum": 2}],
+    "_frozen_module_names": [{"convention": "no_arguments"}],
+    "_override_frozen_modules_for_tests": [{"convention": "one_object"}],
+    "_override_multi_interp_extensions_check": [{"convention": "one_object"}],
+    "acquire_lock": [{"convention": "no_arguments"}],
+    "create_builtin": [{"convention": "one_object"}],
+    "create_dynamic": [{"convention": "positional", "minimum": 1, "maximum": 2}],
+    "exec_builtin": [{"convention": "one_object"}],
+    "exec_dynamic": [{"convention": "one_object"}],
+    "extension_suffixes": [{"convention": "no_arguments"}],
+    "find_frozen": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["", "withdata"]}],
+    "get_frozen_object": [{"convention": "positional", "minimum": 1, "maximum": 2}],
+    "init_frozen": [{"convention": "one_object"}],
+    "is_builtin": [{"convention": "one_object"}],
+    "is_frozen": [{"convention": "one_object"}],
+    "is_frozen_package": [{"convention": "one_object"}],
+    "lock_held": [{"convention": "no_arguments"}],
+    "release_lock": [{"convention": "no_arguments"}],
+    "source_hash": [{"convention": "keywords", "minimum": 2, "maximum": 2, "keywords": ["key", "source"]}]
+   }
+  },
+  "3.15": {
+   "revision": "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
+   "blobs": {"Python/clinic/import.c.h": "749eaebca19dc5348c8a4d4baa701b90d0fef633", "Python/import.c": "92bbde37af1ba2160deb07ad3d90f2896eb656b8"},
+   "functions": {
+    "_fix_co_filename": [{"convention": "positional", "minimum": 2, "maximum": 2}],
+    "_frozen_module_names": [{"convention": "no_arguments"}],
+    "_override_frozen_modules_for_tests": [{"convention": "one_object"}],
+    "_override_multi_interp_extensions_check": [{"convention": "one_object"}],
+    "_set_lazy_attributes": [{"convention": "positional", "minimum": 2, "maximum": 2}],
+    "acquire_lock": [{"convention": "no_arguments"}],
+    "create_builtin": [{"convention": "one_object"}],
+    "create_dynamic": [{"convention": "positional", "minimum": 1, "maximum": 2}],
+    "exec_builtin": [{"convention": "one_object"}],
+    "exec_dynamic": [{"convention": "one_object"}],
+    "extension_suffixes": [{"convention": "no_arguments"}],
+    "find_frozen": [{"convention": "keywords", "minimum": 1, "maximum": 1, "keywords": ["", "withdata"]}],
+    "get_frozen_object": [{"convention": "positional", "minimum": 1, "maximum": 2}],
+    "init_frozen": [{"convention": "one_object"}],
+    "is_builtin": [{"convention": "one_object"}],
+    "is_frozen": [{"convention": "one_object"}],
+    "is_frozen_package": [{"convention": "one_object"}],
+    "lock_held": [{"convention": "no_arguments"}],
+    "release_lock": [{"convention": "no_arguments"}],
+    "source_hash": [{"convention": "keywords", "minimum": 2, "maximum": 2, "keywords": ["key", "source"]}]
+   }
+  }
+ }
+}

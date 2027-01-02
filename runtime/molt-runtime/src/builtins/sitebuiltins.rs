@@ -1,7 +1,8 @@
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::exceptions::record_exception_owned;
+use crate::builtins::type_names::object_type_name;
 use crate::molt_print_builtin_attached_body;
-use crate::object::ops::type_name;
 use crate::{
     MoltObject, PyToken, alloc_exception_from_class_bits, alloc_string, alloc_tuple, dec_ref_bits,
     exception_class_bits, exception_pending, obj_from_bits,
@@ -52,7 +53,7 @@ pub(crate) fn molt_site_help1_attached_body(_py: &crate::PyToken<'_>, target_bit
             return MoltObject::none().bits();
         }
         let target_obj = obj_from_bits(target_bits);
-        let ty = type_name(_py, target_obj);
+        let ty = object_type_name(_py, TypeNameForm::TpName, target_obj.bits());
         let mut buf = Vec::with_capacity(b"Target type: ".len() + ty.len());
         buf.extend_from_slice(b"Target type: ");
         buf.extend_from_slice(ty.as_bytes());

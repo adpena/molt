@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
-from tools.compat.backends import TIR_PIPELINES, TirRow, normalize_targets
+from tools.compat.backends import TirRow, normalize_targets
 from tools.fuzz_compiler_compile_only import CompileOnlyFuzzer
 from tools.fuzz_compiler_driver import (
     run_generate_only,
@@ -229,7 +229,7 @@ def main() -> int:
     parser.add_argument(
         "--tir-reference",
         action="store_true",
-        help="Replay the native compiler input with this checkout's runtime test image",
+        help="Build with the Rust image route, then judge the image's rows and output",
     )
     parser.add_argument("--count", "-n", type=int, default=100)
     parser.add_argument("--seed", "-s", type=int, default=None)
@@ -261,14 +261,8 @@ def main() -> int:
     except ValueError as exc:
         parser.error(str(exc))
     if args.tir_reference:
-        if (
-            args.generate_only
-            or args.mode != "safe"
-            or set(targets).difference(TIR_PIPELINES)
-        ):
-            parser.error(
-                "--tir-reference requires safe comparison on native, llvm or wasm"
-            )
+        if args.generate_only or args.mode != "safe" or targets != ("native",):
+            parser.error("--tir-reference requires safe comparison on native only")
     if args.seed is None:
         args.seed = int(time.time()) % (2**31)
         _log(f"Using auto-generated seed: {args.seed}")
@@ -305,15 +299,17 @@ def main() -> int:
     if args.mode == "safe":
         started = time.monotonic()
         oracle = resolve_fuzz_oracle()
-        from contextlib import nullcontext
+        from contextlib import ExitStack
 
-        if args.tir_reference:
-            from tests.molt_diff import tir_corpus
+        with ExitStack() as campaign:
+            tir_reference = None
+            if args.tir_reference:
+                from tests.molt_diff import tir_corpus, tir_products
 
-            campaign = tir_corpus()
-        else:
-            campaign = nullcontext()
-        with campaign as tir_reference:
+                products = campaign.enter_context(
+                    tir_products(build_profile=args.build_profile)
+                )
+                tir_reference = campaign.enter_context(tir_corpus(products))
             summary = run_safe_fuzzer(
                 targets=targets,
                 tir_reference=tir_reference,

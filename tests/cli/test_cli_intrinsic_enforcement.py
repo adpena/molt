@@ -427,7 +427,6 @@ def test_runtime_seeded_builtins_keeps_real_intrinsic_policy_evidence(
     path = root / "builtins.py"
     # These are actual facade operations, not bootstrap self-binding markers.
     assert {
-        "molt_compile_builtin",
         "molt_input_builtin",
         "molt_function_set_builtin",
         # The facade reads the target version without recursively importing sys.

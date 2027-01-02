@@ -8,10 +8,12 @@ use super::throw_protocol::{
     call_throw_method, normalize_throw_argument, parse_throw_call, raise_throw_argument,
 };
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::async_rt::generators::{
     is_asyncgen_awaitable_bits, is_direct_await_future_bits, is_iterable_coroutine_bits,
     is_native_coroutine_bits, is_native_poll_future_bits,
 };
+use crate::builtins::type_names::object_type_name;
 use crate::object::iterable::SpecialIterationStep;
 use crate::*;
 use molt_codegen_abi::{ActivationPayloadField, AwaitIteratorPayload, CoroutineWrapperPayload};
@@ -243,10 +245,12 @@ pub(crate) fn molt_get_awaitable_attached_body(_py: &crate::PyToken<'_>, bits: u
             Err(()) => return MoltObject::none().bits(),
         };
         let Some(method) = method else {
-            let message = format!(
-                "object {} can't be used in 'await' expression",
-                type_name(py, obj_from_bits(bits))
-            );
+            let class = object_type_name(py, TypeNameForm::TpName100, bits);
+            let message = if crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
+                format!("'{class}' object can't be awaited")
+            } else {
+                format!("object {class} can't be used in 'await' expression")
+            };
             return raise_exception::<_>(py, BuiltinExc::TypeError, &message);
         };
         let iterator = unsafe { call_callable0(py, method) };
@@ -550,7 +554,7 @@ fn asyncgen_awaitable_receiver(py: &PyToken<'_>, bits: u64) -> Option<*mut u8> {
     }
     let message = format!(
         "expected an async generator awaitable, got {}",
-        type_name(py, obj_from_bits(bits))
+        object_type_name(py, TypeNameForm::TpName100, bits)
     );
     raise_exception::<()>(py, BuiltinExc::TypeError, &message);
     None
@@ -1850,7 +1854,12 @@ mod tests {
             let anext = crate::molt_asyncgen_anext_attached_body(py, asyncgen);
             let asend =
                 crate::molt_asyncgen_asend_attached_body(py, asyncgen, MoltObject::none().bits());
-            let athrow = crate::molt_asyncgen_athrow_attached_body(py, asyncgen, thrown);
+            let arguments =
+                MoltObject::from_ptr(crate::alloc_tuple(py, &[asyncgen, thrown])).bits();
+            let keywords = MoltObject::from_ptr(crate::alloc_dict_with_pairs(py, &[])).bits();
+            let athrow = crate::molt_asyncgen_athrow_attached_body(py, arguments, keywords);
+            dec_ref_bits(py, keywords);
+            dec_ref_bits(py, arguments);
             let aclose = crate::molt_asyncgen_aclose_attached_body(py, asyncgen);
             assert!(!exception_pending(py));
             for (awaitable, class) in [

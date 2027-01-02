@@ -67,46 +67,89 @@ fn arguments(py: &PyToken<'_>, carrier: u64) -> Option<ThrowArguments> {
     }
 }
 
-/// Return a borrowed receiver and owned argument carrier; binder inputs remain
-/// alive until the entry returns, including through a warnings callback.
-pub(crate) fn parse_throw_call(py: &PyToken<'_>, args: u64, kwargs: u64) -> Option<(u64, u64)> {
-    let args = crate::builtins::types::call_vararg_args(py, "throw", args)?;
-    let keywords = crate::builtins::types::call_vararg_kwargs(py, "throw", kwargs)?;
-    let Some((&receiver, args)) = args.split_first() else {
+/// The borrowed receiver and arguments of the throw method `name`, which takes
+/// no keyword.
+fn throw_operands(py: &PyToken<'_>, name: &str, args: u64, kwargs: u64) -> Option<(u64, Vec<u64>)> {
+    let mut args = crate::builtins::types::call_vararg_args(py, name, args)?;
+    let keywords = crate::builtins::types::call_vararg_kwargs(py, name, kwargs)?;
+    if args.is_empty() {
         return raise_exception::<_>(
             py,
             BuiltinExc::TypeError,
-            "descriptor 'throw' needs an argument",
+            &format!("descriptor '{name}' needs an argument"),
         );
-    };
+    }
+    let receiver = args.remove(0);
     if !keywords.is_empty() {
         return raise_exception::<_>(
             py,
             BuiltinExc::TypeError,
-            "throw() takes no keyword arguments",
+            &format!(
+                "{}.{name}() takes no keyword arguments",
+                crate::builtins::type_names::object_type_name(
+                    py,
+                    crate::TypeNameForm::TpName100,
+                    receiver
+                )
+            ),
         );
     }
-    if !(1..=3).contains(&args.len()) {
-        return raise_exception::<_>(
+    Some((receiver, args))
+}
+
+fn throw_count_accepted(py: &PyToken<'_>, name: &str, given: usize) -> bool {
+    let accepted = (1..=3).contains(&given);
+    if !accepted {
+        raise_exception::<()>(
             py,
             BuiltinExc::TypeError,
-            &format!("throw expected 1 to 3 arguments, got {}", args.len()),
+            &molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named(name)
+                .positional_range(1, 3, given),
         );
     }
+    accepted
+}
+
+/// The owned carrier of `args`, after the warning for the old signature.
+fn throw_carrier(py: &PyToken<'_>, name: &str, args: &[u64]) -> Option<u64> {
     if args.len() > 1
         && !crate::builtins::warnings_ext::emit_deprecation_warning(
             py,
-            "the (type, exc, tb) signature of throw() is deprecated, use the single-arg signature instead.",
+            format!(
+                "the (type, exc, tb) signature of {name}() is deprecated, use the single-arg signature instead."
+            ),
         )
     {
         return None;
     }
     let ptr = crate::alloc_tuple(py, args);
-    if ptr.is_null() {
-        None
-    } else {
-        Some((receiver, MoltObject::from_ptr(ptr).bits()))
+    (!ptr.is_null()).then(|| MoltObject::from_ptr(ptr).bits())
+}
+
+/// Return a borrowed receiver and owned argument carrier; binder inputs remain
+/// alive until the entry returns, including through a warnings callback.
+pub(crate) fn parse_throw_call(py: &PyToken<'_>, args: u64, kwargs: u64) -> Option<(u64, u64)> {
+    let (receiver, args) = throw_operands(py, "throw", args, kwargs)?;
+    if !throw_count_accepted(py, "throw", args.len()) {
+        return None;
     }
+    Some((receiver, throw_carrier(py, "throw", &args)?))
+}
+
+/// `parse_throw_call` for `athrow()`, which leaves the count of its carrier to
+/// `athrow_count_accepted`.
+pub(crate) fn parse_athrow_call(py: &PyToken<'_>, args: u64, kwargs: u64) -> Option<(u64, u64)> {
+    let (receiver, args) = throw_operands(py, "athrow", args, kwargs)?;
+    Some((receiver, throw_carrier(py, "athrow", &args)?))
+}
+
+/// Refuse a carrier that does not hold one to three arguments. CPython 3.15
+/// counts when `athrow()` is called, and earlier releases at the first step.
+pub(crate) fn athrow_count_accepted(py: &PyToken<'_>, carrier: u64) -> bool {
+    let given = maybe_ptr_from_bits(carrier)
+        .filter(|&ptr| unsafe { object_type_id(ptr) == TYPE_ID_TUPLE })
+        .map_or(1, |ptr| unsafe { crate::tuple_len(ptr) });
+    throw_count_accepted(py, "athrow", given)
 }
 
 /// Shape the value exactly as _PyErr_CreateException does and invoke the
@@ -256,7 +299,14 @@ pub(crate) fn normalize_throw_argument(py: &PyToken<'_>, carrier: u64) -> Option
         return raise_exception::<_>(
             py,
             BuiltinExc::TypeError,
-            "exceptions must be classes or instances deriving from BaseException",
+            &format!(
+                "exceptions must be classes or instances deriving from BaseException, not {}",
+                crate::builtins::type_names::object_type_name(
+                    py,
+                    crate::TypeNameForm::TpName,
+                    exception
+                )
+            ),
         );
     };
     // Class/value restoration replaces the traceback even when it is absent;

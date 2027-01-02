@@ -461,6 +461,8 @@ impl TargetVersion {
 }
 
 pub(crate) struct RuntimeState {
+    /// The thread that made this state, which `_thread` calls the main thread.
+    pub(crate) main_thread_ident: u64,
     policy: OnceLock<RuntimePolicy>,
     // Scoped to one cold replay, through shared worker cleanup.
     #[cfg(test)]
@@ -498,10 +500,12 @@ pub(crate) struct RuntimeState {
     /// Owned exception classes indexed by `ExcKind` code (slot 0 is invalid).
     pub(crate) exception_kind_slots: [AtomicU64; molt_obj_model::ExcKind::SLOTS],
     pub(crate) exceptions: ExceptionsRuntimeState,
-    pub(crate) codec_error_handlers: Mutex<HashMap<String, u64>>,
+    pub(crate) codecs: crate::builtins::codec_registry::CodecRegistry,
     pub(crate) argv: Mutex<Vec<Vec<u8>>>,
     pub(crate) sys_version_info: TargetVersion,
-    pub(crate) hash_secret: OnceLock<HashSecret>,
+    // An immortal key caches its hash in the object. All isolates that can
+    // observe that key need one lazy seed, scoped to this runtime lifetime.
+    pub(crate) hash_secret: Arc<OnceLock<HashSecret>>,
     pub(crate) utf8_index_cache: Mutex<Utf8CacheStore>,
     pub(crate) utf8_count_cache: Vec<Mutex<Utf8CountCacheStore>>,
     pub(crate) scheduler: OnceLock<MoltScheduler>,
@@ -560,6 +564,8 @@ pub(crate) struct RuntimeState {
     pub(crate) start_time: OnceLock<Instant>,
     /// Routing is frozen at startup; bundle payload loading remains lazy.
     pub(crate) vfs_state: OnceLock<Option<Arc<crate::vfs::VfsState>>>,
+    /// The filters of the warnings engine. They end after the modules.
+    pub(crate) warnings: crate::builtins::warnings_ext::WarningsState,
     /// Typed state owned by extracted runtime crates and scoped to this runtime.
     pub(crate) extension_states: Mutex<HashMap<Vec<u8>, RuntimeExtensionStateSlot>>,
 }
@@ -578,7 +584,7 @@ impl RuntimeState {
     }
 
     pub(crate) fn new() -> Self {
-        Self::with_process_registry(ProcessRegistry::new())
+        Self::with_process_registry(ProcessRegistry::new(), Arc::default())
     }
 
     /// The process-unique serial thread records cache their state by.
@@ -594,7 +600,10 @@ impl RuntimeState {
     pub(crate) fn new_isolate(lifetime: &RuntimeLifetimeLease) -> Self {
         let primary: &RuntimeState =
             unsafe { &*std::ptr::with_exposed_provenance::<RuntimeState>(lifetime.runtime_owner) };
-        let state = Self::with_process_registry(primary.process_registry.new_isolate());
+        let state = Self::with_process_registry(
+            primary.process_registry.new_isolate(),
+            Arc::clone(&primary.hash_secret),
+        );
         assert!(state.policy.set(primary.policy().clone()).is_ok());
         assert!(
             state
@@ -626,9 +635,13 @@ impl RuntimeState {
         state
     }
 
-    fn with_process_registry(process_registry: ProcessRegistry) -> Self {
+    fn with_process_registry(
+        process_registry: ProcessRegistry,
+        hash_secret: Arc<OnceLock<HashSecret>>,
+    ) -> Self {
         let pending_work = std::sync::Arc::new(super::pending_work::PendingWork::new());
         Self {
+            main_thread_ident: crate::concurrency::current_thread_id(),
             policy: OnceLock::new(),
             #[cfg(not(target_arch = "wasm32"))]
             thread_borrow_admission: AtomicUsize::new(0),
@@ -651,25 +664,10 @@ impl RuntimeState {
             intrinsic_functions: crate::intrinsics::registry::IntrinsicFunctions::new(),
             exception_kind_slots: [const { AtomicU64::new(0) }; molt_obj_model::ExcKind::SLOTS],
             exceptions: ExceptionsRuntimeState::new(),
-            codec_error_handlers: Mutex::new({
-                let mut handlers = HashMap::new();
-                for name in [
-                    "strict",
-                    "ignore",
-                    "replace",
-                    "xmlcharrefreplace",
-                    "backslashreplace",
-                    "namereplace",
-                    "surrogateescape",
-                    "surrogatepass",
-                ] {
-                    handlers.insert(name.to_owned(), MoltObject::from_bool(true).bits());
-                }
-                handlers
-            }),
+            codecs: crate::builtins::codec_registry::CodecRegistry::default(),
             argv: Mutex::new(Vec::new()),
             sys_version_info: TargetVersion::default(),
-            hash_secret: OnceLock::new(),
+            hash_secret,
             utf8_index_cache: Mutex::new(Utf8CacheStore::new()),
             utf8_count_cache: build_utf8_count_cache(),
             scheduler: OnceLock::new(),
@@ -729,6 +727,7 @@ impl RuntimeState {
             code_slots: OnceLock::new(),
             start_time: OnceLock::new(),
             vfs_state: OnceLock::new(),
+            warnings: crate::builtins::warnings_ext::WarningsState::new(),
             extension_states: Mutex::new(HashMap::new()),
         }
     }
@@ -1839,9 +1838,20 @@ fn runtime_exit(code_bits: u64) -> u64 {
     let code = u32::try_from(code_bits).map_or(1, |raw| raw as i32);
     if !PROCESS_EXIT_FINALIZED.swap(true, AtomicOrdering::SeqCst) {
         let gil = GilGuard::new();
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(ptr) = runtime_ready_ptr() {
-            crate::concurrency::isolates::join_non_daemon_threads_for_exit(unsafe { &*ptr });
+            crate::concurrency::isolates::shut_down_threading(gil.token());
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                // SAFETY: only this function unpublishes Ready for a process
+                // exit, and an embedding shutdown needs the GIL held here.
+                let state = unsafe { &*ptr };
+                if crate::concurrency::isolates::live_thread_count(gil.token()) != 0 {
+                    crate::state::lifecycle::finish_process_with_live_threads(gil.token(), state);
+                    leave_process(code);
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = ptr;
         }
         let lifecycle = runtime_lifecycle();
         let owner = thread::current().id();
@@ -1901,6 +1911,10 @@ fn runtime_exit(code_bits: u64) -> u64 {
         }
         drop(gil);
     }
+    leave_process(code)
+}
+
+fn leave_process(code: i32) -> ! {
     {
         use std::io::Write;
         let _ = std::io::stdout().flush();

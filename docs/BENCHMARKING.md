@@ -328,9 +328,6 @@ molt run --profile dev path/to/kernel_smoke.py
 ```
 
 Current acceptance proof:
-- [tests/test_gpu_kernel_compiled.py](../tests/test_gpu_kernel_compiled.py)
-  - compiled native kernel correctness
-  - compiled native kernel with explicit Metal backend
 - [tests/test_wasm_split_runtime.py](../tests/test_wasm_split_runtime.py)
   - compiled split-runtime wasm kernel correctness
 

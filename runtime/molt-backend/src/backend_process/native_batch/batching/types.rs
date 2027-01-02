@@ -26,6 +26,8 @@ pub(crate) struct NativeApplicationArtifactOptions<'a> {
     pub(crate) module_context: Option<NativeBackendModuleContext>,
     /// Source preparation facts reindexed with this application's function rows.
     pub(crate) source_facts: Option<Vec<molt_backend::NativeSourceFunction>>,
+    /// Only the route of one object links a library or writes its final TIR.
+    pub(crate) final_program: molt_ir::tir::final_program::FinalOutput,
 }
 
 /// Source stdlib constituents keep their independent content keys. Application
@@ -132,7 +134,8 @@ pub(crate) struct NativeBatchObjectJob {
 }
 
 impl NativeBatchObjectJob {
-    /// The worker reads this same envelope from stdin and preserved replay files.
+    /// The worker reads this same envelope from its parent's stream
+    /// (`stream_native_batch_job`) and from preserved replay files.
     pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
         rmp_serde::to_vec_named(self).map_err(io::Error::other)
     }

@@ -32,7 +32,8 @@
 //!    then joins the reloaded and the original definitions; the state dispatch
 //!    is the resume entry's only other predecessor.
 //! 5. Where a spilled name dies (after the operation that reads it last, or
-//!    at the head of a block it is dead into), its slot is released: a
+//!    at the head of a block it is dead into, the handler of that operation
+//!    included), its slot is released: a
 //!    `closure_store` of None marked `frame_slot_release`. CPython drops a
 //!    frame value at its last use, so a finalizer runs there, not when the
 //!    task dies. A slot belongs to one name, so a release where the name is
@@ -458,7 +459,10 @@ enum SlotReleasePoint {
 }
 
 /// Release a spilled name at its last read or where it is dead into a block
-/// with a live predecessor. A return moves its SSA owner out of the frame.
+/// with a live predecessor. A release after a read follows the exception
+/// checks of the reading operation, so a check that leaves skips it: the
+/// handler releases the name too. The name is dead there, and a second release
+/// stores None over None. A return moves its SSA owner out of the frame.
 /// Release the spill's redundant owner before the frame exits.
 fn slot_releases<'a>(
     ops: &[OpIR],
@@ -470,11 +474,6 @@ fn slot_releases<'a>(
         .keys()
         .filter_map(|name| facts.names.id(name).map(|id| (id, name.as_str())))
         .collect();
-    let defines = |op: &OpIR, name: &str| {
-        let mut found = false;
-        visit_simple_ir_defined_names(op, |defined| found |= defined == name);
-        found
-    };
     let mut releases: BTreeMap<SlotReleasePoint, BTreeSet<&'a str>> = BTreeMap::new();
     for block in 0..facts.block_count() {
         facts.visit_block_backward(ops, block, |index, live_after| {
@@ -496,7 +495,22 @@ fn slot_releases<'a>(
                             .unwrap_or(index);
                         SlotReleasePoint::BeforeReturn(insertion)
                     } else {
-                        SlotReleasePoint::After(past_exception_checks(ops, index))
+                        let position = past_exception_checks(ops, index);
+                        for check in index + 1..=position {
+                            let source = facts.block_for_op(check);
+                            let edges = &liveness.cfg.exception_edges;
+                            let first = edges.partition_point(|&(from, _)| from < source);
+                            for &(_, handler) in
+                                edges[first..].iter().take_while(|edge| edge.0 == source)
+                            {
+                                if !facts.live_in_by_block[handler].contains(id)
+                                    && let Some(point) = head_release(ops, facts, handler, name)
+                                {
+                                    releases.entry(point).or_default().insert(name);
+                                }
+                            }
+                        }
+                        SlotReleasePoint::After(position)
                     };
                     releases.entry(point).or_default().insert(name);
                 }
@@ -506,33 +520,48 @@ fn slot_releases<'a>(
     let successors = liveness_block_successors(&liveness.cfg);
     for (predecessor, targets) in successors.iter().enumerate() {
         for &block in targets {
-            let (start, end) = facts.block_ops[block];
-            if start == end {
-                continue;
-            }
             for (&id, &name) in &spilled {
                 if !facts.live_out_by_block[predecessor].contains(id)
                     || facts.live_in_by_block[block].contains(id)
                 {
                     continue;
                 }
-                let position = if ops[start].kind == OpKind::StateLabel {
-                    reload_anchor(ops, start, &[])
-                } else if falls_through(&ops[start]) && !defines(&ops[start], name) {
-                    start
-                } else {
-                    continue;
-                };
-                releases
-                    .entry(SlotReleasePoint::After(past_exception_checks(
-                        ops, position,
-                    )))
-                    .or_default()
-                    .insert(name);
+                if let Some(point) = head_release(ops, facts, block, name) {
+                    releases.entry(point).or_default().insert(name);
+                }
             }
         }
     }
     releases
+}
+
+fn defines(op: &OpIR, name: &str) -> bool {
+    let mut found = false;
+    visit_simple_ir_defined_names(op, |defined| found |= defined == name);
+    found
+}
+
+/// Where the head of `block` releases `name`, which is dead into it.
+fn head_release(
+    ops: &[OpIR],
+    facts: &SimpleCfgLivenessFacts,
+    block: usize,
+    name: &str,
+) -> Option<SlotReleasePoint> {
+    let (start, end) = facts.block_ops[block];
+    if start == end {
+        return None;
+    }
+    let position = if ops[start].kind == OpKind::StateLabel {
+        reload_anchor(ops, start, &[])
+    } else if falls_through(&ops[start]) && !defines(&ops[start], name) {
+        start
+    } else {
+        return None;
+    };
+    Some(SlotReleasePoint::After(past_exception_checks(
+        ops, position,
+    )))
 }
 
 /// Preserve the source poll before a dying spill is released. Its finalizer

@@ -4,6 +4,8 @@
 
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::runtime_flags::{self, RuntimeFlag};
 
 /// CPython's two call instructions, fixed by the compiler at each call site.
@@ -161,6 +163,8 @@ impl PositionalArguments<'_> {
 pub(crate) enum ReceiverOrigin {
     Explicit,
     Bound,
+    /// `type.__call__` runs the native `tp_new` of this class.
+    TypeCall,
 }
 
 impl ReceiverOrigin {
@@ -555,6 +559,21 @@ impl<'a, 'py> CallArguments<'a, 'py> {
             }
         };
         CallArguments::capi(self.py, receiver, positional, mapping)
+    }
+
+    /// The phase that runs `constructor`. A Python one reads `__new__` and
+    /// calls it as a program does; a native one is `tp_new` itself.
+    pub(crate) fn constructor_phase<'b>(
+        &'b self,
+        constructor: crate::object::class_storage::ClassConstructor,
+        class: u64,
+        positional: &'b [u64],
+    ) -> Result<CallArguments<'b, 'py>, u64> {
+        let mut child = self.constructor_child(Some(class), positional)?;
+        if constructor != crate::object::class_storage::ClassConstructor::Python {
+            child.receiver_origin = ReceiverOrigin::TypeCall;
+        }
+        Ok(child)
     }
 
     /// Allocate an owned inspection only at a constructor branch that actually
@@ -1384,7 +1403,7 @@ pub(crate) unsafe fn molt_callargs_push_pos_attached_body(
                     builder_bits,
                     builder_ptr as usize,
                     args_ptr as usize,
-                    type_name(_py, obj_from_bits(val)),
+                    object_type_name(_py, TypeNameForm::TpName, val),
                     val,
                 );
             }
@@ -1396,7 +1415,7 @@ pub(crate) unsafe fn molt_callargs_push_pos_attached_body(
                     builder_ptr as usize,
                     args_ptr as usize,
                     args.pos.len(),
-                    type_name(_py, obj_from_bits(val)),
+                    object_type_name(_py, TypeNameForm::TpName, val),
                     val,
                 );
             }
@@ -1521,7 +1540,7 @@ pub(crate) unsafe fn molt_callargs_expand_star_attached_body(
                     builder_ptr as usize,
                     args_ptr as usize,
                     len,
-                    type_name(_py, obj_from_bits(iterable_bits)),
+                    object_type_name(_py, TypeNameForm::TpName, iterable_bits),
                     iterable_bits,
                 );
             }

@@ -5,14 +5,15 @@
 //! subclasses keep ordinary Python method lookup and construction semantics.
 
 use super::*;
+use crate::TypeNameForm;
 use crate::builtins::attr::clear_attribute_error_if_pending;
 use crate::builtins::native_arguments::{NamedBinding, NativeArguments, NativeKeywords};
+use crate::builtins::type_names::object_type_name;
 use crate::object::layout::{
-    WrapperKind, class_qualname_bits, classmethod_func_bits, classmethod_replace_func_bits,
-    property_doc_bits, property_getter_doc, property_name_bits, property_replace_del_bits,
-    property_replace_doc_bits, property_replace_get_bits, property_replace_name_bits,
-    property_replace_set_bits, property_set_getter_doc, staticmethod_func_bits,
-    staticmethod_replace_func_bits,
+    WrapperKind, classmethod_func_bits, classmethod_replace_func_bits, property_doc_bits,
+    property_getter_doc, property_name_bits, property_replace_del_bits, property_replace_doc_bits,
+    property_replace_get_bits, property_replace_name_bits, property_replace_set_bits,
+    property_set_getter_doc, staticmethod_func_bits, staticmethod_replace_func_bits,
 };
 use crate::{BuiltinExc, NameId, RuntimeName};
 
@@ -72,6 +73,27 @@ impl<const N: usize> Drop for WrapperInputs<'_, '_, N> {
     }
 }
 
+/// The count error of a slot wrapper (Objects/typeobject.c). A slot of no or
+/// one argument checks it with `check_num_args`, which names nothing. The
+/// others use `PyArg_UnpackTuple`, which names the method from 3.14 on.
+pub(crate) fn slot_wrapper_count_error(
+    py: &PyToken<'_>,
+    method: &str,
+    minimum: usize,
+    maximum: usize,
+    given: usize,
+) -> String {
+    if maximum <= 1 {
+        let plural = if maximum == 1 { "" } else { "s" };
+        return format!("expected {maximum} argument{plural}, got {given}");
+    }
+    let named = crate::object::ops_sys::runtime_target_at_least(py, 3, 14);
+    molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
+        function: Some(if named { method } else { "" }),
+    }
+    .positional_range(minimum, maximum, given)
+}
+
 fn wrapper_receiver(
     py: &PyToken<'_>,
     kind: WrapperKind,
@@ -88,7 +110,7 @@ fn wrapper_receiver(
         "descriptor '{}' requires a '{}' object but received a '{}'",
         method,
         kind.name(),
-        type_name(py, obj_from_bits(bits)),
+        object_type_name(py, TypeNameForm::TpName100, bits),
     );
     raise_exception::<Option<*mut u8>>(py, BuiltinExc::TypeError, &message)
 }
@@ -204,7 +226,10 @@ fn wrapper_initialize(
         return raise_exception::<_>(
             py,
             BuiltinExc::TypeError,
-            &format!("{} expected 1 argument, got {}", kind.name(), args.len()),
+            &molt_obj_model::argument_diagnostics::ArgumentDiagnostics {
+                function: Some(kind.name()),
+            }
+            .positional_range(1, 1, args.len()),
         );
     }
     let target = args[0];
@@ -418,9 +443,15 @@ unsafe fn property_missing_accessor(
         }
         let class = type_of_bits(py, instance);
         let class_ptr = obj_from_bits(class).as_ptr().expect("instance type");
-        let qualname = class_qualname_bits(class_ptr);
-        let _class = WrapperInputs::new(py, [class, qualname]);
+        let _class = WrapperInputs::new(py, [class]);
+        let Ok(qualname) = crate::object::native_base::qualname(py, class_ptr) else {
+            if let Some(name) = name {
+                dec_ref_bits(py, name);
+            }
+            return MoltObject::none().bits();
+        };
         let qualname_repr = molt_repr_from_obj_attached_body(py, qualname);
+        dec_ref_bits(py, qualname);
         let qualname_text = string_obj_to_owned(obj_from_bits(qualname_repr));
         dec_ref_bits(py, qualname_repr);
         if exception_pending(py) {
@@ -589,11 +620,9 @@ fn wrapper_method(
     let args = &call.positional;
     let keywords = call.keyword_view();
     if matches!(operation, WrapperOperation::New) {
-        let Some((_, class)) = crate::builtins::type_ops::native_constructor_receiver(
-            py,
-            kind.class(py),
-            args.first().copied(),
-        ) else {
+        let Some((_, class)) =
+            crate::builtins::type_ops::native_subtype(py, kind.class(py), args.first().copied())
+        else {
             return MoltObject::none().bits();
         };
         let instance = unsafe { alloc_instance_for_class(py, class) };
@@ -670,28 +699,8 @@ fn wrapper_method(
                 "__set_name__() takes 2 positional arguments but {} were given",
                 args.len()
             )
-        } else if min != max {
-            let name = if crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
-                method
-            } else {
-                ""
-            };
-            let (bound, count) = if args.len() < min {
-                ("least", min)
-            } else {
-                ("most", max)
-            };
-            format!(
-                "{name} expected at {bound} {count} argument{}, got {}",
-                if count == 1 { "" } else { "s" },
-                args.len()
-            )
         } else {
-            format!(
-                "expected {min} argument{}, got {}",
-                if min == 1 { "" } else { "s" },
-                args.len()
-            )
+            slot_wrapper_count_error(py, method, min, max, args.len())
         };
         return raise_exception::<_>(py, BuiltinExc::TypeError, &message);
     }

@@ -309,12 +309,68 @@ pub struct TypeEvaluator {
     pub variables: Vec<Box<str>>,
     pub cellvars: Vec<Box<str>>,
 }
+pub const DEFAULTS: &str = ".defaults";
+pub const KEYWORD_DEFAULTS: &str = ".kwdefaults";
 pub const GENERIC_BASE: &str = ".generic_base";
 pub const TYPE_TUPLE: &str = ".type_params";
 pub const TYPE_FORMAT: &str = ".format";
 pub const CLASS_ANNOTATE: &str = "__annotate_func__";
 pub const CONDITIONAL_ANNOTATIONS: &str = "__conditional_annotations__";
 pub const CLASS_MAPPING_CELL: &str = "__classdict__";
+
+/// A name that the compiler itself loads or stores. Its scope can declare it
+/// `global` or `nonlocal`, as it can any name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImplicitName {
+    /// The only load: the value of `__module__`.
+    Name,
+    Module,
+    Qualname,
+    FirstLine,
+    TypeParameters,
+    Doc,
+    Annotate,
+    StaticAttributes,
+    ClassDictCell,
+    ClassCell,
+    /// `__class__`, which a zero-argument `super()` reads in its function.
+    Class,
+    /// `super`: a module that names it can replace it.
+    Super,
+}
+
+impl ImplicitName {
+    /// The stores of a class body.
+    pub const CLASS_STORES: [Self; 9] = [
+        Self::Module,
+        Self::Qualname,
+        Self::FirstLine,
+        Self::TypeParameters,
+        Self::Doc,
+        Self::Annotate,
+        Self::StaticAttributes,
+        Self::ClassDictCell,
+        Self::ClassCell,
+    ];
+
+    pub fn text(self) -> &'static str {
+        use molt_codegen_abi::NameId;
+        match self {
+            Self::Name => NameId::DunderName.as_str(),
+            Self::Module => NameId::DunderModule.as_str(),
+            Self::Qualname => NameId::DunderQualname.as_str(),
+            Self::FirstLine => NameId::DunderFirstlineno.as_str(),
+            Self::TypeParameters => crate::catalog_generated::TYPE_PARAMETERS,
+            Self::Doc => NameId::DunderDoc.as_str(),
+            Self::Annotate => CLASS_ANNOTATE,
+            Self::StaticAttributes => NameId::DunderStaticAttributes.as_str(),
+            Self::ClassDictCell => NameId::DunderClassdictcell.as_str(),
+            Self::ClassCell => NameId::DunderClasscell.as_str(),
+            Self::Class => NameId::DunderClass.as_str(),
+            Self::Super => "super",
+        }
+    }
+}
 
 /// A module symbol can be written by a nested explicit global import.
 /// Only module-level imports count for CPython stack-call selection, but
@@ -340,12 +396,20 @@ impl ModuleImports {
     }
 }
 
+/// The closure of the scope that evaluates one statement's type parameters.
+pub(crate) struct TypeParameterClosure {
+    pub owner: NodeId,
+    pub freevars: Vec<LocalSymbol>,
+    pub cellvars: Vec<Box<str>>,
+}
+
 /// Scope data consumed by code-object and class publication.
 #[derive(Default)]
 pub(crate) struct CodeMetadata {
     pub suspended_methods: BTreeSet<NodeId>,
     pub classes: HashMap<NodeId, ClassCells>,
     pub evaluators: Vec<(NodeId, TypeEvaluator)>,
+    pub type_parameters: Vec<TypeParameterClosure>,
     pub freevars: HashMap<NodeId, Vec<LocalSymbol>>,
     pub cellvars: HashMap<NodeId, Vec<Box<str>>>,
     pub functions: Arc<HashMap<NodeId, CallableDeclaration>>,
@@ -358,6 +422,8 @@ pub(crate) struct BindingWrites {
     pub module: HashMap<NodeId, Vec<LocalSymbol>>,
     pub globals: BTreeSet<LocalSymbol>,
     pub annotations: HashMap<NodeId, usize>,
+    /// The annotations whose execution the scope records.
+    recorded_annotations: HashSet<NodeId>,
     pub(crate) names: LocalSymbols,
     sites: Vec<Option<(usize, LocalSymbol, Evaluation)>>,
     aliases: HashMap<NodeId, usize>,
@@ -369,6 +435,10 @@ impl BindingWrites {
         self.names
             .find(name)
             .is_some_and(|id| self.globals.contains(&id))
+    }
+
+    pub(crate) fn records_annotation(&self, annotation: NodeId) -> bool {
+        self.recorded_annotations.contains(&annotation)
     }
 
     pub(crate) fn global_names(&self) -> impl Iterator<Item = Box<str>> + '_ {
@@ -480,6 +550,7 @@ pub struct FrameBindings {
     pub class_object: Option<BindingId>,
     pub type_tuple: Option<BindingId>,
     pub class_mapping: Option<BindingId>,
+    pub conditional_annotations: Option<BindingId>,
     pub format: Option<BindingId>,
 }
 
@@ -543,6 +614,17 @@ impl SymbolTable {
         } else {
             self.definitions.get(&node).copied()
         }
+    }
+
+    /// The scope that evaluates the type parameters of this definition or
+    /// alias, and what CPython compiles beside them (PEP 695).
+    pub fn type_parameter_block(&self, node: NodeId) -> Option<usize> {
+        let statement = self
+            .definitions
+            .get(&node)
+            .or_else(|| self.writes.aliases.get(&node))?;
+        let block = self.entry(*statement).parent?;
+        (self.entry(block).block == Block::TypeParameters).then_some(block)
     }
 
     fn site(&self, node: NodeId) -> Option<&(usize, LocalSymbol, Evaluation)> {
@@ -638,6 +720,23 @@ impl SymbolTable {
         Some(block)
     }
 
+    /// CPython's `CO_NESTED`: a function's code whose scope lies in another
+    /// function, however many classes are between them. An inlined
+    /// comprehension still counts as a function here.
+    pub fn nested_code(&self, frame: FrameId) -> bool {
+        let function = |block| !matches!(block, Block::Module | Block::Class);
+        let entry = self.entry(frame.0);
+        let mut parent = entry.parent;
+        while let Some(id) = parent {
+            let enclosing = self.entry(id);
+            if function(enclosing.block) {
+                return function(entry.block);
+            }
+            parent = enclosing.parent;
+        }
+        false
+    }
+
     /// A target can borrow only its own code object's frame. An evaluator
     /// emitted in its caller still owns a separate locals layout.
     pub fn home(&self, frame: FrameId, binding: BindingId) -> Option<FrameHome> {
@@ -683,6 +782,15 @@ impl SymbolTable {
         self.spelled(block).map(|(name, b)| (name, b.flags))
     }
 
+    /// The arguments of a type parameter scope, and then each parameter
+    /// that no nested scope captures.
+    pub(crate) fn type_parameter_locals(&self, block: usize) -> impl Iterator<Item = &str> {
+        self.spelled(block).filter_map(|(name, b)| {
+            (b.flags & (DEF_PARAM | DEF_TYPE_PARAM) != 0 && b.scope == Some(Scope::Local))
+                .then_some(name)
+        })
+    }
+
     pub fn closure_names(&self, block: usize) -> (Vec<Box<str>>, Vec<Box<str>>) {
         self.entry(block).closure_names(&self.writes.names)
     }
@@ -714,6 +822,20 @@ impl SymbolTable {
     pub fn binding_id(&self, node: NodeId) -> Option<BindingId> {
         let &(block, symbol, _) = self.site(node)?;
         Some(BindingId(self.entry(block).access(symbol)?.owner?, symbol))
+    }
+
+    /// Where an implicit name of this scope lives, and its binding if a scope
+    /// owns it. None if the scope never names it. The namespace of a class
+    /// then holds it.
+    pub fn implicit(
+        &self,
+        scope: NodeId,
+        name: ImplicitName,
+    ) -> Option<(NameAccess, Option<BindingId>)> {
+        let block = self.block_for(scope, false)?;
+        let symbol = self.writes.names.find(name.text())?;
+        let access = self.entry(block).access(symbol)?;
+        Some((access, access.owner.map(|owner| BindingId(owner, symbol))))
     }
 
     /// Bindings in the exact order of the PEP 709 save/restore region.
@@ -757,6 +879,7 @@ impl SymbolTable {
                 Some(BindingId(self.entry(block).access(symbol)?.owner?, symbol))
             }),
             class_mapping: key(CLASS_MAPPING_CELL),
+            conditional_annotations: key(CONDITIONAL_ANNOTATIONS),
             format: key(TYPE_FORMAT),
         })
     }
@@ -770,16 +893,7 @@ impl SymbolTable {
             .collect()
     }
 
-    pub(crate) fn capture_layout(
-        &self,
-        node: NodeId,
-        freevars: &[LocalSymbol],
-    ) -> Option<Vec<(BindingId, Storage<usize>)>> {
-        let &block = self.definitions.get(&node)?;
-        self.capture_ids(block, freevars)
-    }
-
-    fn capture_ids(
+    pub(crate) fn capture_ids(
         &self,
         block: usize,
         freevars: &[LocalSymbol],
@@ -1009,6 +1123,19 @@ impl SymbolTable {
                 metadata.cellvars.insert(node, cells);
             }
         }
+        for &owner in self.definitions.keys().chain(self.writes.aliases.keys()) {
+            if let Some(block) = self.type_parameter_block(owner) {
+                let (cellvars, free) = self.closure_names(block);
+                metadata.type_parameters.push(TypeParameterClosure {
+                    owner,
+                    freevars: self.free_symbols(&free),
+                    cellvars,
+                });
+            }
+        }
+        metadata
+            .type_parameters
+            .sort_unstable_by_key(|scope| scope.owner.index());
         // Inlining does not give the evaluator a new symbol when a target
         // already names a global or a free variable. Reserve its distinct
         // local home from the writing scope, in comprehension order.
@@ -1586,9 +1713,9 @@ impl<'a> Builder<'a> {
             TypeParameterOwner::Function { keyword_defaults } => {
                 // CPython's parser supplies a positional-default sequence
                 // even when it is empty.
-                self.add_def(".defaults", DEF_PARAM, line)?;
+                self.add_def(DEFAULTS, DEF_PARAM, line)?;
                 if keyword_defaults {
-                    self.add_def(".kwdefaults", DEF_PARAM, line)?;
+                    self.add_def(KEYWORD_DEFAULTS, DEF_PARAM, line)?;
                 }
             }
             TypeParameterOwner::Class => {
@@ -1633,7 +1760,7 @@ impl<'a> Builder<'a> {
                 let generic = !type_params.is_empty();
                 if generic {
                     self.enter_type_param_block(
-                        name,
+                        self.tree.definition_name(id).unwrap_or(name),
                         TypeParameterOwner::Function {
                             keyword_defaults: kw_defaults.iter().any(Option::is_some),
                         },
@@ -1676,7 +1803,8 @@ impl<'a> Builder<'a> {
                 let saved = self.private.clone();
                 let generic = !type_params.is_empty();
                 if generic {
-                    self.enter_type_param_block(name, TypeParameterOwner::Class, line)?;
+                    let spelled = self.tree.definition_name(id).unwrap_or(name);
+                    self.enter_type_param_block(spelled, TypeParameterOwner::Class, line)?;
                     self.private = Some(name.clone());
                     self.mangled.push(HashSet::new());
                     let set = self.mangled.len() - 1;
@@ -1721,15 +1849,16 @@ impl<'a> Builder<'a> {
                 let Node::Name { id: alias, .. } = self.node(*name) else {
                     unreachable!("a type alias names a Name")
                 };
+                let name = self.tree.definition_name(id).unwrap_or(alias);
                 let in_class = self.entries[self.cur()].block == Block::Class;
                 let generic = !type_params.is_empty();
                 if generic {
-                    self.enter_type_param_block(alias, TypeParameterOwner::Alias, line)?;
+                    self.enter_type_param_block(name, TypeParameterOwner::Alias, line)?;
                     for &param in type_params {
                         self.type_param(param)?;
                     }
                 }
-                let entry = self.enter_block(Block::TypeAlias, alias, line)?;
+                let entry = self.enter_block(Block::TypeAlias, name, line)?;
                 self.writes.aliases.insert(id, entry);
                 self.ste().type_expression = Some(*value);
                 self.ste().can_see_class_scope = in_class;
@@ -2193,9 +2322,12 @@ impl<'a> Builder<'a> {
         let conditional = (self.entries[cur].block == Block::Class
             && self.entries[cur].in_conditional_block)
             || self.entries[cur].block == Block::Module;
-        if conditional && !self.entries[cur].has_conditional_annotations {
-            self.entries[cur].has_conditional_annotations = true;
-            self.add_def(CONDITIONAL_ANNOTATIONS, USE, line)?;
+        if conditional {
+            self.writes.recorded_annotations.insert(annotation);
+            if !self.entries[cur].has_conditional_annotations {
+                self.entries[cur].has_conditional_annotations = true;
+                self.add_def(CONDITIONAL_ANNOTATIONS, USE, line)?;
+            }
         }
         match self.entries[cur].annotation_block {
             None => {
@@ -2243,6 +2375,7 @@ impl<'a> Builder<'a> {
             self.mangled[set].insert(name.into());
         }
         self.define_at(id, name, DEF_TYPE_PARAM | DEF_LOCAL, line)?;
+        let visible = self.tree.definition_name(id).unwrap_or(name);
         for expr in bounds.into_iter().flatten() {
             if name == "__classdict__" {
                 return error(
@@ -2252,7 +2385,7 @@ impl<'a> Builder<'a> {
             }
             let in_class = self.entries[self.cur()].can_see_class_scope;
             let expr_line = self.line(expr);
-            self.enter_block(Block::TypeVariable, name, expr_line)?;
+            self.enter_block(Block::TypeVariable, visible, expr_line)?;
             self.ste().type_expression = Some(expr);
             self.ste().can_see_class_scope = in_class;
             if in_class {

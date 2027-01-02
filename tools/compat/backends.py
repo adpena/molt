@@ -52,7 +52,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tools.memory_guard_core import harness_outcomes
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Callable, Literal, Protocol, TypedDict
+from typing import TYPE_CHECKING, Callable, Literal, NotRequired, Protocol, TypedDict
 
 if TYPE_CHECKING:
     import ctypes
@@ -60,6 +60,7 @@ if TYPE_CHECKING:
     from tools.compat.comparison import Outputs
 
     from tools.compat.admitted_clock import AdmittedClock
+    from tools.compat.image_route import ImageObservation, Toolchain, ToolchainKey
     from tools.memory_guard_core.process_custody import GuardInfrastructureFailure
 
 from molt.llvm_toolchain import (
@@ -115,10 +116,6 @@ _ALLOCATION_FAILURE_LINE = re.compile(
 )
 
 
-# Both LLVM targets enter the same pass pipeline with their own document.
-TIR_PIPELINES = {"native": "native", "llvm": "llvm", "wasm": "llvm"}
-
-
 class ReplayScope(StrEnum):
     FINAL = "final"
     PASSES = "passes"
@@ -141,6 +138,7 @@ class TirOutcome(StrEnum):
     DIFFERENCE = "difference"
     REFUSED = "refused"
     LIMIT = "limit"
+    REJECTED = "rejected"
 
 
 class TirRoute(StrEnum):
@@ -149,6 +147,17 @@ class TirRoute(StrEnum):
     SHARED = "judge_and_compiled_agree_but_cpython_differs"
     UNRESOLVED = "unresolved"
     AGREED = "agreed"
+
+
+class TirEffort(TypedDict):
+    """What one replay cost, as the judge reports it. The judge owns the names
+    of the phases (`ReplayPhase`)."""
+
+    seconds: dict[str, float]
+    functions: int
+    steps: int
+    # The phase that the deadline stopped. A complete replay has none.
+    running: NotRequired[str]
 
 
 class TirRow(TypedDict):
@@ -162,6 +171,7 @@ class TirRow(TypedDict):
     observations: int
     opcodes: tuple[str, ...]
     error: str | None
+    effort: dict[str, TirEffort]
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +188,9 @@ class TirObservation:
     unchecked: int = 0
     routes: tuple[tuple[str, TirRoute], ...] = ()
     fingerprints: tuple[tuple[str, str], ...] = ()
+    # The compiler rejects the source, so no program exists to execute.
+    rejected: bool = False
+    effort: tuple[tuple[str, TirEffort], ...] = ()
 
     @property
     def outcome(self) -> TirOutcome:
@@ -185,6 +198,8 @@ class TirObservation:
             return TirOutcome.DIFFERENCE
         if self.limited:
             return TirOutcome.LIMIT
+        if self.rejected:
+            return TirOutcome.REJECTED
         if self.error is not None or not self.observations:
             return TirOutcome.REFUSED
         return TirOutcome.AGREED
@@ -196,11 +211,12 @@ class TirObservation:
             "fingerprints": dict(self.fingerprints),
             "checks": self.checks,
             "unchecked": self.unchecked,
-            "agreed": self.outcome is TirOutcome.AGREED,
+            "agreed": self.outcome in (TirOutcome.AGREED, TirOutcome.REJECTED),
             "first_difference": self.difference,
             "observations": self.observations,
             "opcodes": self.opcodes,
             "error": self.error,
+            "effort": dict(self.effort),
         }
 
     @classmethod
@@ -212,6 +228,7 @@ class TirObservation:
     ) -> TirObservation:
         """Name the earliest observed difference independently on each route."""
         fingerprints: dict[str, str] = {}
+        effort: dict[str, TirEffort] = {}
         routes: dict[str, TirRoute] = dict.fromkeys(targets, TirRoute.UNRESOLVED)
         stages: list[str] = []
         reasons: list[str] = []
@@ -219,6 +236,15 @@ class TirObservation:
         count = 0
         limited = False
         checks = unchecked = 0
+        # CPython rejects this source with the same exception.
+        if targets and all(
+            name not in differing
+            and (result := results.get(name)) is not None
+            and result.tir is not None
+            and result.tir.rejected
+            for name in targets
+        ):
+            return cls.rejected_source()
         for name in targets:
             result = results.get(name)
             if result is None:
@@ -242,6 +268,7 @@ class TirObservation:
             ):
                 routes.update(trace.routes)
             fingerprints.update(trace.fingerprints)
+            effort.update(trace.effort)
             limited |= trace.limited
             checks += trace.checks
             unchecked += trace.unchecked
@@ -270,11 +297,16 @@ class TirObservation:
             unchecked,
             tuple(routes.items()),
             tuple(fingerprints.items()),
+            effort=tuple(effort.items()),
         )
 
     @classmethod
     def refused(cls, reason: str) -> TirObservation:
         return cls(0, (), None, reason)
+
+    @classmethod
+    def rejected_source(cls) -> TirObservation:
+        return cls(0, (), None, None, rejected=True)
 
 
 def _json_build_errors(stdout: str | None) -> list[str]:
@@ -320,6 +352,7 @@ class BackendResult:
     build_identity: tuple[tuple[str, str], ...] | None = None
 
     tir: TirObservation | None = None
+    image: ImageObservation | None = None
 
     def __post_init__(self) -> None:
         # Preserve the child stream before adapters append build stdout,
@@ -678,17 +711,29 @@ class CompilerFrontend:
 
 
 @dataclass(frozen=True, slots=True)
-class TirCorpus:
+class ImageCorpus:
+    """Programs that the Rust image route builds, one toolchain for each key."""
+
+    toolchains: Mapping[ToolchainKey, Toolchain]
+
+
+@dataclass(frozen=True, slots=True)
+class TirCorpus(ImageCorpus):
+    """An image corpus whose TIR a judge runs."""
+
     exchange: Callable[[bytes, float | None], dict[str, object]]
     policy: ReplayPolicy = ReplayPolicy()
 
 
 @dataclass(frozen=True, slots=True)
-class TirReplay:
-    """Consume the emitted document while the guest output lease is live."""
+class ProgramInputs:
+    """What one program needs beside its source. Both sides get the same."""
 
-    document: Path
-    observe: Callable[[BackendResult, str], TirObservation]
+    args: tuple[str, ...] = ()
+    import_roots: tuple[str, ...] = ()
+
+    def python_path(self, declared: str) -> str:
+        return os.pathsep.join((declared, *self.import_roots))
 
 
 @dataclass(frozen=True, slots=True)
@@ -704,9 +749,9 @@ class BackendExecutionContext:
     # Only declared guest changes travel across the local replay channel.
     declared_environment: tuple[str, ...] = field(default=(), kw_only=True)
     include_modules: tuple[str, ...] = field(default=(), kw_only=True)
+    args: tuple[str, ...] = field(default=(), kw_only=True)
     compiler_environment_root: Path | None = None
-    reference: tuple[TirCorpus, Outputs] | None = None
-    replay: TirReplay | None = None
+    reference: tuple[ImageCorpus, Outputs] | None = None
     batch_build: (
         Callable[
             [str, str, Path, Path | None, BackendExecutionContext, dict[str, str]],
@@ -722,17 +767,6 @@ class BackendExecutionContext:
             cmd.extend(["--stdlib-profile", self.stdlib_profile])
         for module in self.include_modules:
             cmd.extend(["--include-module", module])
-
-    def observe_guest(self, result: BackendResult, argv0: str) -> BackendResult:
-        if (
-            self.replay is None
-            or result.timed_out
-            or result.infrastructure_failure
-            or result.resource_failure
-            or result.guard_signal
-        ):
-            return result
-        return replace(result, tir=self.replay.observe(result, argv0))
 
     def runtime_grants(self) -> str:
         """Supply the same expanded grants to the runtime and its test image."""
@@ -1019,6 +1053,7 @@ def _guarded_run(
     backend: str,
     phase: Literal["build", "run", "first_run"],
     cwd: str | None = None,
+    stdin: bytes | None = None,
 ) -> BackendResult:
     """Run every cross-backend build/artifact under the shared typed guard."""
     from tools import harness_memory_guard
@@ -1037,6 +1072,7 @@ def _guarded_run(
         prefix=prefix,
         cwd=cwd,
         env=env,
+        input=stdin,
         capture_output=True,
         pipe_output=os.name == "posix",
         text=False,
@@ -1129,7 +1165,7 @@ def _with_adapter_scratch(
     *,
     environment: Mapping[str, str],
 ) -> BackendResult:
-    if backend not in {"wasm", "llvm", "jit"}:
+    if backend not in {"wasm", "llvm", "jit", "image"}:
         raise ValueError("unknown adapter scratch namespace")
     npath = test_policy.normalize_repo_relative(file_path)
     environment = dict(environment)
@@ -1261,8 +1297,6 @@ class WasmAdapter:
         self, file_path: str, *, context: BackendExecutionContext, out_dir: Path
     ) -> BackendResult:
         env = _cross_build_env(context)
-        # wasm/run_wasm.js gives WASI this program name even for a custom manifest.
-        argv0 = "molt"
         # Build a linked module so the canonical node shim can run it directly.
         env.setdefault("MOLT_WASM_LINKED", "1")
         if context.batch_build is not None:
@@ -1299,7 +1333,7 @@ class WasmAdapter:
                 detail="wasm build produced no linked module",
                 fallback="wasm build failed",
             )
-            return context.observe_guest(failure, argv0)
+            return failure
         run_env = dict(env)
         manifest = wasm_runtime_manifest_path(linked)
         warnings_path = out_dir / "node-warnings.log"
@@ -1343,7 +1377,6 @@ class WasmAdapter:
                 ),
                 detail="\n".join(part for part in (result.detail, diagnostic) if part),
             )
-        result = context.observe_guest(result, argv0)
         # Preserve every guest byte and Node failure; process warnings remain
         # inspectable diagnostics without becoming the program's stderr oracle.
         if host_warnings:
@@ -1436,8 +1469,8 @@ class LlvmAdapter:
                 detail="llvm build produced no binary",
                 fallback="llvm build failed",
             )
-            return context.observe_guest(failure, str(binary))
-        result = _guarded_run(
+            return failure
+        return _guarded_run(
             [str(binary)],
             prefix="MOLT_COMPAT_LLVM_RUN",
             env=env,
@@ -1446,7 +1479,6 @@ class LlvmAdapter:
             phase="first_run",
             cwd=str(_REPO_ROOT),
         )
-        return context.observe_guest(result, str(binary))
 
 
 # ---------------------------------------------------------------------------

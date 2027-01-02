@@ -179,10 +179,7 @@ crate::builtins::methods::native_method_table!(int_method_bits, publish_int_meth
             fn_ref!(molt_int_trunc_method),
             1,
         )),
-        crate::NameId::DunderNew => Some(crate::builtins::methods::builtin_variadic_func_bits(
-            _py, NativeCallableSpec::constructor(builtin_classes(_py).int).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(int_new),
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).int),
         crate::NameId::DunderHash => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).int, crate::NameId::DunderHash).with_text_signature("($self, /)"),
@@ -367,10 +364,7 @@ crate::builtins::methods::native_method_table!(float_method_bits, publish_float_
             _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).float, crate::NameId::DunderBool).with_text_signature("($self, /)"),
             fn_ref!(float_bool_slot), 1,
         )),
-        crate::NameId::DunderNew => Some(crate::builtins::methods::builtin_variadic_func_bits(
-            _py, NativeCallableSpec::constructor(builtin_classes(_py).float).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(float_new),
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).float),
         crate::NameId::DunderHash => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).float, crate::NameId::DunderHash).with_text_signature("($self, /)"),
@@ -516,10 +510,7 @@ crate::builtins::methods::native_method_table!(complex_method_bits, publish_comp
             fn_ref!(complex_bool_slot), 1,
         )),
 
-        crate::NameId::DunderNew => Some(crate::builtins::methods::builtin_variadic_func_bits(
-            _py, NativeCallableSpec::constructor(builtin_classes(_py).complex).with_text_signature("($type, *args, **kwargs)"),
-            fn_ref!(complex_new),
-        )),
+        crate::NameId::DunderNew => crate::builtins::types::native_constructors::constructor_bits(_py, builtin_classes(_py).complex),
         crate::NameId::DunderComplex => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).complex, crate::NameId::DunderComplex).with_text_signature("($self, /)"),

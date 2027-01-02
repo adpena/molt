@@ -803,6 +803,25 @@ def _common_dir(cwd: Path) -> Path:
     return common if common.is_absolute() else (cwd / common).resolve()
 
 
+def script_record_path(common_dir: Path, *, tree: str, base: str) -> Path:
+    """The record `tools/land.sh` writes. ``retire_old`` ends it with the receipts."""
+    return receipt_path(common_dir, tree=tree, base=base).with_suffix(".land.json")
+
+
+def _script_landed(common_dir: Path, *, tree: str, base: str, commit: str) -> bool:
+    """Whether `tools/land.sh` passed both its runs on this exact push."""
+    path = script_record_path(common_dir, tree=tree, base=base)
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        return (record["tree"], record["base"], record["commit"]) == (
+            tree,
+            base,
+            commit,
+        ) and [run["exit"] for run in record["runs"]] == [0, 0]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def push_refusals(lines: Iterable[str], *, cwd: Path) -> list[str]:
     """Why each main update in a pre-push stdin is refused; empty admits."""
     refusals: list[str] = []
@@ -837,6 +856,8 @@ def push_refusals(lines: Iterable[str], *, cwd: Path) -> list[str]:
             refusals.append(f"refused main update to {local}: {exc}")
         if common_dir is None:
             common_dir = _common_dir(cwd)
+        if _script_landed(common_dir, tree=tree_id, base=remote, commit=local):
+            continue
         receipt = _read_receipt(
             receipt_path(common_dir, tree=tree_id, base=remote), ADMITTING
         )

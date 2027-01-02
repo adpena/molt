@@ -19,6 +19,7 @@ mod spellings;
 mod transfer;
 mod unseen;
 mod values;
+mod watchers;
 pub use super::extent::ResultKind;
 use image::ImportCause;
 pub use result::Bottom;
@@ -29,18 +30,19 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::PythonString;
-use molt_codegen_abi::RuntimeCallable;
+use molt_codegen_abi::{RuntimeCallable, RuntimeRoot};
 use molt_python_identity::PythonIdentity;
 use ruff_python_ast::ConversionFlag;
 
 use super::extent::{self, Argument, CompareOrder, Extent, Op, Operator, Pass, Run, Site};
+use super::room::{Exhausted, Refused, Table, admit, buckets, room, room_exact};
 use super::sets::{self, Chunk, Sets};
 use super::{ANY, IntMap, IntSet, Literal, NONE, Names, STAR};
 use crate::catalog_generated::{
     CANONICAL_IMPORT_MODULES, DictLookup, FRAME_LOCALS, INTRINSIC_ACQUISITION_IDENTITIES,
-    ImportArgumentRole, ImportBehavior, OPTIONAL_INTRINSIC_ACQUISITION_IDENTITIES,
+    ImportArgumentRole, ImportBehavior, OPTIONAL_INTRINSIC_ACQUISITION_IDENTITIES, TargetProperty,
     canonical_import_identity, canonical_member_identities, import_callable,
-    intrinsic_callable_identity, sym,
+    intrinsic_callable_identity, intrinsic_target_property, sym,
 };
 use crate::closed_world::incidences::{Incidences, OriginId};
 use crate::closed_world::program::ProgramSource;
@@ -55,6 +57,8 @@ pub struct SourceId(pub u32);
 
 /// A source the loader selected for a module name.
 pub struct Loaded {
+    /// Runtime dependencies of this exact source revision, supplied by its provider.
+    pub runtime_imports: &'static [&'static str],
     pub source: std::sync::Arc<ProgramSource>,
     pub is_package: bool,
     pub id: SourceId,
@@ -101,11 +105,44 @@ pub enum Load {
 /// The solve asks for nothing more: lowering runs beside it.
 pub trait Sources {
     /// Requests in the same class must select the same source or refusal.
-    /// A source ID identifies one immutable revision throughout this solve.
+    /// A source ID identifies one immutable revision, including its provider's runtime imports, throughout this solve.
     fn access(&self, usage: Use) -> Access {
         Access::Specific(usage)
     }
     fn load(&mut self, name: &str, usage: Use) -> Load;
+    /// A solve that has not ended tells its counts. Observation only.
+    fn pulse(&mut self, _: &Pulse) {}
+}
+
+/// What a solve has counted at one moment.
+#[derive(Clone, Copy, Debug)]
+pub struct Pulse {
+    /// The fixed point is reached. Only the check of the results is left.
+    pub settled: bool,
+    pub steps: usize,
+    /// Set words offered to a join.
+    pub words: u64,
+    /// Objects given to a constraint.
+    pub fed: u64,
+    pub cycle_visits: usize,
+    pub cycles: usize,
+    pub values: usize,
+    pub objects: usize,
+    pub cells: usize,
+    /// Objects that unseen code holds.
+    pub held: usize,
+    /// Copy, load, store and call edges.
+    pub edges: [usize; 4],
+    pub queued: usize,
+    pub missed: usize,
+    /// Rules that a merge made equal to another rule of the same value.
+    pub twins: usize,
+    /// Rules that did all of their work, and the objects not fed to them.
+    pub finished: usize,
+    pub unfed: u64,
+    pub set_bytes: usize,
+    pub edge_bytes: usize,
+    pub watcher_bytes: usize,
 }
 
 /// The search can coalesce equivalent requests before any I/O.
@@ -138,7 +175,7 @@ impl Known {
 #[derive(Clone, Copy)]
 enum Loader {
     Unrooted,
-    Pending(RuntimeCallable),
+    Pending(&'static [RuntimeRoot]),
     Active,
 }
 
@@ -205,6 +242,16 @@ pub enum WorkOrder {
     Newest,
 }
 
+/// The runtime entries that finish an import for which the registry of the
+/// program has no row. Each declares the modules that its body imports.
+#[derive(Clone, Copy, Debug)]
+pub struct ImportEntries {
+    /// Searches for the module and raises for one that is absent.
+    pub search: RuntimeCallable,
+    /// The `__path__` of a namespace package calls this for its portions.
+    pub namespace: RuntimeCallable,
+}
+
 /// Work scheduling can vary. The semantics of source and native effects cannot.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SolveOptions {
@@ -261,12 +308,58 @@ enum MemberAccess {
     Delete,
 }
 
+/// All receivers of the same operation share its dispatches. Preserve the
+/// original operand identities even when their value sets later coalesce.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Invocation {
-    callee: u32,
+struct CallOperands {
     arguments: Run,
     dst: u32,
     from: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct CallSiteId(u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Invocation {
+    callee: u32,
+    site: CallSiteId,
+}
+
+/// A site owns its immutable operands for the life of the solve. Neither a
+/// receiver merge nor a delayed default can change what the caller supplied.
+#[derive(Default)]
+struct CallSites(indexmap::IndexSet<CallOperands, std::hash::BuildHasherDefault<super::IntHasher>>);
+
+impl CallSites {
+    fn intern(&mut self, operands: CallOperands) -> CallSiteId {
+        let request = 2 * self.0.capacity() * (size_of::<CallOperands>() + size_of::<usize>());
+        admit(Table::CallSites, self.0.try_reserve(1), || request);
+        let (index, _) = self.0.insert_full(operands);
+        CallSiteId(u32::try_from(index).expect("call site ID overflow"))
+    }
+
+    fn operands(&self, site: CallSiteId) -> CallOperands {
+        self.0[site.0 as usize]
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn bytes(&self) -> usize {
+        // Estimate the hash and position plus a control byte per site.
+        // Actual bucket rounding is reflected in the allocator peak.
+        self.0.capacity() * (size_of::<CallOperands>() + 2 * size_of::<usize>() + 1)
+    }
+}
+
+/// Only initial dispatch can share a previously completed binding.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BindingPhase {
+    Dispatch,
+    Replacement,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -310,6 +403,14 @@ enum Keywords {
         call: u32,
         projection: u32,
     },
+}
+
+/// Both operations enumerate the selected object's exports. Only the
+/// statement publishes those members into its caller's namespace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ExportUse {
+    Bind,
+    Prepare,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -423,9 +524,7 @@ enum Constraint {
         function: u32,
     },
     Call {
-        arguments: Run,
-        dst: u32,
-        from: u32,
+        site: CallSiteId,
     },
     Test {
         then: u32,
@@ -517,21 +616,25 @@ enum Constraint {
     Adopt {
         object: u32,
     },
-    /// On a module whose `__all__` names submodules to import.
-    Submodules {
+    /// On each possible object supplied by the registry.
+    Exports {
         full: u32,
         from: u32,
+        usage: ExportUse,
     },
-    /// On a module that `from full import *` reads.
-    ImportStar {
-        full: u32,
-        from: u32,
-    },
-    /// On the names in its `__all__`.
+    /// A name from this particular object's export list. The read does not
+    /// depend on the path that found the object, so all paths share it.
     Exported {
         source: u32,
+        from: u32,
+        usage: ExportUse,
+    },
+    /// A name that an export list gives to the package `full`. It can be a
+    /// child of the requested path, whichever object the registry holds.
+    ExportedChild {
         full: u32,
         from: u32,
+        usage: ExportUse,
     },
     /// On a definition that a write or a delete (`src` is `NONE`) of an
     /// attribute of `receiver` finds in the types.
@@ -687,6 +790,8 @@ enum Derived {
     Converted(u32),
     /// What iteration of a value gives.
     Element(u32),
+    /// The names in `__all__` of each object that a requested path can be.
+    ExportNames(u32),
     /// The entries that a key meets in one frame.
     Entries(u32, u32),
     /// The containers that a key can cut a part from.
@@ -758,9 +863,6 @@ enum Order {
     Free,
 }
 
-/// A linked list row: the payload and the next row.
-type Link = (u32, u32);
-
 /// Stores to an ordinary dictionary need only their aggregate contents
 /// until an expansion reads a particular keyword. Retain the original
 /// watcher ids, then publish to the key cells for all subsequent stores.
@@ -770,6 +872,7 @@ enum FieldDemand {
     Observed {
         readers: u32,
         added: u32,
+        deferred: u32,
     },
 }
 
@@ -823,6 +926,11 @@ fn import_operand(id: PythonIdentity) -> bool {
 }
 
 struct Function {
+    /// Last attribute watcher to read this namespace through a bound
+    /// method with no native definition. A different reader replaces it.
+    bound_reader: u32,
+    /// The most recent completed binding with only receiver edges left.
+    bound_call: Option<calls::BoundCall>,
     /// Source callable that can perform an import or select a runtime entry.
     import: Option<PythonIdentity>,
     module: u32,
@@ -873,6 +981,8 @@ pub struct Report {
     pub open_natives: Vec<String>,
     pub solve: Duration,
     pub load: Duration,
+    /// The part of `solve` that checks the results after a fixed point.
+    pub check: Duration,
     /// Estimated logical payload capacity for the principal tables, excluding allocator and hash index overhead.
     pub bytes: usize,
     pub values: usize,
@@ -895,36 +1005,79 @@ pub struct Report {
     pub cycle_visits: usize,
 }
 
-/// Who asks for a module: code of a module, a native operation, or unseen
-/// code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Asker {
-    /// The region, and the operation in it if the operation itself asks.
-    Code(u32, u32),
-    Native(u32),
-    Unseen,
-}
-
 const EDGE_FAMILIES: [&str; 4] = ["copy", "load", "store", "call"];
 const COPY: usize = 0;
 const LOAD: usize = 1;
 const STORE: usize = 2;
 const CALL: usize = 3;
 
+/// These labels describe uncertainty. They never select a callable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenOperation {
+    Unmodelled,
+    Operator,
+    Call,
+    Descriptor,
+}
+
+impl OpenOperation {
+    fn label(self, words: &Words) -> u32 {
+        match self {
+            Self::Unmodelled => words.unmodelled,
+            Self::Operator => words.operator,
+            Self::Call => words.callee,
+            Self::Descriptor => words.descriptor,
+        }
+    }
+}
+
+/// Concrete allocations enter the escape sink from Process onwards.
+/// Incoming edges remain necessary until both abstract markers are present.
+#[derive(Clone, Copy)]
+enum Exposure {
+    Local,
+    Process(First),
+    Complete(First),
+}
+
+#[derive(Clone, Copy)]
+struct First {
+    cause: ExposureCause<image::NameId>,
+    dst: u32,
+    charged: u64,
+}
+
+/// The transfer that first made the whole heap visible to unseen code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExposureCause<N> {
+    Native(N),
+    Open(OpenOperation),
+}
+
+/// A scheduling observation only. Never used to select effects or seal an image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessExposure<'a> {
+    pub cause: ExposureCause<&'a str>,
+    /// Module and line of the original destination, if source-backed.
+    pub destination: Option<(&'a str, u32)>,
+    /// Solver work charged up to the transition.
+    pub charged: u64,
+}
+
 /// The names the operations of the language look up.
 macro_rules! words {
     ($($field:ident = $text:expr,)+) => {
-        struct Words { $($field: u32,)+ }
+        struct Words { rest: u32, $($field: u32,)+ }
         impl Words {
             fn new(names: &mut Names) -> Self {
-                Self { $($field: names.id($text),)+ }
+                Self { rest: Names::AGGREGATE, $($field: names.id($text),)+ }
             }
         }
     };
 }
 
 words! {
-    rest = "", object = "object", type_ = "type", function = "function", method = "method",
+    object = "object", type_ = "type", function = "function", method = "method",
     module = "module", native = "builtin_function_or_method", dict = "dict",
     contains = "__contains__", index = "__index__", eq = "__eq__", hash = "__hash__", delete = "__delete__",
     delitem = "__delitem__", await_ = "__await__", keys = "keys", globals = "__globals__", eval_globals = "globals",
@@ -961,23 +1114,22 @@ pub struct Solver<'a> {
     escapes: std::collections::VecDeque<u32>,
     edges: values::CopyEdges,
     watchers: Vec<u32>,
-    links: Vec<Link>,
+    links: watchers::Subscriptions,
     cycle_tried: IntSet<(u32, u32)>,
     cycle_search: values::CycleSearch,
-    /// The registration key owns the rule. Its insertion index is the watcher
-    /// ID even if later merges retire the original receiving value.
-    constraints: indexmap::IndexSet<
-        (u32, Constraint),
-        std::hash::BuildHasherDefault<crate::flow::IntHasher>,
-    >,
+    constraints: watchers::Watchers,
     queue: std::collections::VecDeque<u32>,
 
     // Objects.
     kind: Vec<Kind>,
     /// Objects given to a constraint.
     fed: u64,
-    /// A bit for each object that binds to itself.
-    plain: Vec<u64>,
+    /// Input words since the last delivery poll, shared by nested readers.
+    delivery_words: usize,
+    /// Immutable input and binding behavior, indexed by the object set's word.
+    operand_masks: Vec<transfer::OperandMask>,
+    binding_rows: values::BindingRows,
+    import_masks: Vec<transfer::ImportMask>,
     a: Vec<u32>,
     b: Vec<u32>,
     held: Vec<bool>,
@@ -987,8 +1139,8 @@ pub struct Solver<'a> {
     cell_rows: Vec<(u32, u32, u32)>,
     cells: IntMap<(u32, u32), u32>,
     lookups: IntMap<(u32, u32), u32>,
-    lookup_rows: IntMap<u32, Vec<(u32, u32)>>,
-    inherited: IntSet<(u32, u32)>,
+    // Only class-local hits can still need a subscription to bases.
+    deferred_lookups: IntMap<u32, lookup::PendingNames>,
     indefinite: IntSet<(u32, u32)>,
     definite: IntSet<(u32, u32)>,
     bound_lookups: IntMap<(u32, u32), u32>,
@@ -997,6 +1149,7 @@ pub struct Solver<'a> {
     /// What one side of a merge did not see: its edges and constraints, and
     /// the members.
     missed: Vec<([Vec<u32>; 2], Vec<sets::Chunk>)>,
+    replay: values::Replay,
     /// The values of `singles` for a class.
     single_classes: IntSet<u32>,
     /// Destinations of each source module in registration order.
@@ -1007,7 +1160,9 @@ pub struct Solver<'a> {
     fields: IntMap<u32, FieldDemand>,
     /// Mapping operands and observed names by destination pack.
     forwarding: keywords::Forwarding,
-    called: IntMap<Invocation, u32>,
+    call_sites: CallSites,
+    /// (Operation, concrete callee) -> stable dispatch effect origin.
+    called: watchers::Dispatches,
     effects: effects::Effects,
     derived: IntMap<Derived, u32>,
     /// Original lookup key for a value fed back through key comparison.
@@ -1024,11 +1179,19 @@ pub struct Solver<'a> {
     /// value is the first constant object, of either origin.
     literals: indexmap::IndexMap<Literal, u32>,
     spellings: IntMap<u32, spellings::Row>,
-    texts: IntMap<u32, u32>,
+    /// Scalar IDs are dense. A literal's type is always known, its
+    /// name is interned only when a consumer uses it as a key.
+    scalar_types: Vec<u32>,
+    scalar_names: Vec<u32>,
+    /// Name ID to the singleton value of its terminal spelling.
+    reflected: Vec<u32>,
     modules: Vec<Module>,
     /// Inventory for reports, reach and unique installation, never admission.
     by_name: IntMap<u32, Known>,
-    missing: IntSet<u32>,
+    import_entries: Option<ImportEntries>,
+    /// The member of a package that is no submodule. If the package has no
+    /// such attribute either, the run time searches for the submodule.
+    probed: IntSet<u32>,
     requests: IntMap<(u32, Access), Known>,
     functions: Vec<Function>,
     classes: Vec<Class>,
@@ -1054,23 +1217,27 @@ pub struct Solver<'a> {
     local_targets: IntMap<u32, Vec<u32>>,
     /// The module cells of each name, by their modules.
     globals_named: cells::GlobalCells,
+    /// `sys.platform` of the target, from the build's request.
+    platform: Option<Box<str>>,
     completion: Completion,
     local_writes: IntMap<u32, u32>,
     globals_shown: bool,
     locals_shown: bool,
-    /// An open native ran, so unseen code has the process state.
-    state_held: bool,
+    exposure: Exposure,
+    /// One reporting bit per OpenOperation. Effects still belong to each origin.
+    reported_operations: u8,
     regions: Vec<u32>,
     published: IntMap<u32, Published>,
-    natives: IntMap<(u32, u32), NativeRead<u32>>,
+    natives: unseen::Members,
     scalar_owners: [u32; CONSTANT_TYPES.len()],
-    native_types: IntSet<u32>,
     /// Possible native receivers and requested selectors meet once per pair.
     native_dispatch: Incidences<(u32, NativeDemand)>,
     /// Intern the ABI entry on first use. Most solves demand few natives.
     runtime_imports: IntMap<u32, Loader>,
     /// Selector to qualified method for a provider-confirmed open receiver.
     rooted_methods: IntMap<u32, u32>,
+    /// The reductions of the runtime objects that live code makes.
+    reductions: Vec<u32>,
     /// Independent activation witness for the coverage oracle only.
     observed: Option<IntSet<u32>>,
 
@@ -1080,13 +1247,17 @@ pub struct Solver<'a> {
     raised: u32,
     unknown: u32,
     builtins: u32,
+    /// Snapshots are detached while delivery can register more readers.
+    prior: Vec<Chunk>,
     members: Vec<u32>,
     edge_counts: [usize; 4],
     end: Option<Instant>,
+    /// What the tables may hold.
+    memory: Option<usize>,
+    /// The work at which the sources get the next counts.
+    next_pulse: u64,
     /// The region whose operation runs now.
     now: u32,
-    /// The region that made each constraint.
-    constraint_cause: Vec<u32>,
     comparisons: Vec<Comparison>,
     /// The one class object of a class cell, if its statement runs once.
     cell_class: IntMap<u32, u32>,
@@ -1099,15 +1270,12 @@ pub struct Solver<'a> {
     order_reads: IntMap<(u32, u32), Vec<(u32, u32)>>,
     /// Classes with an assignment to `__bases__`.
     rebased: IntSet<u32>,
-    /// By constraint: the sorts of objects that it is done with. The type of
-    /// such an object decides all that the constraint does.
-    done: Vec<u64>,
     /// The type alone decided what the constraint did now.
     typed: bool,
-    /// Each request for a module name.
-    asked: IntSet<(Asker, u32)>,
+    demand: imports::ImportDemand,
     /// The modules that the run time loads for each program.
     support: Vec<u32>,
+    pending_source_imports: Vec<u32>,
     /// The watcher, shared value or dispatch that owns nested effects.
     origin: Option<effects::Origin>,
     /// The operation that runs now, and the native whose modules load now.
@@ -1130,10 +1298,58 @@ const CONSTANT_TYPES: [&str; 8] = [
 ];
 
 impl Constraint {
+    /// The rule with the current ID of each value that it names. Objects,
+    /// names and frames have one ID for life. A run of arguments, a call site
+    /// and an operand not listed here keep theirs, so equal means equal work,
+    /// and unequal proves nothing.
+    fn current(mut self, root: impl Fn(u32) -> u32) -> Self {
+        use Constraint as C;
+        let values = match &mut self {
+            C::Key { src, dst, .. } => [Some(src), Some(dst)],
+            C::Item { key, dst, .. } => [Some(key), Some(dst)],
+            C::SetItem { key, src, .. } => [Some(key), Some(src)],
+            C::SetAttribute { src, .. } => [Some(src), None],
+            C::DeleteItem { key, .. } => [Some(key), None],
+            C::Attribute { dst, .. }
+            | C::Format { dst, .. }
+            | C::Contents { dst }
+            | C::Keyword { dst, .. }
+            | C::First { dst, .. }
+            | C::Resume { dst, .. }
+            | C::Iterate { dst, .. }
+            | C::Spread { dst }
+            | C::Next { dst, .. }
+            | C::Await { dst, .. }
+            | C::Slot { dst, .. }
+            | C::Super { dst, .. }
+            | C::SuperOf { dst, .. }
+            | C::Accept { dst }
+            | C::InheritAfter { dst, .. }
+            | C::InheritAll { dst, .. }
+            | C::Inherit { dst, .. }
+            | C::Meta { dst, .. }
+            | C::Bind { dst, .. }
+            | C::Find { dst, .. }
+            | C::PackageParent { dst }
+            | C::Level { dst, .. }
+            | C::ImportName { dst, .. }
+            | C::FromList { dst, .. }
+            | C::ExportSequence { dst }
+            | C::Relative { dst, .. } => [Some(dst), None],
+            _ => [None, None],
+        };
+        for value in values.into_iter().flatten() {
+            if *value != NONE {
+                *value = root(*value);
+            }
+        }
+        self
+    }
+
     /// The value that an object of the watched value must reach. `None`: the
     /// constraint only acts, or another constraint of the same operation has
     /// the duty.
-    fn result(self) -> Option<u32> {
+    fn result(self, sites: &CallSites) -> Option<u32> {
         use Constraint as C;
         match self {
             C::Attribute { dst, .. }
@@ -1148,8 +1364,6 @@ impl Constraint {
             | C::Next { dst, .. }
             | C::Await { dst, .. }
             | C::Slot { dst, .. }
-            | C::Rebind(Invocation { dst, .. })
-            | C::Call { dst, .. }
             | C::Super { dst, .. }
             | C::SuperOf { dst, .. }
             | C::Accept { dst }
@@ -1163,6 +1377,7 @@ impl Constraint {
             | C::Level { dst, .. }
             | C::ImportName { dst, .. }
             | C::Relative { dst, .. } => Some(dst),
+            C::Rebind(Invocation { site, .. }) | C::Call { site } => Some(sites.operands(site).dst),
             C::Key { src, dst, .. } => (src == NONE).then_some(dst),
             // `Truth` gives the result of the other operators.
             C::Left { operator, dst, .. } => {
@@ -1193,9 +1408,9 @@ impl Constraint {
             | C::Order { .. }
             | C::Below { .. }
             | C::Adopt { .. }
-            | C::Submodules { .. }
-            | C::ImportStar { .. }
+            | C::Exports { .. }
             | C::Exported { .. }
+            | C::ExportedChild { .. }
             | C::Descriptor { .. }
             | C::Base { .. }
             | C::Construct { .. }
@@ -1203,87 +1418,6 @@ impl Constraint {
             | C::Ordered { .. }
             | C::Hold
             | C::Evaluated { .. } => None,
-        }
-    }
-}
-
-/// A reader's dependency on the possible spellings of a string.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TextUse {
-    /// Dispatch on the type, move the whole group, or ignore the operand.
-    Object,
-    /// The open operand already accounts for the effect.
-    WhenClosed,
-    /// Concrete spellings remain observable alongside an open operand.
-    Always,
-}
-
-impl Constraint {
-    fn text_use(self) -> TextUse {
-        use Constraint as C;
-        match self {
-            C::Member { .. } | C::DeleteKey { .. } | C::Test { .. } | C::Truth { .. } => {
-                TextUse::WhenClosed
-            }
-            C::Key { .. }
-            | C::Find { .. }
-            | C::PackageParent { .. }
-            | C::ImportName { .. }
-            | C::Relative { .. }
-            | C::FromList { .. }
-            | C::Exported { .. } => TextUse::Always,
-            C::Attribute { .. }
-            | C::SetAttribute { .. }
-            | C::DeleteAttribute { .. }
-            | C::Item { .. }
-            | C::SetItem { .. }
-            | C::DeleteItem { .. }
-            | C::Format { .. }
-            | C::Contents { .. }
-            | C::Keyword { .. }
-            | C::First { .. }
-            | C::Resume { .. }
-            | C::Unpack { .. }
-            | C::Iterate { .. }
-            | C::Spread { .. }
-            | C::Next { .. }
-            | C::Slot { .. }
-            | C::PackagePath { .. }
-            | C::PackageContext { .. }
-            | C::ImportPack(..)
-            | C::ImportSpread(_)
-            | C::ImportArgument { .. }
-            | C::Initializer { .. }
-            | C::Rebind(_)
-            | C::Defaults { .. }
-            | C::Call { .. }
-            | C::Left { .. }
-            | C::Reflected { .. }
-            | C::Await { .. }
-            | C::Slice { .. }
-            | C::Super { .. }
-            | C::SuperOf { .. }
-            | C::InheritAfter { .. }
-            | C::Below { .. }
-            | C::Accept { .. }
-            | C::Order { .. }
-            | C::InheritAll { .. }
-            | C::Adopt { .. }
-            | C::Submodules { .. }
-            | C::ImportStar { .. }
-            | C::Descriptor { .. }
-            | C::Level { .. }
-            | C::Bind { .. }
-            | C::Inherit { .. }
-            | C::Meta { .. }
-            | C::Base { .. }
-            | C::Construct { .. }
-            | C::Ordered { .. }
-            | C::Named { .. }
-            | C::Hold
-            | C::ExportSequence { .. }
-            | C::Reached { .. }
-            | C::Evaluated { .. } => TextUse::Object,
         }
     }
 }
@@ -1320,6 +1454,7 @@ enum Completion {
     ConflictingMember(u32, u32),
     SourceFailure(u32, Box<str>),
     MissingRoot(u32, image::RootRefusal),
+    Exhausted(Exhausted),
 }
 
 impl<'a> Solver<'a> {
@@ -1353,14 +1488,17 @@ impl<'a> Solver<'a> {
             escapes: std::collections::VecDeque::new(),
             edges: values::CopyEdges::default(),
             watchers: Vec::new(),
-            links: Vec::new(),
+            links: watchers::Subscriptions::default(),
             cycle_tried: IntSet::default(),
             cycle_search: values::CycleSearch::default(),
-            constraints: indexmap::IndexSet::default(),
+            constraints: watchers::Watchers::default(),
             queue: std::collections::VecDeque::new(),
             kind: Vec::new(),
             fed: 0,
-            plain: Vec::new(),
+            delivery_words: 0,
+            operand_masks: Vec::new(),
+            binding_rows: values::BindingRows::default(),
+            import_masks: Vec::new(),
             a: Vec::new(),
             b: Vec::new(),
             held: Vec::new(),
@@ -1370,20 +1508,21 @@ impl<'a> Solver<'a> {
             cell_rows: Vec::new(),
             cells: IntMap::default(),
             lookups: IntMap::default(),
-            lookup_rows: IntMap::default(),
-            inherited: IntSet::default(),
+            deferred_lookups: IntMap::default(),
             indefinite: IntSet::default(),
             definite: IntSet::default(),
             bound_lookups: IntMap::default(),
             made: IntMap::default(),
             singles: IntMap::default(),
             missed: Vec::new(),
+            replay: values::Replay::default(),
             single_classes: IntSet::default(),
             star_targets: cells::Registrations::default(),
             displays: IntMap::default(),
             fields: IntMap::default(),
             forwarding: keywords::Forwarding::default(),
-            called: IntMap::default(),
+            call_sites: CallSites::default(),
+            called: watchers::Dispatches::default(),
             effects: effects::Effects::default(),
             derived: IntMap::default(),
             entry_keys: IntMap::default(),
@@ -1394,10 +1533,13 @@ impl<'a> Solver<'a> {
             import_calls: import_calls::Calls::default(),
             literals: indexmap::IndexMap::new(),
             spellings: IntMap::default(),
-            texts: IntMap::default(),
+            scalar_types: Vec::new(),
+            scalar_names: Vec::new(),
+            reflected: Vec::new(),
             modules: Vec::new(),
             by_name: IntMap::default(),
-            missing: IntSet::default(),
+            import_entries: None,
+            probed: IntSet::default(),
             requests: IntMap::default(),
             functions: Vec::new(),
             classes: Vec::new(),
@@ -1418,18 +1560,20 @@ impl<'a> Solver<'a> {
             every_locals: NONE,
             local_targets: IntMap::default(),
             globals_named: cells::GlobalCells::default(),
+            platform: None,
             completion: Completion::Fresh,
             local_writes: IntMap::default(),
             globals_shown: false,
             locals_shown: false,
-            state_held: false,
+            exposure: Exposure::Local,
+            reported_operations: 0,
             regions: Vec::new(),
             published: IntMap::default(),
-            natives: IntMap::default(),
-            native_types: IntSet::default(),
+            natives: unseen::Members::default(),
             native_dispatch: Incidences::default(),
             runtime_imports: IntMap::default(),
             rooted_methods: IntMap::default(),
+            reductions: Vec::new(),
             observed: None,
             qualified: IntMap::default(),
             void: 0,
@@ -1438,11 +1582,13 @@ impl<'a> Solver<'a> {
             raised: 0,
             unknown: 0,
             builtins: NONE,
+            prior: Vec::new(),
             members: Vec::new(),
             edge_counts: [0; 4],
             end: None,
+            memory: None,
+            next_pulse: 0,
             now: NONE,
-            constraint_cause: Vec::new(),
             comparisons: Vec::new(),
             cell_class: IntMap::default(),
             orders: IntMap::default(),
@@ -1450,10 +1596,10 @@ impl<'a> Solver<'a> {
             order_users: IntMap::default(),
             order_reads: IntMap::default(),
             rebased: IntSet::default(),
-            done: Vec::new(),
             typed: false,
-            asked: IntSet::default(),
+            demand: imports::ImportDemand::default(),
             support: Vec::new(),
+            pending_source_imports: Vec::new(),
             origin: None,
             site: NONE,
             rooted: NONE,
@@ -1516,14 +1662,7 @@ impl<'a> Solver<'a> {
         // both keys before any lookup can give the definition a mode.
         let (NativeRead::Method(definer) | NativeRead::Descriptor(definer)) = read;
         for ty in [definer, owner] {
-            if self
-                .natives
-                .insert((ty, selector), read)
-                .is_some_and(|old| old != read)
-            {
-                return Err((ty, selector));
-            }
-            self.native_types.insert(ty);
+            self.natives.declare(ty, selector, read)?;
         }
 
         // An inherited method can witness the defining entry even when the
@@ -1536,7 +1675,7 @@ impl<'a> Solver<'a> {
         {
             let method = self.member_name(read, selector);
             self.runtime_imports
-                .insert(method, Loader::Pending(callable));
+                .insert(method, Loader::Pending(callable.runtime_roots()));
             self.rooted_methods.insert(selector, method);
         }
         Ok(())
@@ -1584,12 +1723,75 @@ impl<'a> Solver<'a> {
         }
     }
 
+    /// The program runs on the target that `sys.platform` names so.
+    pub fn target_platform(&mut self, platform: &str) {
+        if self.fresh() {
+            self.platform = Some(platform.into());
+        }
+    }
+
+    /// The program runs with this import system, so the modules that its
+    /// entries declare are live when an import can need them.
+    pub fn import_system(&mut self, entries: ImportEntries) {
+        if self.fresh() {
+            self.import_entries = Some(entries);
+        }
+    }
+
+    /// End the solve when its tables hold more than `bytes`.
+    pub fn memory_budget(&mut self, bytes: usize) {
+        if self.fresh() {
+            self.memory = Some(bytes);
+        }
+    }
+
     /// The fixed point of the programs that start with these modules.
     pub fn solve(&mut self, roots: &[String]) {
         if !self.fresh() {
             return;
         }
         self.completion = Completion::Running;
+        // A table without room unwinds from the middle of a transfer. The
+        // completion then refuses each later use of the half-done state.
+        let run = std::panic::AssertUnwindSafe(|| self.fixed_point(roots));
+        if let Err(panic) = std::panic::catch_unwind(run) {
+            match panic.downcast::<Refused>() {
+                Ok(refused) => self.exhaust(refused.table, Some(refused.bytes)),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+    }
+
+    fn exhaust(&mut self, table: Table, request_bytes: Option<usize>) {
+        let tables = self.tables();
+        self.report.unfinished = true;
+        self.completion = Completion::Exhausted(Exhausted {
+            table,
+            table_bytes: tables
+                .iter()
+                .find(|row| row.0 == table)
+                .map_or(0, |row| row.1),
+            request_bytes,
+            held_bytes: tables.iter().map(|row| row.1).sum(),
+            budget_bytes: self.memory,
+        });
+    }
+
+    /// Small allocations have no refusal of their own, so the sum of all
+    /// tables has a bound too.
+    fn weigh(&mut self) {
+        let Some(budget) = self.memory else {
+            return;
+        };
+        let tables = self.tables();
+        if tables.iter().map(|row| row.1).sum::<usize>() > budget
+            && let Some(&(largest, _)) = tables.iter().max_by_key(|row| row.1)
+        {
+            self.exhaust(largest, None);
+        }
+    }
+
+    fn fixed_point(&mut self, roots: &[String]) {
         let start = Instant::now();
         self.end = self.options.limit.map(|limit| start + limit);
         // Every global name continues in the builtins.
@@ -1616,6 +1818,11 @@ impl<'a> Solver<'a> {
         }
         self.starting = false;
         self.settle();
+        // Values only grow, so the settled program decides each probe.
+        if self.probed.iter().any(|&cell| self.nothing(cell)) {
+            self.search_modules();
+            self.settle();
+        }
         if !self.report.unfinished && self.completion == Completion::Running && !roots.is_empty() {
             self.completion = Completion::Settled;
         }
@@ -1623,11 +1830,17 @@ impl<'a> Solver<'a> {
     }
 
     fn settle(&mut self) {
-        let mut members = std::mem::take(&mut self.members);
         let mut delta = Vec::new();
         let mut subscribers = Vec::new();
         while !self.late() {
             if self.propagate_effect() || self.catch_up() {
+                continue;
+            }
+            // An installed source may ask the runtime for another module.
+            // Drain after admitting the provider so cycles reuse the published
+            // answer and no request inherits the caller's import site.
+            if let Some(name) = self.pending_source_imports.pop() {
+                self.import_for(name, Some(Use::Native));
                 continue;
             }
             // Escape is an effect of the producer. Drain it before letting
@@ -1666,27 +1879,67 @@ impl<'a> Solver<'a> {
             let split = subscribers.len();
             subscribers.extend(self.list(self.watchers[value as usize]));
             let (edges, watchers) = subscribers.split_at(split);
-            for &target in edges {
-                self.join(target, &delta);
-                self.try_cycle(value, target);
+            if !self.forward(Some(value), edges, &delta) {
+                break;
             }
-            if watchers.is_empty() {
-                continue;
-            }
-            sets::members(&delta, &mut members);
-            for &constraint in watchers {
-                self.feed(constraint, &delta, &members);
-            }
+            self.deliver(watchers, &delta);
         }
-        self.members = members;
+        self.pulse(true);
+        let start = Instant::now();
         self.check_results();
+        self.report.check += start.elapsed();
+    }
+
+    fn pulse(&mut self, settled: bool) {
+        let pulse = Pulse {
+            settled,
+            steps: self.report.steps,
+            words: self.sets.words_joined,
+            fed: self.fed,
+            cycle_visits: self.report.cycle_visits,
+            cycles: self.report.cycles,
+            values: self.parent.len(),
+            objects: self.kind.len(),
+            cells: self.cells.len(),
+            held: self.sets.len(self.root(self.held_values)),
+            edges: self.edge_counts,
+            queued: self.queue.len() + self.escapes.len(),
+            missed: self.missed.len(),
+            twins: self.constraints.twins(),
+            finished: self.constraints.finishes(),
+            unfed: self.constraints.unfed(),
+            set_bytes: self.sets.bytes(),
+            edge_bytes: self.edges.bytes(),
+            watcher_bytes: self.constraints.bytes() + self.links.bytes(),
+        };
+        self.sources.pulse(&pulse);
     }
 
     fn cost(&self) -> u64 {
         self.sets.words_joined + self.fed
     }
 
+    // At most 64 candidate objects per input word. Charge before dispatch:
+    // a transfer can install another reader and replay its history before
+    // returning. The number of accepted objects is only known afterwards.
+    const POLL_WORDS: usize = 1024;
+
+    fn admit_delivery(&mut self, words: usize) -> bool {
+        if self.report.unfinished {
+            return false;
+        }
+        if self.end.is_some() {
+            self.delivery_words += words;
+            if self.delivery_words >= Self::POLL_WORDS {
+                self.delivery_words = 0;
+                return !self.late();
+            }
+        }
+        true
+    }
+
     fn late(&mut self) -> bool {
+        self.observe();
         if self.end.is_some_and(|end| Instant::now() >= end) {
             self.report.unfinished = true;
         }

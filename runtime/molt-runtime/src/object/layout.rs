@@ -381,6 +381,10 @@ pub(crate) unsafe fn map_iters_ptr(ptr: *mut u8) -> *mut super::molt_vec::MoltVe
     unsafe { (*ptr.cast::<MapPayload<super::molt_vec::MoltVec<u64>>>()).iterators }
 }
 
+pub(crate) unsafe fn map_strict_bits(ptr: *mut u8) -> u64 {
+    unsafe { (*ptr.cast::<MapPayload<super::molt_vec::MoltVec<u64>>>()).strict }
+}
+
 pub(crate) unsafe fn map_cached_tuple(ptr: *mut u8) -> *mut u8 {
     unsafe { (*ptr.cast::<MapPayload<super::molt_vec::MoltVec<u64>>>()).pair }
 }
@@ -425,8 +429,20 @@ pub(crate) unsafe fn generic_alias_args_bits(ptr: *mut u8) -> u64 {
     unsafe { (*ptr.cast::<GenericAliasPayload>()).args }
 }
 
+/// Whether the alias is the starred form, `*list[int]`.
+pub(crate) unsafe fn generic_alias_is_unpacked(ptr: *mut u8) -> bool {
+    unsafe { (*ptr.cast::<GenericAliasPayload>()).unpacked == MoltObject::from_bool(true).bits() }
+}
+
 pub(crate) unsafe fn union_type_args_bits(ptr: *mut u8) -> u64 {
     unsafe { (*ptr.cast::<UnionPayload>()).args }
+}
+
+/// The frozenset of the members that have a hash, and the tuple of the others.
+/// Both are None before 3.14, where the union is hashed from its arguments.
+pub(crate) unsafe fn union_type_member_sets(ptr: *mut u8) -> [u64; 2] {
+    let union = unsafe { &*ptr.cast::<UnionPayload>() };
+    [union.hashable, union.unhashable]
 }
 
 /// Nullable tuple caches are owned edges, with explicit publication across
@@ -1325,6 +1341,17 @@ pub(crate) unsafe fn code_is_module(ptr: *mut u8) -> bool {
     unsafe { code_scope_kind(ptr) == CodeScopeKind::Module }
 }
 
+impl CodeScopeKind {
+    /// Whether compiled code runs this scope inside the activation of its
+    /// enclosing scope, under a frame of its own.
+    pub(crate) const fn is_inline(self) -> bool {
+        match self {
+            Self::ClassBody | Self::TypeParameters => true,
+            Self::Function | Self::Module => false,
+        }
+    }
+}
+
 pub(crate) unsafe fn code_scope_kind(ptr: *mut u8) -> CodeScopeKind {
     let word = unsafe { *CodePayloadSlot::Scope.address(ptr) };
     CodeScopeKind::decode(word).expect("invalid code scope kind")
@@ -1681,6 +1708,7 @@ pub(crate) const CO_OPTIMIZED: u64 = 0x01;
 pub(crate) const CO_NEWLOCALS: u64 = 0x02;
 pub(crate) const CO_VARARGS: u64 = 0x04;
 pub(crate) const CO_VARKEYWORDS: u64 = 0x08;
+pub(crate) const CO_NESTED: u64 = 0x10;
 pub(crate) const CO_GENERATOR: u64 = 0x20;
 pub(crate) const CO_COROUTINE: u64 = 0x80;
 pub(crate) const CO_ITERABLE_COROUTINE: u64 = 0x100;
@@ -1689,7 +1717,7 @@ pub(crate) const CO_FUTURE_ANNOTATIONS: u64 = 0x0100_0000;
 pub(crate) const CO_HAS_DOCSTRING: u64 = 0x0400_0000;
 pub(crate) const CO_METHOD: u64 = 0x0800_0000;
 const CODE_PROTOCOL_FLAGS_MASK: u64 =
-    CO_ITERABLE_COROUTINE | CO_FUTURE_ANNOTATIONS | CO_HAS_DOCSTRING | CO_METHOD;
+    CO_NESTED | CO_ITERABLE_COROUTINE | CO_FUTURE_ANNOTATIONS | CO_HAS_DOCSTRING | CO_METHOD;
 
 #[inline]
 fn published_code_policy(raw: u64) -> (CodeExecutionKind, u64) {
@@ -1755,10 +1783,9 @@ pub(crate) unsafe fn code_flags(ptr: *mut u8) -> u64 {
         if let Some(artifact) = super::code_auxiliary::inspection(ptr) {
             return u64::from(artifact.flags as u32);
         }
-        let mut flags = if code_scope_kind(ptr) != CodeScopeKind::Function {
-            0
-        } else {
-            CO_OPTIMIZED | CO_NEWLOCALS
+        let mut flags = match code_scope_kind(ptr) {
+            CodeScopeKind::Function | CodeScopeKind::TypeParameters => CO_OPTIMIZED | CO_NEWLOCALS,
+            CodeScopeKind::Module | CodeScopeKind::ClassBody => 0,
         };
         flags |= match code_execution_kind(ptr) {
             CodeExecutionKind::Direct => 0,
@@ -2202,6 +2229,16 @@ pub(crate) unsafe fn module_name_bits(ptr: *mut u8) -> u64 {
     unsafe { (*ptr.cast::<ModulePayload>()).name_bits }
 }
 
+/// The registry row whose body fills this module object, and whether it has
+/// started. The module keeps the fact: no entry of `sys.modules` decides it.
+pub(crate) unsafe fn module_body(ptr: *mut u8) -> molt_codegen_abi::ModuleBody {
+    unsafe { (*ptr.cast::<ModulePayload>()).body }
+}
+
+pub(crate) unsafe fn set_module_body(ptr: *mut u8, body: molt_codegen_abi::ModuleBody) {
+    unsafe { (*ptr.cast::<ModulePayload>()).body = body }
+}
+
 pub(crate) unsafe fn module_dict_bits(ptr: *mut u8) -> u64 {
     unsafe { super::instance_dict_bits(ptr) }
 }
@@ -2578,10 +2615,13 @@ unsafe fn advance_class_layout_version(ptr: *mut u8) {
 /// A class mutation: the class and every subclass leave their layout version,
 /// as CPython's `PyType_Modified` does, because a subclass's field facts
 /// depend on its whole MRO and its guard reads only its own version (HF-812).
+/// A C type has no version of its own here; its managed subclasses have.
 pub(crate) unsafe fn class_bump_layout_version(ptr: *mut u8) {
     unsafe {
-        advance_class_layout_version(ptr);
-        super::lifecycle_plan::refresh(ptr);
+        if object_type_id(ptr) == crate::TYPE_ID_TYPE {
+            advance_class_layout_version(ptr);
+            super::lifecycle_plan::refresh(ptr);
+        }
         super::class_subclasses::for_each_descendant(ptr, |subclass| {
             advance_class_layout_version(subclass);
             super::lifecycle_plan::refresh(subclass);
@@ -2771,6 +2811,7 @@ pub(crate) unsafe fn class_initialize_native_prefix_unpublished(
         unsafe {
             ptr.cast::<ModulePayload>().write(ModulePayload {
                 name_bits: MoltObject::none().bits(),
+                body: molt_codegen_abi::ModuleBody::EMPTY,
             });
         };
         return true;

@@ -538,6 +538,28 @@ impl ObjectBridge {
         view.cast::<PyTypeObject>()
     }
 
+    /// The immutable value word of an int or float subclass instance, which
+    /// gives its C view the storage prefix that `PyLong_As*` and
+    /// `PyFloat_As*` read. As for a str or complex subclass, the view proves
+    /// storage and `semantic_type` answers the class. The outer `None` is a
+    /// pending error.
+    unsafe fn sealed_scalar_payload(bits: AbiHandle) -> Option<Option<AbiHandle>> {
+        use crate::hooks::DecodedHandleResult;
+        for kind in [MoltTypeTag::Int, MoltTypeTag::Float] {
+            match unsafe { (crate::hooks::hooks_or_stubs().scalar_payload_borrowed)(bits, kind) }
+                .decode()
+            {
+                DecodedHandleResult::Ok(payload) => return Some(Some(payload)),
+                DecodedHandleResult::Missing => {}
+                DecodedHandleResult::Error => {
+                    unsafe { ensure_result_error(c"managed scalar payload unavailable") };
+                    return None;
+                }
+            }
+        }
+        Some(None)
+    }
+
     pub(super) unsafe fn build_pyobj_entry(
         &self,
         bits: AbiHandle,
@@ -557,11 +579,18 @@ impl ObjectBridge {
         } else {
             tag_to_type(tag)
         };
-        let view = if matches!(
+        let numeric = if matches!(
             tag,
             MoltTypeTag::Int | MoltTypeTag::Float | MoltTypeTag::Complex
         ) {
-            let allocation = unsafe { crate::api::numbers::allocate_numeric_view(bits) }?;
+            Some(bits)
+        } else if tag == MoltTypeTag::Other {
+            unsafe { Self::sealed_scalar_payload(bits) }?
+        } else {
+            None
+        };
+        let view = if let Some(value) = numeric {
+            let allocation = unsafe { crate::api::numbers::allocate_numeric_view(value) }?;
             unsafe { (*allocation.pointer).refcount.set(ob_refcnt) };
             ManagedView::Numeric(allocation)
         } else if tag == MoltTypeTag::Type {
@@ -640,16 +669,16 @@ impl ObjectBridge {
                 object.tp_weaklistoffset =
                     std::mem::offset_of!(crate::abi_types::PyCodeObject, co_weakreflist) as isize;
             }
-            let mut structseq =
-                unsafe { crate::api::typeobj::StructSequenceTypeProjection::prepare(bits) }.ok()?;
+            let mut storage =
+                unsafe { crate::api::typeobj::TypeStorageProjection::prepare(bits, base) }.ok()?;
             let allocation = ManagedTypeAllocation::new(object);
-            if let Some(metadata) = &mut structseq {
+            if let Some(metadata) = &mut storage {
                 unsafe { metadata.attach(allocation.get()) };
             }
             ManagedView::Type {
                 object: allocation,
                 _name: name,
-                structseq,
+                storage,
             }
         } else if tag == MoltTypeTag::Code {
             ManagedView::Code(unsafe {
@@ -2465,7 +2494,7 @@ mod handle_tests {
                 let mut view = ManagedView::Type {
                     object: ManagedTypeAllocation::new(prefix),
                     _name: std::ffi::CString::new("retiring.Type").unwrap(),
-                    structseq: None,
+                    storage: None,
                 };
                 let pointer = view.py_obj().cast::<PyTypeObject>();
                 let address = pointer.addr();
@@ -2564,7 +2593,7 @@ mod handle_tests {
             let mut view = ManagedView::Type {
                 object: allocation,
                 _name: std::ffi::CString::new("storage.Type").unwrap(),
-                structseq: None,
+                storage: None,
             };
             let mut released = Vec::new();
             view.release_owned_items_with(|edge, mirrored| {

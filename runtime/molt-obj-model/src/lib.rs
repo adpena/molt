@@ -15,13 +15,17 @@ pub use molt_codegen_abi::exception_layout;
 pub mod exception_render;
 pub mod float_bits;
 pub mod float_literal;
+pub mod float_repr;
 pub mod hash_policy;
 pub mod hierarchy;
 pub mod int_literal;
 pub mod python_version;
 pub mod python_version_generated;
+pub mod scalar_repr;
 pub use molt_text_storage as text_storage;
 pub mod timsort;
+pub mod type_name_form;
+pub use type_name_form::TypeNameForm;
 pub mod unicode;
 pub mod unicode_escape;
 
@@ -29,9 +33,9 @@ pub use exception_layout::{
     BuiltinExc, BuiltinExceptionSpec, ExcKind, ExceptionAttributeDeclaration,
     ExceptionAttributeField, ExceptionBaseSpec, ExceptionDescriptorKind, ExceptionFieldPolicy,
     ExceptionFieldStorage, ExceptionLayoutKind, ExceptionLayoutRoot, ExceptionMissingRead,
-    ExceptionReprSlot, ExceptionStrSlot, ExceptionTypedField, MAX_EXCEPTION_TYPED_FIELDS,
-    MAX_EXCEPTION_TYPED_TAIL_WORDS, MODULE_EXCEPTION_SPECS, ModuleExc, ModuleExcOwner,
-    ModuleExceptionSpec, builtin_exception_spec, builtin_exception_specs,
+    ExceptionNewSlot, ExceptionNewStores, ExceptionReprSlot, ExceptionStrSlot, ExceptionTypedField,
+    MAX_EXCEPTION_TYPED_FIELDS, MAX_EXCEPTION_TYPED_TAIL_WORDS, MODULE_EXCEPTION_SPECS, ModuleExc,
+    ModuleExcOwner, ModuleExceptionSpec, builtin_exception_spec, builtin_exception_specs,
 };
 
 use std::backtrace::Backtrace;

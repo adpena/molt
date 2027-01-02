@@ -1,4 +1,6 @@
 //! Compare executable storage and every implicit evaluator against CPython.
+#![allow(clippy::disallowed_methods)] // A probe of a developer. No build runs it.
+
 use molt_discovery::closed_world::program::ProgramSource;
 use std::io::{self, BufRead, Write};
 
@@ -21,12 +23,12 @@ fn category(storage: Storage<usize>, id: usize) -> &'static str {
 fn frame(out: &mut impl Write, source: &ProgramSource, id: usize) -> io::Result<()> {
     let table = source.lexical_scopes().symbols();
     let entry = table.entry(id);
+    let implicit;
     let code_name = match entry.block() {
         Block::Module => "<module>".to_owned(),
         Block::TypeParameters => format!("<generic parameters of {}>", entry.name()),
         _ => entry.name().to_owned(),
     };
-    let implicit;
     // Do not substitute the unordered symbol-table projection when a
     // body or evaluator is missing its physical layout.
     let (cells, free, variables) = if let Some(node) = table.code_owner(id) {
@@ -51,23 +53,25 @@ fn frame(out: &mut impl Write, source: &ProgramSource, id: usize) -> io::Result<
                 .chain(info.variables.iter().map(AsRef::as_ref))
                 .collect(),
         )
+    } else if entry.block() == Block::TypeParameters {
+        let Some(layout) = source
+            .type_parameter_owners()
+            .find(|&owner| table.type_parameter_block(owner) == Some(id))
+            .and_then(|owner| source.type_parameter_scope(owner))
+            .map(|plan| plan.code)
+        else {
+            return writeln!(out, "NO_FRAME\t{id}\t{code_name}");
+        };
+        (layout.cellvars, layout.freevars, layout.variables)
     } else {
         implicit = table.closure_names(id);
         (
             implicit.0.iter().map(AsRef::as_ref).collect(),
             implicit.1.iter().map(AsRef::as_ref).collect(),
-            {
-                let mut variables: Vec<_> = table
-                    .symbol_scopes(id)
-                    .filter_map(|(name, scope)| (scope == Some(Scope::Local)).then_some(name))
-                    .collect();
-                // The class helper constructs the implicit Generic base
-                // after binding its type parameters.
-                if entry.block() == Block::TypeParameters {
-                    variables.sort_by_key(|name| *name == molt_discovery::symtable::GENERIC_BASE);
-                }
-                variables
-            },
+            table
+                .symbol_scopes(id)
+                .filter_map(|(name, scope)| (scope == Some(Scope::Local)).then_some(name))
+                .collect(),
         )
     };
     writeln!(

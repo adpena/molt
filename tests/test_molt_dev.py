@@ -8274,6 +8274,7 @@ def _publish_controller_stub(work: Path, role: str) -> str:
     _commit_file(work, "src/sitecustomize.py", "", "fixture Python startup")
     _commit_file(work, "tests/__init__.py", "", "tests package")
     _commit_file(work, "tests/findings/__init__.py", "", "findings package")
+    _commit_file(work, _LEDGER, "", "ledger")
     tip = _commit_file(
         work, "tools/molt_dev.py", _CONTROLLER_STUB.format(role=role), "main driver"
     )
@@ -10508,14 +10509,11 @@ def _assert_batch_order(work: Path, earlier: str, later: str) -> None:
     _git(work, "merge-base", "--is-ancestor", earlier, "origin/main^1")
 
 
-def test_ledger_paths_name_the_ledger_and_its_generated_ids():
-    from tools import finding_status, gen_finding_ids
+def test_ledger_paths_name_the_ledger() -> None:
+    from tools import finding_status
     from tools.molt_dev_policy import LEDGER_PATHS
 
-    assert LEDGER_PATHS == {
-        finding_status.LEDGER_PATH.as_posix(),
-        gen_finding_ids.OUTPUT.as_posix(),
-    }
+    assert LEDGER_PATHS == {finding_status.LEDGER_PATH.as_posix()}
 
 
 def test_head_class_is_ledger_only_when_every_change_since_the_merge_base_is(
@@ -10535,13 +10533,7 @@ def test_head_class_is_ledger_only_when_every_change_since_the_merge_base_is(
             tip = _commit_file(repo, rel, content, f"{name}: {rel}")
         return tip
 
-    ledger = lane(
-        "ledger",
-        {
-            _LEDGER: _ledger_text(["HF-1", "HF-2"]),
-            "tests/findings/finding_ids.py": "OPEN = ('HF-1', 'HF-2')\n",
-        },
-    )
+    ledger = lane("ledger", {_LEDGER: _ledger_text(["HF-1", "HF-2"])})
     mixed = lane(
         "mixed", {_LEDGER: _ledger_text(["HF-1", "HF-3"]), "code.py": "c = 1\n"}
     )
@@ -12421,8 +12413,8 @@ def test_a_red_main_stop_names_the_controller_bootstrap_only_for_controller_sour
 
 
 def test_land_fast_retests_when_main_moves_before_publication(
-    drv, origin_and_clone, tmp_path
-):
+    drv: ModuleType, origin_and_clone: tuple[Path, Path], tmp_path: Path
+) -> None:
     """Replay uses the merged sources and policy after a lane retires a test."""
     origin, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"

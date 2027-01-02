@@ -26,3 +26,10 @@ print("locked after release:", lock.locked())
 result = lock.acquire(timeout=0.001)
 print("acquire with timeout:", result)
 lock.release()
+# refused timeouts
+for lock_type in (_thread.allocate_lock, _thread.RLock):
+    for arguments in ((True, None), (False, 0), (True, -2)):
+        try:
+            lock_type().acquire(*arguments)
+        except (TypeError, ValueError) as error:
+            print(type(error).__name__, error)

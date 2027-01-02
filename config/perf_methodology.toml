@@ -144,8 +144,8 @@ schema = "molt-perf-methodology-v1"
 # changes support-file discovery. Build times and admitted inputs can move.
 # v252 projects import inventories in parallel, omits unrequested locations
 # and retains relative file witnesses. Package inputs and build times can move.
-version = 252
-content_sha256 = "5d25b3dd91098898ee0343a9932cc4c81dc3fa718a134a1aca4acf80b2156788"
+version = 254
+content_sha256 = "17acbeba32ed2b312ffed94abb9c4c30d71fbe32ed207c347ac0e867c683d563"
 
 [[methodology]]
 path = "tools/safe_run.py"

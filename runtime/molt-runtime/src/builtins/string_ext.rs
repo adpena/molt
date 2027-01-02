@@ -1,5 +1,7 @@
 // === FILE: runtime/molt-runtime/src/builtins/string_ext.rs ===
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 //
 // Intrinsics for Python `string` module: Template $-substitution scanning,
 // Formatter parse, and field name splitting.
@@ -323,7 +325,10 @@ fn formatter_string_ptr(py: &PyToken<'_>, bits: u64) -> Option<*mut u8> {
         .as_ptr()
         .filter(|ptr| unsafe { object_type_id(*ptr) == TYPE_ID_STRING })
     else {
-        let message = format!("expected str, got {}", type_name(py, obj_from_bits(bits)));
+        let message = format!(
+            "expected str, got {}",
+            object_type_name(py, TypeNameForm::TpName, bits)
+        );
         return raise_exception(py, BuiltinExc::TypeError, &message);
     };
     Some(ptr)

@@ -56,6 +56,7 @@ from molt._wasm_abi_generated import (
 )
 from molt.cli import wasm_link_inputs, wasm_toolchain
 from molt.cli.app_export_contract import app_export_symbol_map, load_app_export_contract
+from molt.cli.module_registry import wasm_source_digests_object
 from molt.browser_asset_closure import (
     BROWSER_WASM_ENTRY_ASSETS,
     browser_asset_manifest_keys,
@@ -881,6 +882,7 @@ def _prepare_non_native_build_result(
     profile: BuildProfile = "dev",
     warnings: list[str] | None = None,
     native_artifact_plan: _ExternalPackageNativeArtifactPlan | None = None,
+    source_digests: bytes,
     artifacts_root: Path | None = None,
     stage_timings_ms: dict[str, float] | None = None,
     phase_starts: dict[str, float] | None = None,
@@ -965,7 +967,11 @@ def _prepare_non_native_build_result(
                     json_output,
                     command="build",
                 )
-            if native_artifact_plan is not None and native_artifact_plan.artifacts:
+            if (
+                native_artifact_plan is not None
+                and native_artifact_plan.links_native_code
+            ):
+                pinned_c = native_artifact_plan.pinned_c_archive
                 try:
                     staged_external_native_artifacts = (
                         _stage_external_package_native_artifacts_for_build(
@@ -983,11 +989,15 @@ def _prepare_non_native_build_result(
                             staged_external_native_artifacts
                         )
                     )
-                    needs_wasm_libc_link = _staged_artifacts_need_wasm_libc_link(
-                        staged_external_native_artifacts
+                    needs_wasm_libc_link = (
+                        pinned_c is not None
+                        or _staged_artifacts_need_wasm_libc_link(
+                            staged_external_native_artifacts
+                        )
                     )
                     needs_wasm_compiler_rt_link = (
-                        _staged_artifacts_need_wasm_compiler_rt_link(
+                        pinned_c is not None
+                        or _staged_artifacts_need_wasm_compiler_rt_link(
                             staged_external_native_artifacts
                         )
                     )
@@ -1030,9 +1040,15 @@ def _prepare_non_native_build_result(
                             *external_native_fingerprint_inputs,
                             *resolved_cxx_runtime_providers,
                         )
+                    if pinned_c is not None:
+                        external_native_fingerprint_inputs = (
+                            *external_native_fingerprint_inputs,
+                            *(Path(item.path) for item in pinned_c.requirements.inputs),
+                        )
                     wasm_link_requirements = merge_source_extension_link_requirements(
                         (
                             wasm_link_requirements,
+                            *(() if pinned_c is None else (pinned_c.requirements,)),
                             SourceExtensionLinkRequirements(
                                 wasm_link_target,
                                 tuple(
@@ -1209,6 +1225,10 @@ def _prepare_non_native_build_result(
                     "link_requirements": wasm_link_requirements.manifest_payload(),
                 }
             )
+            # The digests are a link input beside the application object, so
+            # another comment text relinks and compiles nothing again. Their
+            # bytes key the link; each link writes them to a file of its own.
+            source_digests_bytes = wasm_source_digests_object(source_digests)
             if _split_runtime:
                 assert runtime_wasm is not None
                 split_dir = output_wasm.parent
@@ -1418,6 +1438,7 @@ def _prepare_non_native_build_result(
                 native_link_plan_digest = hashlib.sha256(
                     native_link_plan_bytes
                 ).hexdigest()
+                source_digests_digest = hashlib.sha256(source_digests_bytes).hexdigest()
                 if input_report.active():
                     input_report.report_probe(linker.path)
                     # Warm final-link reuse can skip the reads these authorities
@@ -1462,6 +1483,10 @@ def _prepare_non_native_build_result(
                     {
                         "role": "wasm-native-link-plan",
                         "content_digest": native_link_plan_digest,
+                    },
+                    {
+                        "role": "wasm-source-digests",
+                        "content_digest": source_digests_digest,
                     },
                     {
                         "role": "wasm-deployment",
@@ -1552,6 +1577,7 @@ def _prepare_non_native_build_result(
                     bundle_root = deployment_plan.root
             else:
                 native_link_plan_path: Path | None = None
+                source_digests_path: Path | None = None
                 link_timings_path: Path | None = None
                 # Keep rejected bytes outside linker scratch and generation custody.
                 link_run_args = [
@@ -1591,6 +1617,19 @@ def _prepare_non_native_build_result(
                             "--expected-input",
                             str(native_link_plan_path.resolve()),
                             native_link_plan_digest,
+                        ]
+                    )
+                    source_digests_path = staged_file_path(
+                        deployment_entry, purpose="source-digests"
+                    )
+                    source_digests_path.write_bytes(source_digests_bytes)
+                    link_run_args.extend(
+                        [
+                            "--source-digests",
+                            str(source_digests_path),
+                            "--expected-input",
+                            str(source_digests_path.resolve()),
+                            source_digests_digest,
                         ]
                     )
                     if stage_timings_ms is not None:
@@ -1729,6 +1768,7 @@ def _prepare_non_native_build_result(
                                 )
                     for transport in (
                         native_link_plan_path,
+                        source_digests_path,
                         link_timings_path,
                     ):
                         if transport is not None:

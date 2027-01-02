@@ -36,12 +36,17 @@ impl<'ctx> LlvmBackend<'ctx> {
         let mut cases = Vec::new();
         for (id, symbol) in registry.init_rows() {
             // Extension entry points carry their own typed registry relocation.
-            if registry.row(id).extension {
+            let row = registry.row(id);
+            if row.extension {
                 continue;
             }
             // A batch or the shared stdlib archive may define it; wasm-ld
             // resolves the declaration, as for the registry blob's column.
-            let init = crate::llvm_backend::lowering::linked_compiled_function(self, symbol);
+            let init = crate::llvm_backend::lowering::linked_compiled_function(
+                self,
+                symbol,
+                crate::initializer_carriers(row),
+            );
             let block = ctx.append_basic_block(dispatcher, "init");
             builder.position_at_end(block);
             builder.build_execution_call(init, &[], "").unwrap();
@@ -146,6 +151,21 @@ impl<'ctx> LlvmBackend<'ctx> {
             let ready = module
                 .get_global(molt_ir::MODULE_READY_SYMBOL)
                 .expect("LLVM WASM entry needs the module ready block");
+            // The host defines it at the final link: the digests of the source
+            // files are no part of the compiled program. Each wrapped entry of
+            // the module comes here, and a second `add_global` would rename.
+            let sources = module
+                .get_global(molt_codegen_abi::MODULE_SOURCE_DIGESTS_SYMBOL)
+                .unwrap_or_else(|| {
+                    let sources = module.add_global(
+                        ctx.i8_type(),
+                        None,
+                        molt_codegen_abi::MODULE_SOURCE_DIGESTS_SYMBOL,
+                    );
+                    sources.set_linkage(Linkage::External);
+                    sources.set_constant(true);
+                    sources
+                });
             let registry_install =
                 self.runtime_imports
                     .get(ctx, module, RuntimeFn::ModuleRegistryInstall);
@@ -155,6 +175,7 @@ impl<'ctx> LlvmBackend<'ctx> {
                     &[
                         blob.as_pointer_value().into(),
                         ready.as_pointer_value().into(),
+                        sources.as_pointer_value().into(),
                     ],
                     "",
                 )

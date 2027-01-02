@@ -343,6 +343,21 @@ def test_lowering_rejects_same_size_restored_mtime_generation(
             )
 
 
+@pytest.mark.parametrize(
+    "source", ["type Alias = int\n", "class Owner:\n    type Alias = int\n"]
+)
+def test_worker_stops_at_a_type_statement_that_rust_did_not_lower(
+    tmp_path: Path, source: str
+) -> None:
+    # The generic visitor would drop the statement without a diagnostic.
+    path = tmp_path / "app.py"
+    payload = _worker_payload(path, _ModuleSourceLease.inline(path, source))
+    payload["rust_refusal"] = "probe cause (line 7)"
+    result = frontend_worker._frontend_lower_module_worker(payload)
+    assert result["ok"] is False
+    assert "probe cause (line 7)" in result["error"]
+
+
 @pytest.mark.parametrize("inline", [False, True])
 def test_worker_success_carries_the_consumed_source_generation(
     tmp_path: Path, inline: bool

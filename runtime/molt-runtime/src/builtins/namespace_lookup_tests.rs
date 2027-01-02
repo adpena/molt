@@ -98,7 +98,13 @@ fn assert_and_clear_exception(_py: &PyToken<'_>, expected: crate::BuiltinExc, me
     ));
     let rendered = obj_from_bits(exception)
         .as_ptr()
-        .map(|ptr| format_exception_with_traceback(_py, ptr))
+        .map(|ptr| {
+            format_exception_with_traceback(
+                _py,
+                ptr,
+                &mut crate::object::ops_sys::PrintedSources::default(),
+            )
+        })
         .unwrap_or_default();
     assert!(
         rendered.contains(message),

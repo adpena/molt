@@ -667,7 +667,8 @@ def test_module_registry_blob_symbol_is_one_name_everywhere() -> None:
     assert f"extern const unsigned char {symbol}[];" in stub
     ready = authority.MODULE_READY_SYMBOL
     assert f"extern unsigned long long {ready}[];" in stub
-    assert f"molt_module_registry_install({symbol}, {ready});" in stub
+    digests = authority.MODULE_SOURCE_DIGESTS_SYMBOL
+    assert f"{symbol}, {ready}, {digests});" in stub
     assert f'"{ready}"' in MOLT_IR_RS.read_text(encoding="utf-8")
     reader = MODULE_TABLE_RS.read_text(encoding="utf-8")
     assert 'pub extern "C" fn molt_module_registry_install' in reader

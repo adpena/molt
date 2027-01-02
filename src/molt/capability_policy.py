@@ -8,9 +8,11 @@ consumer applies the same policy without acquiring ambient authority.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import re
+import stat
 import tempfile
 import tomllib
 from collections.abc import Iterable, Mapping
@@ -24,6 +26,31 @@ CAPABILITY_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 CapabilityInput: TypeAlias = str | list[str] | dict[str, Any]
 
 
+@dataclass(frozen=True, slots=True)
+class CapabilityFile:
+    """The content of a capabilities file that the caller read."""
+
+    text: str
+    json: bool
+
+    def policy(self) -> object:
+        """Each parser raises a ValueError. The recursion limit of this interpreter
+        bounds the depth of a text."""
+        return json.loads(self.text) if self.json else tomllib.loads(self.text)
+
+
+def received_capability_input(text: str) -> CapabilityInput | CapabilityFile:
+    """The `CapabilityInput` that the compiler sends. It names no path."""
+    match json.loads(text):
+        case {"names": list(names)}:
+            return names
+        case {"policy": dict(policy)}:
+            return policy
+        case {"file": {"text": str(content), "json": bool(is_json)}}:
+            return CapabilityFile(content, is_json)
+    raise ValueError("the compiler sent no capability input")
+
+
 @dataclass(frozen=True)
 class CapabilityInputResolution:
     """One immutable parse-and-resolution result for a CLI policy input."""
@@ -34,6 +61,8 @@ class CapabilityInputResolution:
     errors: tuple[str, ...]
     policy: CapabilityPolicy | None
     resolution: CapabilityResolution | None
+    # Set when the host did not let the file be read, so its content is no cause.
+    unread: OSError | None = None
 
 
 @dataclass
@@ -88,6 +117,9 @@ class CapabilityResolution:
     """Immutable effective grants and package attenuation."""
 
     capabilities: tuple[str, ...]
+    # The runtime receives grants only. The build applies what an explicit
+    # denial adds to an absent grant (docs/CAPABILITIES.md).
+    denied: tuple[str, ...]
     profiles: tuple[str, ...]
     effects: tuple[str, ...] | None
     packages: tuple[ResolvedPackagePolicy, ...]
@@ -101,6 +133,7 @@ class CapabilityResolution:
         return {
             "schema": "molt.resolved-capability-grants.v1",
             "capabilities": sorted(self.capabilities),
+            "denied": sorted(self.denied),
             "effects": None if self.effects is None else sorted(self.effects),
             "packages": {
                 package.name: {
@@ -513,6 +546,7 @@ def resolve_capability_policy(policy: CapabilityPolicy) -> CapabilityResolution:
 
     return CapabilityResolution(
         capabilities=tuple(resolved),
+        denied=tuple(deny_expanded),
         profiles=tuple(profiles),
         effects=effective_effects,
         packages=tuple(resolved_packages),
@@ -625,8 +659,29 @@ def allowed_effects_for_package(
     return grant_effects if allowed is None else allowed & grant_effects
 
 
+def _is_capability_file(path: Path, tokens: list[str]) -> bool:
+    """Whether a CLI text is the path of a file, or else a list of names.
+
+    A directory can have the name of a capability. An ``OSError`` of any other
+    kind than "nothing is there" goes to the caller.
+    """
+
+    try:
+        mode = path.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except ValueError:  # A NUL character is in no path.
+        return False
+    except OSError as error:
+        # No host has a file with so long a name, and a list of names can be one.
+        if error.errno == errno.ENAMETOOLONG:
+            return False
+        raise
+    return not (stat.S_ISDIR(mode) and all(map(CAPABILITY_TOKEN_RE.fullmatch, tokens)))
+
+
 def parse_capability_input(
-    value: CapabilityInput | None,
+    value: CapabilityInput | CapabilityFile | None,
 ) -> CapabilityInputResolution:
     """Load and resolve one CLI capability input through this authority."""
 
@@ -641,21 +696,39 @@ def parse_capability_input(
     elif isinstance(value, list):
         source = "config"
         policy_data = {"allow": value}
+    elif isinstance(value, CapabilityFile):
+        source = "file"
+        try:
+            policy_data = value.policy()
+        except (ValueError, RecursionError) as error:
+            return CapabilityInputResolution(
+                None, (), source, (f"{type(error).__name__}: {error}",), None, None
+            )
     elif not value.strip():
         source = "inline"
         policy_data = {"allow": []}
     else:
         path = Path(value)
-        if path.exists():
+        tokens = split_capability_tokens(value)
+        try:
+            names_a_file = _is_capability_file(path, tokens)
+        except OSError as error:
+            return CapabilityInputResolution(
+                None,
+                (),
+                str(path),
+                ("failed to load capabilities file",),
+                None,
+                None,
+                error,
+            )
+        if names_a_file:
             source = str(path)
             try:
-                text = path.read_text(encoding="utf-8")
-                policy_data = (
-                    json.loads(text)
-                    if path.suffix.casefold() == ".json"
-                    else tomllib.loads(text)
-                )
-            except (OSError, json.JSONDecodeError, tomllib.TOMLDecodeError):
+                policy_data = CapabilityFile(
+                    path.read_text(encoding="utf-8"), path.suffix.casefold() == ".json"
+                ).policy()
+            except (OSError, ValueError, RecursionError) as error:
                 return CapabilityInputResolution(
                     None,
                     (),
@@ -663,10 +736,11 @@ def parse_capability_input(
                     ("failed to load capabilities file",),
                     None,
                     None,
+                    error if isinstance(error, OSError) else None,
                 )
         else:
             source = "inline"
-            policy_data = {"allow": split_capability_tokens(value)}
+            policy_data = {"allow": tokens}
 
     policy, parse_errors = parse_capability_policy(policy_data)
     if policy is None:

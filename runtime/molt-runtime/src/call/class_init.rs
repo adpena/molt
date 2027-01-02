@@ -1,16 +1,18 @@
 use crate::BuiltinExc;
 use crate::PyToken;
+use crate::TypeNameForm;
 use crate::builtins::attr::lookup_special_method;
 use crate::builtins::exceptions::{
     exception_layout_kind_for_class, exception_typed_fields_replace_internal,
-    molt_exception_init_attached_body, molt_exceptiongroup_init_attached_body,
     record_memory_error_without_allocation,
 };
 use crate::builtins::native_arguments::{KeywordOnlyCall, NativeKeywords, bind_keyword_only};
+use crate::builtins::type_names::{class_type_name, object_type_name};
 use crate::call::type_policy::{
     InitArgPolicy, callable_matches_runtime_symbol, resolved_callable_identity,
-    resolved_constructor_init_policy, resolved_new_is_default_object_new,
+    resolved_constructor_init_policy,
 };
+use crate::object::class_storage::ClassConstructor;
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::*;
 use molt_obj_model::{ExceptionTypedField, MAX_EXCEPTION_TYPED_FIELDS};
@@ -47,22 +49,14 @@ pub(crate) unsafe fn alloc_published_instance_for_class_with_total_size(
     }
 }
 
+/// A class over a C type makes C objects, whichever constructor asks.
 pub(crate) unsafe fn alloc_instance_for_class(_py: &PyToken<'_>, class_ptr: *mut u8) -> u64 {
-    // A plain class allocation cannot initialize a native-only payload.
-    let class_bits = MoltObject::from_ptr(class_ptr).bits();
-    if crate::builtins::classes::builtin_classes_if_initialized(_py).is_some_and(|classes| {
-        classes.is_poll_adapter_class(class_bits)
-            || classes.is_weak_proxy_class(class_bits)
-            || class_bits == classes.encoding_map
-    }) {
-        let name = crate::builtins::classes::class_tp_name_text(_py, class_bits);
-        return raise_exception::<_>(
-            _py,
-            BuiltinExc::TypeError,
-            &format!("cannot create '{name}' instances"),
-        );
+    unsafe {
+        if crate::object::native_base::makes_c_objects(class_ptr) {
+            return crate::object::native_base::allocate(_py, class_ptr);
+        }
+        alloc_native_instance_for_class(_py, class_ptr)
     }
-    unsafe { alloc_native_instance_for_class(_py, class_ptr) }
 }
 
 /// Native constructors initialize their private payload before exposing the object.
@@ -87,7 +81,7 @@ pub(crate) unsafe fn alloc_instance_for_default_object_new(
     class_ptr: *mut u8,
 ) -> u64 {
     // Every default object allocation, including dataclasses, shares admission.
-    crate::molt_object_new_bound_attached_body(_py, MoltObject::from_ptr(class_ptr).bits())
+    unsafe { crate::builtins::types::allocate_default_object(_py, class_ptr) }
 }
 
 /// Consume and validate an owned `__init__` result.
@@ -101,7 +95,11 @@ pub(crate) unsafe fn consume_init_result(_py: &PyToken<'_>, init_result_bits: u6
     let invalid_type = if call_failed || obj_from_bits(init_result_bits).is_none() {
         None
     } else {
-        Some(type_name(_py, obj_from_bits(init_result_bits)).into_owned())
+        Some(object_type_name(
+            _py,
+            TypeNameForm::TpName200,
+            init_result_bits,
+        ))
     };
     crate::call::discard_owned_call_result(_py, init_result_bits);
     if call_failed {
@@ -152,11 +150,15 @@ pub(crate) unsafe fn resolve_construct_after_init(
 }
 
 #[inline]
-fn reject_builtin_exception_keywords(_py: &PyToken<'_>, class_bits: u64, kw_names: &[u64]) -> bool {
+pub(crate) fn reject_builtin_exception_keywords(
+    _py: &PyToken<'_>,
+    class_bits: u64,
+    kw_names: &[u64],
+) -> bool {
     if kw_names.is_empty() {
         return false;
     }
-    let class_name = class_name_for_error(class_bits);
+    let class_name = class_type_name(_py, TypeNameForm::TpName200, class_bits);
     let msg = format!("{class_name}() takes no keyword arguments");
     let _ = raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);
     true
@@ -220,30 +222,6 @@ pub(crate) fn apply_builtin_exception_keywords(
     false
 }
 
-unsafe fn initialize_builtin_exception_from_positional(
-    _py: &PyToken<'_>,
-    init_bits: u64,
-    inst_bits: u64,
-    pos: &[u64],
-) {
-    let args_ptr = alloc_tuple(_py, pos);
-    if args_ptr.is_null() {
-        return;
-    }
-    let args_bits = MoltObject::from_ptr(args_ptr).bits();
-    if unsafe {
-        callable_matches_runtime_symbol(Some(init_bits), fn_key!(molt_exception_init))
-            || callable_matches_runtime_symbol(Some(init_bits), fn_key!(molt_exception_init_owned))
-    } {
-        let _ = molt_exception_init_attached_body(_py, inst_bits, args_bits);
-    } else {
-        debug_assert!(unsafe {
-            callable_matches_runtime_symbol(Some(init_bits), fn_key!(molt_exceptiongroup_init))
-        });
-        let _ = molt_exceptiongroup_init_attached_body(_py, inst_bits, args_bits);
-    }
-}
-
 /// Construct an exception subclass through one canonical `__new__`/`__init__`
 /// transaction. Both vector/builder calls and fixed-arity runtime calls route
 /// here so the runtime-only `(self, args_tuple)` ABI of the builtin exception
@@ -267,33 +245,74 @@ pub(crate) unsafe fn construct_exception_from_args(
             );
         }
 
-        let new_name_bits = crate::NameId::DunderNew.bits(_py);
-        let new = match class_attr_lookup_raw_mro(_py, class_ptr, new_name_bits) {
-            Ok(value) => value,
-            Err(()) => return MoltObject::none().bits(),
+        let Ok((constructor, new)) = ClassConstructor::sealed(_py, class_ptr)
+            .and_then(|own| Ok((own, own.callable(_py, class_ptr)?)))
+        else {
+            return MoltObject::none().bits();
         };
-        let (inst_bits, initialized_by_default_new) = if let Some(new_bits) = new {
-            let default_new =
-                callable_matches_runtime_symbol(Some(new_bits), fn_key!(molt_exception_new_bound));
-            let result = if default_new {
-                let args_ptr = alloc_tuple(_py, arguments.positional());
-                if args_ptr.is_null() {
-                    return MoltObject::none().bits();
-                }
-                let args_bits = MoltObject::from_ptr(args_ptr).bits();
-                let exc_ptr = alloc_exception_from_class_bits(_py, class_bits, args_bits);
-                dec_ref_bits(_py, args_bits);
-                if exc_ptr.is_null() {
-                    return MoltObject::none().bits();
-                }
-                MoltObject::from_ptr(exc_ptr).bits()
+        let default_new = new
+            .is_none_or(|new| callable_matches_runtime_symbol(Some(new), fn_key!(exception_new)));
+        let inst_bits = if default_new {
+            // The builtin `__new__` and `__init__` are one step for a class
+            // that keeps both. Another `__init__` finds what `__new__` stores.
+            let Ok(builtin_init) = crate::builtins::exceptions::keeps_layout_init(_py, class_ptr)
+            else {
+                return MoltObject::none().bits();
+            };
+            let args_ptr = alloc_tuple(_py, arguments.positional());
+            if args_ptr.is_null() {
+                return MoltObject::none().bits();
+            }
+            let args_bits = MoltObject::from_ptr(args_ptr).bits();
+            let exc_ptr = if builtin_init {
+                alloc_exception_from_class_bits(_py, class_bits, args_bits)
             } else {
-                // `type.__call__` lends its arguments to each constructor
-                // phase; the phase retains its own argument vector.
-                match arguments.constructor_child(Some(class_bits), arguments.positional()) {
-                    Ok(child) => crate::call::bind::call_bind_with_arguments(_py, new_bits, child),
-                    Err(error) => error,
+                match crate::object::class_storage::exception_new_slot(_py, class_ptr) {
+                    Ok(slot) => crate::builtins::exceptions::alloc_exception_by_new(
+                        _py,
+                        slot.expect("an exception class has a builtin exception base"),
+                        class_bits,
+                        args_bits,
+                    ),
+                    Err(()) => std::ptr::null_mut(),
                 }
+            };
+            dec_ref_bits(_py, args_bits);
+            if exc_ptr.is_null() {
+                return MoltObject::none().bits();
+            }
+            let inst_bits = MoltObject::from_ptr(exc_ptr).bits();
+            if builtin_init {
+                if exception_pending(_py) {
+                    dec_ref_bits(_py, inst_bits);
+                    return MoltObject::none().bits();
+                }
+                if let Err(error) = arguments.observe_constructor_keywords() {
+                    dec_ref_bits(_py, inst_bits);
+                    return error;
+                }
+                let view = arguments.constructor_view();
+                if apply_builtin_exception_keywords(
+                    _py,
+                    class_bits,
+                    inst_bits,
+                    view.kw_names,
+                    view.kw_values,
+                ) {
+                    dec_ref_bits(_py, inst_bits);
+                    return MoltObject::none().bits();
+                }
+                return inst_bits;
+            }
+            inst_bits
+        } else {
+            // `type.__call__` lends its arguments to each constructor
+            // phase; the phase retains its own argument vector.
+            let new_bits = new.expect("another constructor was found");
+            let positional = arguments.positional();
+            let result = match arguments.constructor_phase(constructor, class_bits, positional) {
+                Ok(child) => crate::call::bind::call_bind_with_arguments(_py, new_bits, child),
+                Err(error) => error,
             };
             if exception_pending(_py) {
                 dec_ref_bits(_py, result);
@@ -302,19 +321,7 @@ pub(crate) unsafe fn construct_exception_from_args(
             if !isinstance_bits(_py, result, class_bits) {
                 return result;
             }
-            (result, default_new)
-        } else {
-            let args_ptr = alloc_tuple(_py, arguments.positional());
-            if args_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            let args_bits = MoltObject::from_ptr(args_ptr).bits();
-            let exc_ptr = alloc_exception_from_class_bits(_py, class_bits, args_bits);
-            dec_ref_bits(_py, args_bits);
-            if exc_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            (MoltObject::from_ptr(exc_ptr).bits(), true)
+            result
         };
 
         if obj_from_bits(inst_bits).as_ptr().is_none() {
@@ -329,74 +336,35 @@ pub(crate) unsafe fn construct_exception_from_args(
                     return MoltObject::none().bits();
                 }
             };
-        let tuple_init =
-            callable_matches_runtime_symbol(Some(init_bits), fn_key!(molt_exception_init))
-                || callable_matches_runtime_symbol(
-                    Some(init_bits),
-                    fn_key!(molt_exception_init_owned),
-                )
-                || callable_matches_runtime_symbol(
-                    Some(init_bits),
-                    fn_key!(molt_exceptiongroup_init),
-                );
-        if tuple_init && initialized_by_default_new {
-            if let Err(error) = arguments.observe_constructor_keywords() {
-                dec_ref_bits(_py, init_bits);
-                dec_ref_bits(_py, inst_bits);
-                return error;
-            }
-            let view = arguments.constructor_view();
-            let (kw_names, kw_values) = (view.kw_names, view.kw_values);
-            let failed =
-                apply_builtin_exception_keywords(_py, class_bits, inst_bits, kw_names, kw_values);
-            // The lookup returns an owned descriptor result.  For
-            // builtin exception roots this is a bound method that owns `self`;
-            // retaining it keeps every constructed exception (and its args
-            // graph) alive after local rebinding.
-            dec_ref_bits(_py, init_bits);
-            if failed {
-                dec_ref_bits(_py, inst_bits);
-                return MoltObject::none().bits();
-            }
-            return inst_bits;
-        }
-        if tuple_init {
-            initialize_builtin_exception_from_positional(
-                _py,
-                init_bits,
-                inst_bits,
-                arguments.positional(),
-            );
-            if let Err(error) = arguments.observe_constructor_keywords() {
-                dec_ref_bits(_py, init_bits);
-                dec_ref_bits(_py, inst_bits);
-                return error;
-            }
-            let view = arguments.constructor_view();
-            let (kw_names, kw_values) = (view.kw_names, view.kw_values);
-            let failed = exception_pending(_py)
-                || apply_builtin_exception_keywords(
-                    _py,
-                    type_of_bits(_py, inst_bits),
-                    inst_bits,
-                    kw_names,
-                    kw_values,
-                );
-            dec_ref_bits(_py, init_bits);
-            if failed {
-                dec_ref_bits(_py, inst_bits);
-                return MoltObject::none().bits();
-            }
-        } else {
-            let init_result = match arguments.constructor_child(None, arguments.positional()) {
-                Ok(child) => crate::call::bind::call_bind_with_arguments(_py, init_bits, child),
-                Err(error) => error,
-            };
-            dec_ref_bits(_py, init_bits);
-            return resolve_construct_after_init(_py, inst_bits, init_result);
-        }
-        inst_bits
+        let init_result = match arguments.constructor_child(None, arguments.positional()) {
+            Ok(child) => crate::call::bind::call_bind_with_arguments(_py, init_bits, child),
+            Err(error) => error,
+        };
+        dec_ref_bits(_py, init_bits);
+        resolve_construct_after_init(_py, inst_bits, init_result)
     }
+}
+
+/// A call of the class of `None`, `NotImplemented` or `Ellipsis`.
+pub(crate) fn singleton_call(py: &PyToken<'_>, class: u64, has_arguments: bool) -> Option<u64> {
+    let builtins = builtin_classes(py);
+    let (name, value) = if class == builtins.none_type {
+        ("NoneType", MoltObject::none().bits())
+    } else if class == builtins.not_implemented_type {
+        ("NotImplementedType", not_implemented_bits(py))
+    } else if class == builtins.ellipsis_type {
+        ("EllipsisType", ellipsis_bits(py))
+    } else {
+        return None;
+    };
+    if has_arguments {
+        return Some(raise_exception(
+            py,
+            BuiltinExc::TypeError,
+            &format!("{name} takes no arguments"),
+        ));
+    }
+    Some(value)
 }
 
 pub(crate) unsafe fn call_class_init_with_args(
@@ -407,35 +375,8 @@ pub(crate) unsafe fn call_class_init_with_args(
     unsafe {
         let class_bits = MoltObject::from_ptr(class_ptr).bits();
         let builtins = builtin_classes(_py);
-        if class_bits == builtins.none_type {
-            if !args.is_empty() {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "NoneType takes no arguments",
-                );
-            }
-            return MoltObject::none().bits();
-        }
-        if class_bits == builtins.not_implemented_type {
-            if !args.is_empty() {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "NotImplementedType takes no arguments",
-                );
-            }
-            return not_implemented_bits(_py);
-        }
-        if class_bits == builtins.ellipsis_type {
-            if !args.is_empty() {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "ellipsis takes no arguments",
-                );
-            }
-            return ellipsis_bits(_py);
+        if let Some(result) = singleton_call(_py, class_bits, !args.is_empty()) {
+            return result;
         }
         if class_bits == builtins.reference_type {
             return crate::builtins::weakref_type::new_from_positional(_py, class_bits, args);
@@ -506,10 +447,11 @@ pub(crate) unsafe fn construct_regular_class(
             inc_ref_bits(py, *source);
             return *source;
         }
-        let new_name = crate::NameId::DunderNew.bits(py);
-        let new = match class_attr_lookup_raw_mro(py, class, new_name) {
-            Ok(value) => value,
-            Err(()) => return MoltObject::none().bits(),
+        let Ok(constructor) = ClassConstructor::sealed(py, class) else {
+            return MoltObject::none().bits();
+        };
+        let Ok(new) = constructor.callable(py, class) else {
+            return MoltObject::none().bits();
         };
         let _new_owner = new.and_then(|bits| {
             obj_from_bits(bits).as_ptr().map(|ptr| {
@@ -518,28 +460,29 @@ pub(crate) unsafe fn construct_regular_class(
             })
         });
         let instance = match new {
-            Some(new) if !resolved_new_is_default_object_new(Some(new)) => {
-                match arguments.constructor_child(Some(class_bits), arguments.positional()) {
+            Some(new) => {
+                match arguments.constructor_phase(constructor, class_bits, arguments.positional()) {
                     Ok(child) => crate::call::bind::call_bind_with_arguments(py, new, child),
                     Err(error) => error,
                 }
             }
-            _ => {
+            None => {
                 let init_name = crate::NameId::DunderInit.bits(py);
                 let init = match class_attr_lookup_raw_mro(py, class, init_name) {
                     Ok(value) => value,
                     Err(()) => return MoltObject::none().bits(),
                 };
-                if resolved_constructor_init_policy(
-                    resolved_callable_identity(new),
-                    resolved_callable_identity(init),
-                ) == InitArgPolicy::RejectConstructorArgs
+                if resolved_constructor_init_policy(constructor, resolved_callable_identity(init))
+                    == InitArgPolicy::RejectConstructorArgs
                     && (!arguments.positional().is_empty() || arguments.keyword_count() != 0)
                 {
                     return raise_exception::<_>(
                         py,
                         BuiltinExc::TypeError,
-                        &format!("{}() takes no arguments", class_name_for_error(class_bits)),
+                        &format!(
+                            "{}() takes no arguments",
+                            class_type_name(py, TypeNameForm::TpName200, class_bits)
+                        ),
                     );
                 }
                 alloc_instance_for_default_object_new(py, class)
@@ -560,19 +503,24 @@ pub(crate) unsafe fn initialize_constructed_regular_instance(
 ) -> u64 {
     unsafe {
         let class_bits = MoltObject::from_ptr(class).bits();
-        let new_name = crate::NameId::DunderNew.bits(py);
         let init_name = crate::NameId::DunderInit.bits(py);
         if exception_pending(py) {
             crate::call::discard_owned_call_result(py, instance);
             return MoltObject::none().bits();
         }
-        let actual_bits = type_of_bits(py, instance);
-        if !crate::object::class_layout::is_real_subtype(py, actual_bits, class_bits) {
-            return instance;
-        }
+        // A C object has no class word: its live `ob_type` names the class.
+        let Ok(actual_bits) = crate::object::class_layout::real_type_bits(py, instance) else {
+            crate::cpython_abi_hooks::propagate_native_failure(py, "constructed instance type");
+            dec_ref_bits(py, instance);
+            return MoltObject::none().bits();
+        };
         let actual = obj_from_bits(actual_bits)
             .as_ptr()
             .expect("instance type is a class");
+        let _actual_owner = crate::PtrDropGuard::new(py, actual);
+        if !crate::object::class_layout::is_real_subtype(py, actual_bits, class_bits) {
+            return instance;
+        }
         let raw_init = match class_attr_lookup_raw_mro(py, actual, init_name) {
             Ok(value) => value,
             Err(()) => {
@@ -629,17 +577,7 @@ pub(crate) unsafe fn initialize_constructed_regular_instance(
             };
             return resolve_construct_after_init(py, instance, result);
         }
-        let actual_new = match class_attr_lookup_raw_mro(py, actual, new_name) {
-            Ok(value) => value,
-            Err(()) => {
-                dec_ref_bits(py, instance);
-                return MoltObject::none().bits();
-            }
-        };
-        match resolved_constructor_init_policy(
-            resolved_callable_identity(actual_new),
-            init_identity,
-        ) {
+        match resolved_constructor_init_policy(ClassConstructor::of(actual), init_identity) {
             InitArgPolicy::RejectConstructorArgs
                 if !arguments.positional().is_empty() || arguments.keyword_count() != 0 =>
             {
@@ -647,7 +585,10 @@ pub(crate) unsafe fn initialize_constructed_regular_instance(
                 return raise_exception::<_>(
                     py,
                     BuiltinExc::TypeError,
-                    &format!("{}() takes no arguments", class_name_for_error(actual_bits)),
+                    &format!(
+                        "{}() takes no arguments",
+                        class_type_name(py, TypeNameForm::TpName200, actual_bits)
+                    ),
                 );
             }
             InitArgPolicy::RejectConstructorArgs | InitArgPolicy::SkipObjectInit => {
@@ -695,7 +636,7 @@ pub(crate) fn raise_not_callable(_py: &PyToken<'_>, obj: MoltObject) -> u64 {
         eprintln!(
             "molt not_callable bits=0x{:x} type={} ptr={} none={} bool={:?} int={:?} float={:?}",
             obj.bits(),
-            type_name(_py, obj),
+            object_type_name(_py, TypeNameForm::TpName, obj.bits()),
             obj.as_ptr().is_some(),
             obj.is_none(),
             obj.as_bool(),
@@ -703,7 +644,10 @@ pub(crate) fn raise_not_callable(_py: &PyToken<'_>, obj: MoltObject) -> u64 {
             obj.as_float(),
         );
     }
-    let msg = format!("'{}' object is not callable", type_name(_py, obj));
+    let msg = format!(
+        "'{}' object is not callable",
+        object_type_name(_py, TypeNameForm::TpName200, obj.bits())
+    );
     raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
 }
 
@@ -734,7 +678,8 @@ pub(crate) unsafe fn call_builtin_type_if_needed(
                 if args.len() == 1 {
                     return Some(crate::molt_bool_builtin_attached_body(_py, args[0]));
                 }
-                let msg = format!("bool expected at most 1 argument, got {}", args.len());
+                let msg = molt_obj_model::argument_diagnostics::ArgumentDiagnostics::named("bool")
+                    .positional_range(0, 1, args.len());
                 return Some(raise_exception::<_>(_py, BuiltinExc::TypeError, &msg));
             }
             return Some(call_class_init_with_args(_py, call_ptr, args));

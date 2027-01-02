@@ -1,3 +1,4 @@
+use super::diagnostic::{SyntaxLocation, SyntaxOverride};
 use super::*;
 use crate::backend_process::syntax_facts::text_key;
 use sha2::{Digest, Sha256};
@@ -45,7 +46,6 @@ fn unsealed(name: &str) -> SourceBinding {
             context: Some(name.into()),
             canonical_imports: true,
             native_class_preparation: false,
-            normal_none_intrinsics: molt_python_identity::Bits::EMPTY,
         },
     }
 }
@@ -64,7 +64,7 @@ fn repeated_source_admission_requires_the_same_view_and_analysis() {
     let path = cwd.join("app.py");
     fs::write(&path, "def keep():\n    return 1\n").unwrap();
     let target = TargetMinor::Py315;
-    let plan = SearchPlan::new(vec![cwd.clone()]);
+    let plan = SearchPlan::of_program([cwd.clone()]);
     for change in [
         Change::None,
         Change::Filename,
@@ -133,7 +133,7 @@ fn image_admits_sources_without_graph_revisions() {
     let entry = cwd.join("app.py");
     fs::write(&entry, "import dep\n").unwrap();
     fs::write(cwd.join("dep.py"), "def f():\n    return 42\n").unwrap();
-    let plan = SearchPlan::new(vec![cwd.clone()]);
+    let plan = SearchPlan::of_program([cwd.clone()]);
     let target = TargetMinor::Py315;
     let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
     let mut session = OwnerSession::default();
@@ -173,10 +173,10 @@ fn image_admits_sources_without_graph_revisions() {
                 search.load("late", Use::Import(app.id)),
                 Load::Absent
             ));
-            search.unchanged()?;
+            search.unchanged(None)?;
             fs::write(cwd.join("late.py"), "pass\n").unwrap();
             assert_eq!(
-                search.unchanged().unwrap_err(),
+                search.unchanged(None).unwrap_err(),
                 "filesystem provider changed during build: late"
             );
             Ok(())
@@ -185,6 +185,176 @@ fn image_admits_sources_without_graph_revisions() {
     .unwrap();
     assert_eq!(session.revisions.parses, 2);
     assert!(session.revisions.slots.is_empty());
+}
+
+/// A host path in a library module gives each checkout its own library.
+#[test]
+fn a_toolchain_module_reports_one_path_in_each_checkout() {
+    for checkout in ["/work/a", "/work/b"] {
+        let package = Path::new(checkout).join("src/molt");
+        let (stdlib, lib) = (package.join("stdlib"), Path::new(checkout).join("Lib"));
+        let paths = |package| ToolchainPaths {
+            stdlib: Some(&stdlib),
+            upstream: Some(&lib),
+            package: Some(package),
+        };
+        let logical = |path: PathBuf| paths("molt").logical(&path);
+        let reported = |path: &str| Some(PathBuf::from(path));
+        assert_eq!(
+            logical(lib.join("json/__init__.py")),
+            reported("/__molt__/stdlib/json/__init__.py")
+        );
+        assert_eq!(
+            logical(stdlib.join("_intrinsics.py")),
+            reported("/__molt__/stdlib/_intrinsics.py")
+        );
+        assert_eq!(
+            logical(package.join("gpu/__init__.py")),
+            reported("/__molt__/gpu/__init__.py")
+        );
+        assert_eq!(logical(Path::new(checkout).join("app.py")), None);
+        // The directory above the SDK is the toolchain only by its name.
+        assert_eq!(paths("other").logical(&package.join("app.py")), None);
+    }
+}
+
+/// What an image read, with the record of its toolchain step, is what its own
+/// record holds. Each input that changes the program must then be a miss.
+#[cfg(unix)]
+#[test]
+fn the_record_of_an_image_misses_each_changed_input() {
+    use image::ImageSearch;
+    use molt_build_record::reader::{Verdict, check, stat_token};
+    use molt_build_record::schema_generated::{
+        BuildRecord, MissKind, NO_PATH, PathNode, ProductRow, SCHEMA_DIGEST,
+    };
+    use molt_build_record::writer::{Product, Reads, RecordName};
+    use molt_discovery::flow::solve::{Load, Sources, Use};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(scratch.path()).unwrap();
+    let cwd = root.join("project");
+    fs::create_dir(&cwd).unwrap();
+    let (entry, dep) = (cwd.join("app.py"), cwd.join("dep.py"));
+    fs::write(&entry, "import dep\n").unwrap();
+    fs::write(&dep, "value = 1\n").unwrap();
+
+    // The step published a compiler.
+    let compiler = root.join("compiler");
+    fs::write(&compiler, "old").unwrap();
+    let mut paths: Vec<PathNode> = Vec::new();
+    for name in compiler.to_str().unwrap().split('/') {
+        paths.push(PathNode {
+            parent: paths.len().checked_sub(1).map_or(NO_PATH, |at| at as u32),
+            name: name.as_bytes().to_vec().into(),
+        });
+    }
+    let step = RecordName {
+        record_path: root.join("step.record"),
+        key: [1; 32],
+    };
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos() as i64;
+    let (output, output_token) = (paths.len() as u32 - 1, stat_token(&compiler).unwrap());
+    let published = BuildRecord {
+        schema_digest: SCHEMA_DIGEST.into(),
+        key: step.key.into(),
+        paths,
+        output,
+        output_token: output_token.clone(),
+        consumer: output,
+        products: vec![ProductRow {
+            path: output,
+            token: output_token,
+        }],
+        files: Vec::new(),
+        directories: Vec::new(),
+        probes: Vec::new(),
+        listings: Vec::new(),
+        use_stamp: None,
+        maintained_at_ns: now,
+        result_json: None,
+        warnings: Vec::new(),
+        late_tir: None,
+    };
+    fs::write(&step.record_path, rmp_serde::to_vec(&published).unwrap()).unwrap();
+
+    let mut plan = SearchPlan::of_program([cwd.clone()]);
+    plan.find_extensions(vec![".abi3.so".into(), ".so".into()]);
+    let target = TargetMinor::Py315;
+    let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
+    let mut reads = Reads::default();
+    with_sources(
+        &mut OwnerSession::default(),
+        &mut resolver,
+        DiscoveryRequest {
+            plan: &plan,
+            entries: vec![DiscoveryEntry::File(entry.clone())],
+            support: SupportRoots::default(),
+            target,
+            platform: None,
+            prior: None,
+            fixed: &BTreeMap::new(),
+            admission: &SourceAdmissionPolicy::default(),
+            sdk_sources: SdkSources::Checkout(None),
+            plan_lowering: true,
+            diagnostic_authority: [0; 32],
+        },
+        |name, _, _| Ok(Some(unsealed(name))),
+        |_| panic!("valid sources"),
+        |mut search: SourceSearch<'_, _, image::ImageInput>, roots| {
+            let Load::Source(app) = search.load(&roots.entry_names[0], Use::Root) else {
+                panic!("missing entry");
+            };
+            for name in ["dep", "late"] {
+                search.load(name, Use::Import(app.id));
+            }
+            search.unchanged(Some(&mut reads))?;
+            Ok(())
+        },
+    )
+    .unwrap();
+    reads.step(Some(step));
+
+    let program = root.join("program");
+    fs::write(&program, "program").unwrap();
+    let product = Product::new(program.clone(), stat_token(&program));
+    let (record, key) = (root.join("record"), [2; 32]);
+    let report = molt_build_record::report::built(Some(&program), None, &[], &()).unwrap();
+    let warnings = ["app.py:1: a warning".to_owned()];
+    let held = reads.encode(&key, &cwd, &[product], Some(report), &warnings);
+    let held = held.unwrap();
+    fs::write(&record, held).unwrap();
+    let miss = || match check(&record, &key, &cwd) {
+        Verdict::Hit(hit) => {
+            assert_eq!(hit.consumer, program);
+            assert!(hit.result_json.is_some());
+            assert_eq!(hit.warnings, warnings);
+            None
+        }
+        Verdict::Miss(miss) => Some((miss.kind, miss.path.unwrap())),
+    };
+    assert_eq!(miss(), None);
+    for (path, held, kind) in [
+        (&dep, Some("value = 1\n"), MissKind::FileChanged),
+        (&entry, Some("import dep\n"), MissKind::FileChanged),
+        (&cwd.join("late.py"), None, MissKind::LookupChanged),
+        (&cwd.join("dep/__init__.py"), None, MissKind::LookupChanged),
+        (&cwd.join("dep.so"), None, MissKind::LookupChanged),
+    ] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "value = 2\n").unwrap();
+        let (found, at) = miss().expect("a changed input");
+        assert_eq!(found, kind, "{}", path.display());
+        assert!(path.starts_with(&at), "{}", at.display());
+        match held {
+            Some(content) => fs::write(path, content).unwrap(),
+            None if path.parent() == Some(&cwd) => fs::remove_file(path).unwrap(),
+            None => fs::remove_dir_all(path.parent().unwrap()).unwrap(),
+        }
+        assert_eq!(miss(), None, "{}", path.display());
+    }
+    fs::write(&compiler, "new").unwrap();
+    assert_eq!(miss(), Some((MissKind::FileChanged, compiler)));
 }
 
 #[test]
@@ -196,7 +366,7 @@ fn excluded_sources_stay_unopened_and_keep_their_provider_fence() {
     fs::write(vendor.join("dep.py"), "def invalid(\n").unwrap();
     let entry = cwd.join("app.py");
     fs::write(&entry, "import dep\n").unwrap();
-    let plan = SearchPlan::new(vec![cwd.clone(), vendor.clone()]);
+    let plan = SearchPlan::of_program([cwd.clone(), vendor.clone()]);
     let target = TargetMinor::Py315;
     let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
     let mut session = OwnerSession::default();
@@ -274,7 +444,7 @@ fn profile_roots_and_reached_spawn_share_the_execution_graph() {
     let target = TargetMinor::Py315;
     let mut session = OwnerSession::default();
     let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
-    let plan = SearchPlan::new(vec![cwd.clone()]);
+    let plan = SearchPlan::of_program([cwd.clone()]);
     let name = |name| ModuleName::new_static(name).unwrap();
     let explicit = [name("included.child")];
     let core = [name("foundation")];
@@ -478,7 +648,7 @@ fn assert_refused_package_blocks_child(entry_text: &str, plan_lowering: bool) {
             resolver,
             DiscoveryRequest {
                 support: SupportRoots::default(),
-                plan: &SearchPlan::new(vec![cwd.clone()]),
+                plan: &SearchPlan::of_program([cwd.clone()]),
                 entries: vec![DiscoveryEntry::File(entry.clone())],
                 target,
                 platform: None,
@@ -693,7 +863,7 @@ fn assert_entry_diagnostic(change: DiagnosticChange) {
         &mut resolver,
         DiscoveryRequest {
             support: SupportRoots::default(),
-            plan: &SearchPlan::new(vec![original]),
+            plan: &SearchPlan::of_program([original]),
             entries: vec![DiscoveryEntry::File(selector.clone())],
             target,
             platform: None,
@@ -795,7 +965,7 @@ fn module_entry_refuses_its_parent_before_admitting_the_child() {
     let target = TargetMinor::Py315;
     let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
     let mut session = OwnerSession::default();
-    let plan = SearchPlan::new(vec![cwd]);
+    let plan = SearchPlan::of_program([cwd]);
     for child_present in [false, true] {
         if child_present {
             fs::write(&child, "def f():\npass\n").unwrap();
@@ -862,7 +1032,7 @@ fn unavailable_codec_feeds_captured_bytes_to_the_normal_parser() {
     let target = TargetMinor::Py315;
     let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
     let mut session = OwnerSession::default();
-    let plan = SearchPlan::new(vec![cwd]);
+    let plan = SearchPlan::of_program([cwd]);
     let discover_entry =
         |session: &mut OwnerSession,
          resolver: &mut FilesystemResolver,
@@ -969,7 +1139,7 @@ fn publication_keeps_the_accepted_graph_after_a_shadow_change() {
     let new = high.join("provider.py");
     fs::write(&entry, "import provider\n").unwrap();
     fs::write(&old, "value = 1\n").unwrap();
-    let plan = SearchPlan::new(vec![high, low]);
+    let plan = SearchPlan::of_program([high, low]);
     let target = TargetMinor::Py315;
     let stage = |session: &mut OwnerSession, operation| {
         session
@@ -1076,7 +1246,7 @@ fn selected_file_is_rechecked_under_publication_custody() {
     fs::write(&replacement, "value = 2\n").unwrap();
     link_directory(&cwd, alias, original_root);
 
-    let plan = SearchPlan::new(vec![cwd.clone()]);
+    let plan = SearchPlan::of_program([cwd.clone()]);
     let stage = |session: &mut OwnerSession, operation| {
         session
             .stage_filesystem_revision(
@@ -1147,8 +1317,9 @@ fn module_entry_admission_and_publication_share_the_import_resolver() {
     .unwrap();
     let main = source.join("__main__.py");
     fs::write(&init, "value = 1\n").unwrap();
-    let mut plan = SearchPlan::new(vec![cwd.clone()]);
-    plan.alias_package("logical.vendor", source).unwrap();
+    let mut plan = SearchPlan::of_program([cwd.clone()]);
+    plan.alias_package("logical.vendor", SearchRoot::program(source))
+        .unwrap();
     let target = TargetMinor::Py315;
     let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
     let mut session = OwnerSession::default();
@@ -1242,7 +1413,7 @@ fn a_root_owns_source_admission_and_reuses_syntax_across_byte_generations() {
             resolver,
             DiscoveryRequest {
                 support: SupportRoots::default(),
-                plan: &SearchPlan::new(vec![cwd.clone()]),
+                plan: &SearchPlan::of_program([cwd.clone()]),
                 entries: vec![DiscoveryEntry::File(entry.clone())],
                 target,
                 platform: None,
@@ -1404,7 +1575,7 @@ fn initializer_import_depth_does_not_restart_program_settlement() {
             resolver,
             DiscoveryRequest {
                 support: SupportRoots::default(),
-                plan: &SearchPlan::new(vec![cwd.clone()]),
+                plan: &SearchPlan::of_program([cwd.clone()]),
                 entries: vec![DiscoveryEntry::File(entry.clone())],
                 target,
                 platform: None,
@@ -1480,15 +1651,12 @@ fn selected_sdk_package_keeps_one_root_and_validates_only_that_scope() {
     fs::write(tools.join("library/__init__.py"), "pass\n").unwrap();
     fs::write(tools.join("library/member.py"), "pass\n").unwrap();
     fs::write(tools.join("startup.py"), "pass\n").unwrap();
-    let mut plan = SearchPlan::new(vec![
-        project.clone(),
-        tools.clone(),
-        legacy.clone(),
-        sdk.clone(),
-    ]);
+    let mut plan =
+        SearchPlan::of_program([project.clone(), tools.clone(), legacy.clone(), sdk.clone()]);
     let policy = wire::ProgramSdkSearch {
         stdlib_modules: vec!["sealed".into()],
         extension_modules: vec!["optional".into()],
+        extension_suffixes: Vec::new(),
         toolchain_package: "distribution".into(),
         guest_sources: vec!["distribution.public".into(), "library".into()],
         regression_package: "suite".into(),
@@ -1527,14 +1695,15 @@ fn selected_sdk_package_keeps_one_root_and_validates_only_that_scope() {
     let provider = sdk.join("optional.py");
     fs::write(&optional, "pass\n").unwrap();
     let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
-    let source = |file| FilesystemProvider::Source {
+    let source = |file, owner| FilesystemProvider::Source {
         file,
         is_package: false,
+        owner,
     };
     let site = resolver.search_plan(&installed);
     assert_eq!(
         site.resolve("startup").unwrap(),
-        source(tools.join("startup.py"))
+        source(tools.join("startup.py"), RootOwner::Program)
     );
     assert_eq!(
         site.resolve("distribution.private").unwrap(),
@@ -1551,18 +1720,19 @@ fn selected_sdk_package_keeps_one_root_and_validates_only_that_scope() {
     );
     assert_eq!(
         search.resolve("library.member").unwrap(),
-        source(tools.join("library/member.py"))
+        source(tools.join("library/member.py"), RootOwner::Toolchain)
     );
     assert_eq!(
         search.resolve("distribution").unwrap(),
         FilesystemProvider::Source {
             file: package.join("__init__.py"),
-            is_package: true
+            is_package: true,
+            owner: RootOwner::Toolchain,
         }
     );
     assert_eq!(
         search.resolve("distribution.public").unwrap(),
-        source(package.join("public.py"))
+        source(package.join("public.py"), RootOwner::Toolchain)
     );
     assert_eq!(
         search.resolve("distribution.private").unwrap(),
@@ -1570,7 +1740,7 @@ fn selected_sdk_package_keeps_one_root_and_validates_only_that_scope() {
     );
     assert_eq!(
         search.resolve("optional").unwrap(),
-        source(optional.clone())
+        source(optional.clone(), RootOwner::Program)
     );
     fs::write(&provider, "pass\n").unwrap();
     resolver
@@ -1578,7 +1748,7 @@ fn selected_sdk_package_keeps_one_root_and_validates_only_that_scope() {
         .unwrap();
     assert_eq!(
         resolver.search_plan(&plan).resolve("optional").unwrap(),
-        source(provider.clone())
+        source(provider.clone(), RootOwner::Toolchain)
     );
     fs::remove_file(&provider).unwrap();
     resolver
@@ -1586,7 +1756,7 @@ fn selected_sdk_package_keeps_one_root_and_validates_only_that_scope() {
         .unwrap();
     assert_eq!(
         resolver.search_plan(&plan).resolve("optional").unwrap(),
-        source(optional)
+        source(optional, RootOwner::Program)
     );
     let mut session = OwnerSession::default();
     let expected: [u8; 32] = Sha256::digest(b"value = 17\n").into();
@@ -1594,7 +1764,7 @@ fn selected_sdk_package_keeps_one_root_and_validates_only_that_scope() {
         (
             "process_bridge".into(),
             FixedProvider::NativeArtifact {
-                digest: Some([1; 32]),
+                body: NativeBody::Artifact([1; 32]),
                 runtime_imports: Arc::from([module_name("process_support").unwrap()]),
             },
         ),
@@ -1802,7 +1972,7 @@ fn indexed_members_follow_the_selected_package_and_respect_startup_precedence() 
         root: 0,
         release: inventory(target.minor()).unwrap().0.into(),
     };
-    let mut plan = SearchPlan::new(vec![app.clone()]);
+    let mut plan = SearchPlan::of_program([app.clone()]);
     UpstreamStdlib::from_input(&roots, &declaration, &["abc".into()], target, &mut plan).unwrap();
     let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
     let search = resolver.search_plan(&plan);
@@ -1811,6 +1981,7 @@ fn indexed_members_follow_the_selected_package_and_respect_startup_precedence() 
         FilesystemProvider::Source {
             file: app.join("email/__init__.py"),
             is_package: true,
+            owner: RootOwner::Program,
         }
     );
     assert_eq!(
@@ -1822,6 +1993,7 @@ fn indexed_members_follow_the_selected_package_and_respect_startup_precedence() 
         FilesystemProvider::Source {
             file: lib.join("abc.py"),
             is_package: false,
+            owner: RootOwner::Toolchain,
         }
     );
     assert_eq!(
@@ -1857,7 +2029,7 @@ fn guarded_import_reopens_when_a_binding_or_provider_changes() {
             resolver,
             DiscoveryRequest {
                 support: SupportRoots::default(),
-                plan: &SearchPlan::new(vec![cwd.clone()]),
+                plan: &SearchPlan::of_program([cwd.clone()]),
                 entries: vec![DiscoveryEntry::File(entry.clone())],
                 target,
                 platform: None,
@@ -2067,7 +2239,7 @@ fn initializer_selection_preserves_entry_and_reached_writers() {
         &mut resolver,
         DiscoveryRequest {
             support: SupportRoots::default(),
-            plan: &SearchPlan::new(vec![cwd.clone()]),
+            plan: &SearchPlan::of_program([cwd.clone()]),
             entries: vec![DiscoveryEntry::File(entry.clone())],
             target,
             platform: None,
@@ -3101,7 +3273,7 @@ fn a_source_metaclass_reaches_only_what_creation_uses() {
             &mut FilesystemResolver::new(&cwd, target).unwrap(),
             DiscoveryRequest {
                 support: SupportRoots::default(),
-                plan: &SearchPlan::new(vec![cwd.clone()]),
+                plan: &SearchPlan::of_program([cwd.clone()]),
                 entries: vec![DiscoveryEntry::File(entry)],
                 target,
                 platform: None,

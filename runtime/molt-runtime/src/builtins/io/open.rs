@@ -1,151 +1,186 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::runtime_flags::{self, RuntimeFlag};
+use molt_runtime_core::OwnedRuntimeValue;
+#[cfg(not(windows))]
+use std::io::IsTerminal;
 
-struct FileMode {
-    options: OpenOptions,
+/// What one open asks of its file.
+#[derive(Clone, Copy, Default)]
+struct Access {
     readable: bool,
     writable: bool,
     append: bool,
     create: bool,
     truncate: bool,
     create_new: bool,
-    text: bool,
 }
 
-fn parse_file_mode(mode: &str) -> Result<FileMode, String> {
-    let mut kind: Option<char> = None;
-    let mut kind_dup = false;
-    let mut read = false;
-    let mut write = false;
-    let mut append = false;
-    let mut truncate = false;
-    let mut create = false;
-    let mut create_new = false;
-    let mut saw_plus = 0usize;
-    let mut saw_text = false;
-    let mut saw_binary = false;
+const ONE_KIND: &str =
+    "Must have exactly one of create/read/write/append mode and at most one plus";
 
-    for ch in mode.chars() {
-        match ch {
+impl Access {
+    /// Add one of the letters `r`, `w`, `a` and `x`.
+    fn select(&mut self, letter: char) {
+        match letter {
+            'r' => self.readable = true,
+            'w' => self.truncate = true,
+            'a' => self.append = true,
+            _ => self.create_new = true,
+        }
+        if letter != 'r' {
+            self.writable = true;
+            self.create = true;
+        }
+    }
+
+    fn update(&mut self) {
+        self.readable = true;
+        self.writable = true;
+    }
+
+    fn options(self) -> OpenOptions {
+        let mut options = OpenOptions::new();
+        options
+            .read(self.readable)
+            .write(self.writable)
+            .append(self.append)
+            .truncate(self.truncate)
+            .create(self.create)
+            .create_new(self.create_new);
+        options
+    }
+
+    /// The flags that an opener gets.
+    fn flags(self) -> i32 {
+        let mut flags = match (self.readable, self.writable) {
+            (true, false) => libc::O_RDONLY,
+            (false, true) => libc::O_WRONLY,
+            _ => libc::O_RDWR,
+        };
+        for (asked, flag) in [
+            (self.append, libc::O_APPEND),
+            (self.create, libc::O_CREAT),
+            (self.truncate, libc::O_TRUNC),
+            (self.create_new, libc::O_EXCL),
+        ] {
+            if asked {
+                flags |= flag;
+            }
+        }
+        #[cfg(unix)]
+        {
+            flags |= libc::O_CLOEXEC;
+        }
+        #[cfg(windows)]
+        {
+            flags |= libc::O_BINARY | libc::O_NOINHERIT;
+        }
+        flags
+    }
+
+    fn operation(self) -> crate::OperationId {
+        match (self.readable, self.writable) {
+            (true, true) => crate::OperationId::IoOpenReadwrite,
+            (true, false) => crate::OperationId::IoOpenRead,
+            _ => crate::OperationId::IoOpenWrite,
+        }
+    }
+}
+
+/// The mode of `open`, and whether it asks for a text stream.
+fn parse_open_mode(mode: &str) -> Result<(Access, bool), String> {
+    let invalid = || Err(format!("invalid mode: '{mode}'"));
+    let mut access = Access::default();
+    let mut kinds = 0;
+    let [mut text, mut binary] = [false; 2];
+    for (index, letter) in mode.char_indices() {
+        match letter {
             'r' | 'w' | 'a' | 'x' => {
-                if let Some(prev) = kind {
-                    if prev == ch {
-                        kind_dup = true;
-                    } else {
-                        return Err(
-                            "must have exactly one of create/read/write/append mode".to_string()
-                        );
-                    }
-                } else {
-                    kind = Some(ch);
+                access.select(letter);
+                kinds += 1;
+            }
+            '+' => access.update(),
+            't' => text = true,
+            'b' => binary = true,
+            _ => return invalid(),
+        }
+        if mode[index + letter.len_utf8()..].contains(letter) {
+            return invalid();
+        }
+    }
+    if text && binary {
+        return Err("can't have text and binary mode at once".to_owned());
+    }
+    match kinds {
+        0 => Err(ONE_KIND.to_owned()),
+        1 => Ok((access, !binary)),
+        _ => Err("must have exactly one of create/read/write/append mode".to_owned()),
+    }
+}
+
+/// The mode of `FileIO.__init__`. Each run adds to what the stream can do, and
+/// a refused mode keeps the letters before the error (Modules/_io/fileio.c).
+fn parse_file_mode(handle: &mut MoltFileHandle, mode: &str) -> Result<Access, String> {
+    let mut access = Access::default();
+    let [mut kind, mut plus] = [false; 2];
+    for letter in mode.chars() {
+        match letter {
+            'r' | 'w' | 'a' | 'x' => {
+                if std::mem::replace(&mut kind, true) {
+                    return Err(ONE_KIND.to_owned());
                 }
-                match ch {
-                    'r' => read = true,
-                    'w' => {
-                        write = true;
-                        truncate = true;
-                        create = true;
-                    }
-                    'a' => {
-                        write = true;
-                        append = true;
-                        create = true;
-                    }
-                    'x' => {
-                        write = true;
-                        create = true;
-                        create_new = true;
-                    }
-                    _ => {}
+                access.select(letter);
+                if !handle.mode.contains(letter) {
+                    handle.mode.push(letter);
                 }
             }
+            'b' => {}
             '+' => {
-                saw_plus += 1;
-                read = true;
-                write = true;
+                if std::mem::replace(&mut plus, true) {
+                    return Err(ONE_KIND.to_owned());
+                }
+                access.update();
             }
-            'b' => saw_binary = true,
-            't' => saw_text = true,
-            _ => return Err(format!("invalid mode: '{mode}'")),
+            _ => {
+                let shown = &mode.as_bytes()[..mode.len().min(200)];
+                return Err(format!("invalid mode: {}", String::from_utf8_lossy(shown)));
+            }
         }
+        handle.readable |= access.readable;
+        handle.writable |= access.writable;
     }
-
-    if saw_binary && saw_text {
-        return Err("can't have text and binary mode at once".to_string());
+    if !kind {
+        return Err(ONE_KIND.to_owned());
     }
-    if saw_plus > 1 {
-        return Err(format!("invalid mode: '{mode}'"));
-    }
-    if kind.is_none() {
-        return Err(
-            "Must have exactly one of create/read/write/append mode and at most one plus"
-                .to_string(),
-        );
-    }
-    if kind_dup {
-        return Err(format!("invalid mode: '{mode}'"));
-    }
-
-    let mut options = OpenOptions::new();
-    options
-        .read(read)
-        .write(write)
-        .append(append)
-        .truncate(truncate)
-        .create(create);
-    if create_new {
-        options.create_new(true);
-    }
-    Ok(FileMode {
-        options,
-        readable: read,
-        writable: write,
-        append,
-        create,
-        truncate,
-        create_new,
-        text: !saw_binary,
-    })
+    access.readable = handle.readable;
+    access.writable = handle.writable;
+    Ok(access)
 }
 
-fn open_arg_type(_py: &PyToken<'_>, bits: u64, name: &str, allow_none: bool) -> Option<String> {
-    let obj = obj_from_bits(bits);
-    if allow_none && obj.is_none() {
-        return None;
-    }
-    if let Some(text) = string_obj_to_owned(obj) {
-        return Some(text);
-    }
-    let type_name = class_name_for_error(type_of_bits(_py, bits));
-    let msg = if allow_none {
-        format!("open() argument '{name}' must be str or None, not {type_name}")
-    } else {
-        format!("open() argument '{name}' must be str, not {type_name}")
+/// The `mode` argument of `callable`, as Argument Clinic converts it.
+fn mode_argument(py: &PyToken<'_>, bits: u64, callable: &str) -> Result<String, u64> {
+    let Some(mode) = string_obj_to_owned(obj_from_bits(bits)) else {
+        let found = object_type_name(py, TypeNameForm::BadArgument, bits);
+        let message = format!("{callable}() argument 'mode' must be str, not {found}");
+        return Err(raise_exception(py, BuiltinExc::TypeError, &message));
     };
-    raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
+    if mode.contains('\0') {
+        let message = "embedded null character";
+        return Err(raise_exception(py, BuiltinExc::ValueError, message));
+    }
+    Ok(mode)
 }
 
-pub(super) fn open_arg_newline(_py: &PyToken<'_>, bits: u64) -> Option<String> {
-    let obj = obj_from_bits(bits);
-    if obj.is_none() {
-        return None;
-    }
-    let Some(text) = string_obj_to_owned(obj) else {
-        let type_name = class_name_for_error(type_of_bits(_py, bits));
-        let msg = format!("open() argument 'newline' must be str or None, not {type_name}");
-        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-    };
-    match text.as_str() {
-        "" | "\n" | "\r" | "\r\n" => Some(text),
-        _ => {
-            let msg = format!("illegal newline value: {text}");
-            raise_exception::<_>(_py, BuiltinExc::ValueError, &msg)
-        }
-    }
-}
-
-pub(super) fn reconfigure_arg_type(_py: &PyToken<'_>, bits: u64, name: &str) -> Option<String> {
+/// The `str or None` argument `name` of `callable`.
+pub(super) fn optional_text_argument(
+    py: &PyToken<'_>,
+    bits: u64,
+    callable: &str,
+    name: &str,
+) -> Option<String> {
     let obj = obj_from_bits(bits);
     if obj.is_none() {
         return None;
@@ -153,60 +188,21 @@ pub(super) fn reconfigure_arg_type(_py: &PyToken<'_>, bits: u64, name: &str) -> 
     if let Some(text) = string_obj_to_owned(obj) {
         return Some(text);
     }
-    let type_name = class_name_for_error(type_of_bits(_py, bits));
-    let msg = format!("reconfigure() argument '{name}' must be str or None, not {type_name}");
-    raise_exception::<_>(_py, BuiltinExc::TypeError, &msg)
+    let type_name = object_type_name(py, TypeNameForm::TpName50, bits);
+    let msg = format!("{callable}() argument '{name}' must be str or None, not {type_name}");
+    raise_exception::<_>(py, BuiltinExc::TypeError, &msg)
 }
 
-pub(super) fn reconfigure_arg_newline(_py: &PyToken<'_>, bits: u64) -> Option<String> {
-    let obj = obj_from_bits(bits);
-    if obj.is_none() {
-        return None;
-    }
-    let Some(text) = string_obj_to_owned(obj) else {
-        let type_name = class_name_for_error(type_of_bits(_py, bits));
-        let msg = format!("reconfigure() argument 'newline' must be str or None, not {type_name}");
-        return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-    };
-    match text.as_str() {
-        "" | "\n" | "\r" | "\r\n" => Some(text),
-        _ => {
+/// Whether `newline` names a line ending, or its ValueError.
+pub(super) fn validate_newline(py: &PyToken<'_>, newline: Option<&str>) -> bool {
+    match newline {
+        None | Some("" | "\n" | "\r" | "\r\n") => true,
+        Some(text) => {
             let msg = format!("illegal newline value: {text}");
-            raise_exception::<_>(_py, BuiltinExc::ValueError, &msg)
+            let _ = raise_exception::<u64>(py, BuiltinExc::ValueError, &msg);
+            false
         }
     }
-}
-
-fn open_arg_encoding(_py: &PyToken<'_>, bits: u64) -> Option<String> {
-    open_arg_type(_py, bits, "encoding", true)
-}
-
-fn open_arg_errors(_py: &PyToken<'_>, bits: u64) -> Option<String> {
-    open_arg_type(_py, bits, "errors", true)
-}
-
-fn file_mode_to_flags(mode: &FileMode) -> i32 {
-    let mut flags = 0;
-    if mode.readable && !mode.writable {
-        flags |= libc::O_RDONLY;
-    } else if mode.writable && !mode.readable {
-        flags |= libc::O_WRONLY;
-    } else {
-        flags |= libc::O_RDWR;
-    }
-    if mode.append {
-        flags |= libc::O_APPEND;
-    }
-    if mode.create {
-        flags |= libc::O_CREAT;
-    }
-    if mode.truncate {
-        flags |= libc::O_TRUNC;
-    }
-    if mode.create_new {
-        flags |= libc::O_EXCL;
-    }
-    flags
 }
 
 #[cfg(unix)]
@@ -255,7 +251,7 @@ fn file_from_fd(_fd: i64) -> Option<std::fs::File> {
 /// Close `fd` on exec: PEP 446, no descriptor that Python code or the runtime
 /// creates is inherited unless the program asks for it. Linux sets the flag
 /// when it makes the descriptor.
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(unix)]
 pub(crate) fn set_close_on_exec(fd: libc::c_int) -> std::io::Result<()> {
     if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
         return Err(std::io::Error::last_os_error());
@@ -406,699 +402,608 @@ fn stdio_isatty(fd: i64) -> bool {
     }
 }
 
-// open() exposes its fspath result; FileIO exposes the original argument.
-// CPython _iomodule.c resolves before construction, while fileio.c retains nameobj.
-#[derive(Clone, Copy)]
-enum OpenFileName {
-    Resolved,
-    Original,
+/// The file that an open names: a descriptor of the caller, or a path.
+enum FileTarget {
+    Descriptor(libc::c_int),
+    Path(std::path::PathBuf),
 }
 
-#[allow(clippy::too_many_arguments)]
-fn open_impl(
-    _py: &PyToken<'_>,
-    file_bits: u64,
-    mode_bits: u64,
-    buffering_bits: u64,
-    encoding_bits: u64,
-    errors_bits: u64,
-    newline_bits: u64,
-    closefd_bits: u64,
-    opener_bits: u64,
-    name_policy: OpenFileName,
-    file_io_class: Option<u64>,
-) -> u64 {
-    struct BitsGuard<'a> {
-        py: &'a PyToken<'a>,
-        bits: u64,
-    }
-    impl<'a> Drop for BitsGuard<'a> {
-        fn drop(&mut self) {
-            if self.bits != 0 {
-                dec_ref_bits(self.py, self.bits);
-            }
+impl FileTarget {
+    /// `FileIO` takes any object that converts to a C int for a descriptor, and
+    /// every other one for a path.
+    fn read(py: &PyToken<'_>, file: u64) -> Result<Self, u64> {
+        let failed = || MoltObject::none().bits();
+        if !crate::builtins::numbers::admit_descriptor_object(py, file) {
+            return Err(failed());
         }
-    }
-
-    let debug_open_fd = runtime_flags::enabled(RuntimeFlag::MOLT_DEBUG_OPEN_FD);
-
-    let mode_obj = obj_from_bits(mode_bits);
-    if mode_obj.is_none() {
-        return raise_exception::<_>(
-            _py,
-            BuiltinExc::TypeError,
-            "open() argument 'mode' must be str, not NoneType",
-        );
-    }
-    let mode = match string_obj_to_owned(mode_obj) {
-        Some(mode) => mode,
-        None => {
-            let type_name = class_name_for_error(type_of_bits(_py, mode_bits));
-            let msg = format!("open() argument 'mode' must be str, not {type_name}");
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-        }
-    };
-    let mode_info = match parse_file_mode(&mode) {
-        Ok(parsed) => parsed,
-        Err(msg) => return raise_exception::<_>(_py, BuiltinExc::ValueError, &msg),
-    };
-    let operation = if mode_info.readable && mode_info.writable {
-        crate::OperationId::IoOpenReadwrite
-    } else if mode_info.readable {
-        crate::OperationId::IoOpenRead
-    } else {
-        crate::OperationId::IoOpenWrite
-    };
-    let buffering = {
-        let obj = obj_from_bits(buffering_bits);
-        if obj.is_none() {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "'NoneType' object cannot be interpreted as an integer",
-            );
-        }
-        index_i64_from_obj(
-            _py,
-            buffering_bits,
-            crate::builtins::numbers::not_an_integer(_py, buffering_bits),
-        )
-    };
-    if exception_pending(_py) {
-        return MoltObject::none().bits();
-    }
-    if buffering < -1 {
-        return raise_exception::<_>(_py, BuiltinExc::ValueError, "buffering must be >= -1");
-    }
-    let buffering = if buffering < 0 { -1 } else { buffering };
-    let line_buffering = buffering == 1 && mode_info.text;
-    if buffering == 0 && mode_info.text {
-        return raise_exception::<_>(
-            _py,
-            BuiltinExc::ValueError,
-            "can't have unbuffered text I/O",
-        );
-    }
-
-    let encoding = if mode_info.text {
-        open_arg_encoding(_py, encoding_bits)
-    } else if !obj_from_bits(encoding_bits).is_none() {
-        return raise_exception::<_>(
-            _py,
-            BuiltinExc::ValueError,
-            "binary mode doesn't take an encoding argument",
-        );
-    } else {
-        None
-    };
-    if exception_pending(_py) {
-        return MoltObject::none().bits();
-    }
-    let errors = if mode_info.text {
-        open_arg_errors(_py, errors_bits)
-    } else if !obj_from_bits(errors_bits).is_none() {
-        return raise_exception::<_>(
-            _py,
-            BuiltinExc::ValueError,
-            "binary mode doesn't take an errors argument",
-        );
-    } else {
-        None
-    };
-    if exception_pending(_py) {
-        return MoltObject::none().bits();
-    }
-    let newline = if mode_info.text {
-        open_arg_newline(_py, newline_bits)
-    } else if !obj_from_bits(newline_bits).is_none() {
-        return raise_exception::<_>(
-            _py,
-            BuiltinExc::ValueError,
-            "binary mode doesn't take a newline argument",
-        );
-    } else {
-        None
-    };
-    if exception_pending(_py) {
-        return MoltObject::none().bits();
-    }
-
-    let closefd = is_truthy(_py, obj_from_bits(closefd_bits));
-    if exception_pending(_py) {
-        return MoltObject::none().bits();
-    }
-    let opener_obj = obj_from_bits(opener_bits);
-    let opener_is_none = opener_obj.is_none();
-
-    let mut path_guard = BitsGuard { py: _py, bits: 0 };
-    let mut path = None;
-    let mut fd: Option<i64> = None;
-    let mut debug_fd_value: Option<i64> = None;
-    let path_name_bits = if let Some(i) =
-        crate::builtins::numbers::index_i64_integral_bits(file_bits)
-            .and_then(|value| libc::c_int::try_from(value).ok())
-    {
-        // FileIO retries path admission after failed direct C-int conversion;
-        // opener results instead retain their checked-conversion exception.
-        let i = i64::from(i);
-        if i < 0 {
-            return raise_exception::<_>(_py, BuiltinExc::ValueError, "negative file descriptor");
-        }
-        fd = Some(i);
-        if debug_open_fd {
-            debug_fd_value = Some(i);
-        }
-        let bits = MoltObject::from_int(i).bits();
-        path_guard.bits = bits;
-        bits
-    } else {
-        match path_and_name_from_bits(_py, file_bits) {
-            Ok((resolved, name_bits, _flavor)) => {
-                let name_bits = match name_policy {
-                    OpenFileName::Resolved => name_bits,
-                    OpenFileName::Original => {
-                        inc_ref_bits(_py, file_bits);
-                        dec_ref_bits(_py, name_bits);
-                        file_bits
-                    }
-                };
-                path_guard.bits = name_bits;
-                if !closefd {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::ValueError,
-                        "Cannot use closefd=False with file name",
-                    );
+        let named = is_exact_name(py, file);
+        if !named {
+            match crate::builtins::numbers::index_c_int_from_obj(py, file) {
+                Some(descriptor) if descriptor >= 0 => return Ok(Self::Descriptor(descriptor)),
+                Some(_) => {
+                    let message = "negative file descriptor";
+                    return Err(raise_exception(py, BuiltinExc::ValueError, message));
                 }
-                path = Some(resolved);
-                name_bits
+                None => clear_exception(py),
             }
-            Err(error) => return error,
         }
-    };
+        let (path, name, _) = path_and_name_from_bits(py, file)?;
+        dec_ref_bits(py, name);
+        super::validate_metadata_path(py, &path)?;
+        Ok(Self::Path(path))
+    }
+}
 
-    // Normalize arguments before selecting one route. No descriptor, opener,
-    // host filesystem, or bundle payload access occurs before this gate.
-    let vfs_route = if opener_is_none {
-        match path
-            .as_ref()
-            .map(|path| super::selected_vfs_route(_py, path))
-            .transpose()
+/// A `str` or `bytes` object that has no other conversion.
+fn is_exact_name(py: &PyToken<'_>, file: u64) -> bool {
+    let classes = builtin_classes(py);
+    let class = type_of_bits(py, file);
+    class == classes.str || class == classes.bytes
+}
+
+/// The resource of a new stream, before a stream object owns it.
+struct Opened<'a> {
+    state: Arc<MoltFileState>,
+    /// The bytes of a file of the virtual file system.
+    memory: Option<OwnedRuntimeValue<'a>>,
+    writeback: Option<VfsWritebackEntry>,
+    /// The caller gave the descriptor, so a failed open leaves it open.
+    of_caller: bool,
+    /// The block size of a file of the host.
+    block: Option<i64>,
+}
+
+impl Opened<'_> {
+    fn memory_bits(&self) -> u64 {
+        self.memory.as_ref().map_or(0, OwnedRuntimeValue::bits)
+    }
+
+    /// Whether the stream closes the descriptor. `closefd=False` borrows it.
+    fn owns_descriptor(&self) -> bool {
+        !self.state.host_descriptor
+    }
+
+    fn is_terminal(&self) -> bool {
+        #[cfg(windows)]
         {
-            Ok(route) => route.flatten(),
-            Err(error) => return error,
+            self.state.crt_fd.lock().unwrap().is_some_and(stdio_isatty)
         }
-    } else {
-        None
-    };
-    let mount_requirements = match vfs_route.as_ref() {
-        Some((prefix, _, _)) => match crate::vfs::caps::mount_requirements(
-            prefix,
-            mode_info.readable,
-            mode_info.writable,
-        ) {
-            Ok(requirements) => Some(requirements),
-            Err(error) => {
-                return raise_exception::<_>(_py, BuiltinExc::PermissionError, &error.to_string());
-            }
-        },
-        None => None,
-    };
-    let extras = mount_requirements
-        .into_iter()
-        .flat_map(crate::vfs::caps::MountRequirements::capabilities)
-        .map(crate::async_rt::channels::CapabilityName::from_mount);
-    if let Err(error) = crate::require_operation_with_capabilities(
-        _py,
-        operation,
-        crate::audit::AuditArgs::None,
-        extras,
-    ) {
-        return error;
-    }
-    if mount_requirements
-        .as_ref()
-        .is_some_and(|requirements| requirements.read_only)
-    {
-        return raise_exception::<_>(_py, BuiltinExc::PermissionError, "Read-only file system");
-    }
-
-    let mut file = None;
-    #[cfg(windows)]
-    let mut crt_fd: Option<i64> = None;
-    if let Some(fd_val) = fd {
-        if !opener_is_none {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ValueError,
-                "opener only works with file path",
-            );
-        }
-        // closefd=False borrows the caller's descriptor (`borrows_fd`): the
-        // handle answers it from fileno() and never closes it, as CPython's
-        // FileIO does. No private duplicate: WASI has no `dup`.
-        if let Some(handle) = file_from_fd(fd_val) {
-            file = Some(handle);
-            #[cfg(windows)]
-            {
-                crt_fd = Some(fd_val);
-            }
-        } else {
-            return raise_exception::<_>(_py, BuiltinExc::OSError, "open failed");
-        }
-    } else if let Some(path) = path {
-        let flags = file_mode_to_flags(&mode_info);
-        if !opener_is_none {
-            if !is_truthy(
-                _py,
-                obj_from_bits(molt_is_callable_attached_body(_py, opener_bits)),
-            ) {
-                let type_name = class_name_for_error(type_of_bits(_py, opener_bits));
-                let msg = format!("'{type_name}' object is not callable");
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-            }
-            let path_bits = path_name_bits;
-            let flags_bits = MoltObject::from_int(flags as i64).bits();
-            let fd_bits = unsafe { call_callable2(_py, opener_bits, path_bits, flags_bits) };
-            let failed = exception_pending(_py);
-            let _fd_owner = unsafe {
-                molt_runtime_core::OwnedRuntimeValue::from_owned_bits(_py.core_token(), fd_bits)
-            };
-            if failed {
-                return MoltObject::none().bits();
-            }
-            if crate::builtins::numbers::index_integral_payload_bits(fd_bits).is_some() {
-                let Some(fd_val) = crate::builtins::numbers::index_c_int_from_obj(_py, fd_bits)
-                else {
-                    return MoltObject::none().bits();
-                };
-                let fd_val = i64::from(fd_val);
-                if fd_val < 0 {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::ValueError,
-                        "opener returned a negative file descriptor",
-                    );
-                }
-                if let Some(handle) = file_from_fd(fd_val) {
-                    file = Some(handle);
-                    #[cfg(windows)]
-                    {
-                        crt_fd = Some(fd_val);
-                    }
-                } else {
-                    #[cfg(windows)]
-                    unsafe {
-                        libc::close(fd_val as libc::c_int);
-                    }
-                    return raise_exception::<_>(_py, BuiltinExc::OSError, "open failed");
-                }
-            } else {
-                let type_name = class_name_for_error(type_of_bits(_py, fd_bits));
-                let msg = format!("expected opener to return int, got {type_name}");
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-            }
-        } else {
-            if let Some((_mount_prefix, backend, rel_path)) = vfs_route {
-                let is_write = mode_info.writable;
-                let path_str = path.to_string_lossy();
-                // Selected mode, not writability, determines initial contents.
-                // Missing files are creatable only for w/a/x; r+ retains bytes.
-                let initial_data = if mode_info.truncate || mode_info.create_new {
-                    match backend.stat(&rel_path) {
-                        Ok(_) if mode_info.create_new => Err(crate::vfs::VfsError::AlreadyExists),
-                        Ok(stat) if stat.is_dir => Err(crate::vfs::VfsError::IsDirectory),
-                        Ok(_) => Ok(Vec::new()),
-                        Err(crate::vfs::VfsError::NotFound) => Ok(Vec::new()),
-                        Err(error) => Err(error),
-                    }
-                } else if mode_info.append && !mode_info.readable {
-                    backend.append_seed(&rel_path)
-                } else {
-                    match backend.open_read(&rel_path) {
-                        Err(crate::vfs::VfsError::NotFound) if mode_info.create => Ok(Vec::new()),
-                        result => result,
-                    }
-                };
-                let data = match initial_data {
-                    Ok(bytes) => bytes,
-                    Err(error) => return raise_vfs_error(_py, error, &path_str),
-                };
-
-                // Retain the selected backend for writable-handle retirement.
-                let vfs_backend_arc = if is_write {
-                    Some((Arc::clone(&backend), rel_path.clone()))
-                } else {
-                    None
-                };
-
-                // Build an in-memory file handle (like BytesIO) backed
-                // by the VFS data so the rest of the runtime sees a
-                // normal file object.
-                let initial_pos = if mode_info.append { data.len() } else { 0 };
-                let bytearray_ptr = alloc_bytearray(_py, &data);
-                if bytearray_ptr.is_null() {
-                    return raise_exception::<_>(_py, BuiltinExc::OSError, "open failed");
-                }
-                let mem_bits = MoltObject::from_ptr(bytearray_ptr).bits();
-                let vfs_state = Arc::new(MoltFileState {
-                    backend: Mutex::new(Some(MoltFileBackend::Memory(MoltMemoryBackend {
-                        pos: initial_pos,
-                    }))),
-                    #[cfg(windows)]
-                    crt_fd: Mutex::new(None),
-                    host_descriptor: false,
-                });
-
-                // Reuse the same encoding / errors / newline resolution
-                // that the normal path uses.
-                let (enc, enc_original) = if mode_info.text {
-                    if !warn_default_text_encoding(_py, encoding.as_deref()) {
-                        dec_ref_bits(_py, mem_bits);
-                        return MoltObject::none().bits();
-                    }
-                    let (label, display) = match selected_text_encoding(_py, encoding.as_deref()) {
-                        Ok(val) => val,
-                        Err(msg) => {
-                            dec_ref_bits(_py, mem_bits);
-                            return raise_exception::<_>(_py, BuiltinExc::LookupError, &msg);
-                        }
-                    };
-                    (Some(label), Some(display))
-                } else {
-                    (None, None)
-                };
-                let errs = if mode_info.text {
-                    Some(errors.unwrap_or_else(|| "strict".to_string()))
-                } else {
-                    None
-                };
-
-                let vfs_readable = mode_info.readable;
-                let vfs_writable = is_write;
-
-                let builtins = builtin_classes(_py);
-                let buffered_class_bits = if vfs_readable && vfs_writable {
-                    builtins.buffered_random
-                } else if vfs_writable {
-                    builtins.buffered_writer
-                } else {
-                    builtins.buffered_reader
-                };
-                let binary_class_bits = if buffering == 0 {
-                    file_io_class.unwrap_or(builtins.file_io)
-                } else {
-                    buffered_class_bits
-                };
-                let handle_class_bits = if mode_info.text {
-                    builtins.text_io_wrapper
-                } else {
-                    binary_class_bits
-                };
-                let buffer_class_bits = if mode_info.text {
-                    buffered_class_bits
-                } else {
-                    0
-                };
-                let buf_size = if buffering == 0 {
-                    0
-                } else if line_buffering || buffering < 0 {
-                    default_buffer_size(_py)
-                } else {
-                    buffering
-                };
-                let buffer_bits = if mode_info.text {
-                    let buffer_ptr = alloc_file_handle_with_state(
-                        _py,
-                        Some(Arc::clone(&vfs_state)),
-                        vfs_readable,
-                        vfs_writable,
-                        false, // text
-                        closefd,
-                        true,  // owns_fd
-                        false, // line_buffering
-                        false, // write_through
-                        buf_size,
-                        buffer_class_bits,
-                        path_name_bits,
-                        mode.clone(),
-                        None,
-                        None,
-                        None,
-                        None,
-                        0,
-                        mem_bits,
-                    );
-                    if buffer_ptr.is_null() {
-                        dec_ref_bits(_py, mem_bits);
-                        return MoltObject::none().bits();
-                    }
-                    MoltObject::from_ptr(buffer_ptr).bits()
-                } else {
-                    0
-                };
-                let ptr = alloc_file_handle_with_state(
-                    _py,
-                    Some(vfs_state),
-                    vfs_readable,
-                    vfs_writable,
-                    mode_info.text,
-                    true, // closefd
-                    true, // owns_fd
-                    line_buffering,
-                    false, // write_through
-                    buf_size,
-                    handle_class_bits,
-                    path_name_bits,
-                    mode.clone(),
-                    enc,
-                    enc_original,
-                    errs,
-                    newline,
-                    buffer_bits,
-                    if mode_info.text { 0 } else { mem_bits },
-                );
-                // Publish writeback only after every fallible construction
-                // step. Refused codecs/warnings/allocations own no map entry.
-                if !ptr.is_null()
-                    && let Some(entry) = vfs_backend_arc
-                {
-                    unsafe {
-                        vfs_writeback_register(
-                            _py,
-                            (*file_handle_ptr(ptr))
-                                .state
-                                .as_ref()
-                                .expect("new physical stream owns its state"),
-                            entry,
-                        );
-                    }
-                }
-                dec_ref_bits(_py, mem_bits);
-                if buffer_bits != 0 {
-                    dec_ref_bits(_py, buffer_bits);
-                }
-                return if ptr.is_null() {
-                    MoltObject::none().bits()
-                } else {
-                    MoltObject::from_ptr(ptr).bits()
-                };
-            }
-            // End VFS dispatch
-            file = match mode_info.options.open(&path) {
-                Ok(file) => Some(file),
-                Err(error) => {
-                    let context = format!("open '{}'", path.to_string_lossy());
-                    return raise_os_error::<u64>(_py, error, &context);
-                }
-            };
-        }
-    }
-    #[cfg(windows)]
-    if crt_fd.is_none()
-        && let Some(file_ref) = file.as_ref()
-    {
-        use std::os::windows::io::AsRawHandle;
-        let handle = file_ref.as_raw_handle();
-        crt_fd = windows_crt_fd_from_handle(handle, mode_info.readable, mode_info.writable, false);
-        if crt_fd.is_none() {
-            return raise_os_error::<u64>(_py, std::io::Error::last_os_error(), "open");
-        }
-    }
-    let Some(file) = file else {
-        return raise_exception::<_>(_py, BuiltinExc::OSError, "open failed");
-    };
-
-    let borrows_fd = fd.is_some() && !closefd;
-    let state = Arc::new(MoltFileState {
-        backend: Mutex::new(Some(MoltFileBackend::File(file))),
-        #[cfg(windows)]
-        crt_fd: Mutex::new(crt_fd),
-        host_descriptor: borrows_fd,
-    });
-
-    if mode_info.append {
-        // O_APPEND only controls writes. CPython also positions every append
-        // constructor (path, opener, or supplied fd) at EOF before publication.
-        let seek_error = {
-            let mut guard = state.backend.lock().unwrap();
-            let Some(MoltFileBackend::File(file)) = guard.as_mut() else {
-                unreachable!()
-            };
-            host_file_seek(&state, file, std::io::SeekFrom::End(0)).err()
-        };
-        #[cfg(windows)]
-        let nonseekable = seek_error
-            .as_ref()
-            .is_some_and(|error| error.raw_os_error() == Some(libc::ESPIPE));
         #[cfg(not(windows))]
-        let nonseekable = seek_error
-            .as_ref()
-            .is_some_and(|error| error.kind() == ErrorKind::NotSeekable);
-        if let Some(error) = seek_error.filter(|_| !nonseekable) {
-            // A failed FileIO constructor never takes a caller-supplied fd,
-            // even with closefd=True. Private duplicates/path/opener fds still
-            // retire through the existing state owner on this error path.
-            if fd.is_some() && closefd {
-                #[cfg(windows)]
-                {
-                    state.crt_fd.lock().unwrap().take();
-                }
-                #[cfg(not(windows))]
-                if let Some(MoltFileBackend::File(file)) = state.backend.lock().unwrap().take() {
-                    std::mem::forget(file);
-                }
-            }
-            #[cfg(windows)]
-            return match error.raw_os_error() {
-                Some(errno) => raise_os_error_errno::<u64>(_py, i64::from(errno), "open"),
-                None => raise_os_error::<u64>(_py, error, "open"),
-            };
-            #[cfg(not(windows))]
-            return raise_os_error::<u64>(_py, error, "open");
+        {
+            let backend = self.state.backend.lock().unwrap();
+            matches!(backend.as_ref(), Some(MoltFileBackend::File(file)) if file.is_terminal())
         }
     }
 
-    // Keep text-I/O encoding normalization explicit so open()/TextIOWrapper
-    // remains deterministic across native and wasm builds.
-    let (encoding, encoding_original) = if mode_info.text {
-        if !warn_default_text_encoding(_py, encoding.as_deref()) {
-            return MoltObject::none().bits();
-        }
-        let (label, display) = match selected_text_encoding(_py, encoding.as_deref()) {
-            Ok(val) => val,
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::LookupError, &msg),
+    /// CPython has no stream of a directory.
+    /// The one `fstat` of an open also tells the block size.
+    fn inspect(&mut self, py: &PyToken<'_>, file: u64) -> Result<(), u64> {
+        let metadata = match self.state.backend.lock().unwrap().as_ref() {
+            Some(MoltFileBackend::File(file)) => file.metadata(),
+            _ => return Ok(()),
         };
-        (Some(label), Some(display))
+        match metadata.map_err(PathIoError::from_native) {
+            Ok(metadata) if metadata.is_dir() => {
+                let error = PathIoError::canonical(libc::EISDIR, "Is a directory");
+                Err(error.raise_errno(py, Some(file)))
+            }
+            // A file system can fail `fstat` for other reasons (bpo-25717).
+            Err(error) if error.errno == libc::EBADF => Err(error.raise_errno(py, None)),
+            metadata => {
+                self.block = metadata.ok().as_ref().and_then(super::block_size);
+                Ok(())
+            }
+        }
+    }
+
+    /// `O_APPEND` controls only the writes, so an appending stream starts at
+    /// the end of its file. A pipe has no position.
+    fn seek_to_end(&self, py: &PyToken<'_>) -> Result<(), u64> {
+        let mut backend = self.state.backend.lock().unwrap();
+        let error = match backend.as_mut() {
+            Some(MoltFileBackend::File(file)) => {
+                host_file_seek(&self.state, file, std::io::SeekFrom::End(0)).err()
+            }
+            Some(MoltFileBackend::Memory(memory)) => {
+                let bytes = unsafe {
+                    super::buffer::memory_backend_bytes_from_bits(py, self.memory_bits())
+                }?;
+                memory.pos = bytes.len();
+                None
+            }
+            Some(MoltFileBackend::Text(_)) | None => None,
+        };
+        drop(backend);
+        match error.filter(|error| !super::buffer::is_nonseekable(error)) {
+            Some(error) => Err(super::buffer::seek_error(error).raise_errno(py, None)),
+            None => Ok(()),
+        }
+    }
+
+    /// Give the descriptor back to the caller after a failed open.
+    fn disown(&self) {
+        if !self.of_caller {
+            return;
+        }
+        #[cfg(windows)]
+        self.state.crt_fd.lock().unwrap().take();
+        #[cfg(not(windows))]
+        if let Some(MoltFileBackend::File(file)) = self.state.backend.lock().unwrap().take() {
+            std::mem::forget(file);
+        }
+    }
+}
+
+/// Call the opener and take the descriptor that it opened. No child process
+/// inherits it (PEP 446).
+fn call_opener(py: &PyToken<'_>, opener: u64, file: u64, flags: i32) -> Result<libc::c_int, u64> {
+    let failed = || MoltObject::none().bits();
+    let flags = MoltObject::from_int(i64::from(flags)).bits();
+    let answer = unsafe { call_callable2(py, opener, file, flags) };
+    if exception_pending(py) {
+        dec_ref_bits(py, answer);
+        return Err(failed());
+    }
+    let answer = unsafe { OwnedRuntimeValue::from_owned_bits(py.core_token(), answer) };
+    if crate::builtins::numbers::index_integral_payload_bits(answer.bits()).is_none() {
+        let message = "expected integer from opener";
+        return Err(raise_exception(py, BuiltinExc::TypeError, message));
+    }
+    let descriptor =
+        crate::builtins::numbers::index_c_int_from_obj(py, answer.bits()).ok_or_else(failed)?;
+    if descriptor < 0 {
+        let message = format!("opener returned {descriptor}");
+        return Err(raise_exception(py, BuiltinExc::ValueError, &message));
+    }
+    #[cfg(unix)]
+    let private = set_close_on_exec(descriptor);
+    #[cfg(windows)]
+    let private = molt_runtime_platform::windows_abi::clear_descriptor_inheritance(descriptor);
+    #[cfg(any(unix, windows))]
+    if let Err(error) = private {
+        unsafe { libc::close(descriptor) };
+        return Err(PathIoError::from_native(error).raise_errno(py, None));
+    }
+    Ok(descriptor)
+}
+
+/// Require every capability of one open before the first access to the file.
+fn admit_open(py: &PyToken<'_>, access: Access, route: Option<&VfsPathRoute>) -> Result<(), u64> {
+    let mount = route
+        .map(|(prefix, _, _)| {
+            crate::vfs::caps::mount_requirements(prefix, access.readable, access.writable)
+        })
+        .transpose()
+        .map_err(|error| {
+            raise_exception::<u64>(py, BuiltinExc::PermissionError, &error.to_string())
+        })?;
+    crate::require_operation_with_capabilities::<u64>(
+        py,
+        access.operation(),
+        crate::audit::AuditArgs::None,
+        mount
+            .into_iter()
+            .flat_map(crate::vfs::caps::MountRequirements::capabilities)
+            .map(crate::async_rt::channels::CapabilityName::from_mount),
+    )?;
+    if mount.is_some_and(|mount| mount.read_only) {
+        let message = "Read-only file system";
+        return Err(raise_exception(py, BuiltinExc::PermissionError, message));
+    }
+    Ok(())
+}
+
+/// Open a file of the virtual file system. Its bytes stay in memory, and a
+/// writable stream publishes them when it closes.
+fn open_mounted<'a>(
+    py: &'a PyToken<'_>,
+    (_, backend, path): VfsPathRoute,
+    access: Access,
+    file: u64,
+) -> Result<Opened<'a>, u64> {
+    use crate::vfs::VfsError;
+    // The mode, not writability, selects the first contents: `r+` keeps them.
+    let bytes = if access.truncate || access.create_new {
+        match backend.stat(&path) {
+            Ok(_) if access.create_new => Err(VfsError::AlreadyExists),
+            Ok(stat) if stat.is_dir => Err(VfsError::IsDirectory),
+            Ok(_) | Err(VfsError::NotFound) => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    } else if access.append && !access.readable {
+        backend.append_seed(&path)
     } else {
-        (None, None)
+        match backend.open_read(&path) {
+            Err(VfsError::NotFound) if access.create => Ok(Vec::new()),
+            result => result,
+        }
     };
-    let errors = if mode_info.text {
-        Some(errors.unwrap_or_else(|| "strict".to_string()))
+    let bytes = bytes.map_err(|error| metadata_vfs_error(error).raise_errno(py, Some(file)))?;
+    let memory = alloc_bytearray(py, &bytes);
+    if memory.is_null() {
+        return Err(MoltObject::none().bits());
+    }
+    let memory = MoltObject::from_ptr(memory).bits();
+    Ok(Opened {
+        state: super::handle::memory_state(MoltFileBackend::Memory(MoltMemoryBackend::default())),
+        memory: Some(unsafe { OwnedRuntimeValue::from_owned_bits(py.core_token(), memory) }),
+        writeback: access.writable.then_some((backend, path)),
+        of_caller: false,
+        block: None,
+    })
+}
+
+/// The part of `FileIO.__init__` that makes the resource (Modules/_io/fileio.c).
+/// `open` and `FileIO` share it, so their errors are equal.
+fn open_resource<'a>(
+    py: &'a PyToken<'_>,
+    file: u64,
+    target: FileTarget,
+    access: Access,
+    closefd: bool,
+    opener: u64,
+) -> Result<Opened<'a>, u64> {
+    let opener = Some(opener).filter(|&opener| !obj_from_bits(opener).is_none());
+    // No descriptor, opener, host file or mounted file is touched before the
+    // one route is selected and admitted.
+    let route = match &target {
+        FileTarget::Path(_) if !closefd => {
+            let message = "Cannot use closefd=False with file name";
+            return Err(raise_exception(py, BuiltinExc::ValueError, message));
+        }
+        FileTarget::Path(path) if opener.is_none() => super::selected_vfs_route(py, path)?,
+        _ => None,
+    };
+    admit_open(py, access, route.as_ref())?;
+    if let Some(route) = route {
+        return open_mounted(py, route, access, file);
+    }
+    let of_caller = matches!(target, FileTarget::Descriptor(_));
+    let descriptor = match (&target, opener) {
+        (&FileTarget::Descriptor(descriptor), _) => Some(descriptor),
+        (_, Some(opener)) => Some(call_opener(py, opener, file, access.flags())?),
+        _ => None,
+    };
+    let host = match (descriptor, target) {
+        (Some(descriptor), _) => file_from_fd(i64::from(descriptor)).ok_or_else(|| {
+            PathIoError::canonical(libc::EBADF, "Bad file descriptor").raise_errno(py, None)
+        })?,
+        (None, FileTarget::Path(path)) => access
+            .options()
+            .open(path)
+            .map_err(|error| PathIoError::from_native(error).raise_errno(py, Some(file)))?,
+        (None, FileTarget::Descriptor(_)) => unreachable!("a descriptor target has one"),
+    };
+    #[cfg(windows)]
+    let crt_fd = match descriptor {
+        Some(descriptor) => i64::from(descriptor),
+        None => {
+            use std::os::windows::io::AsRawHandle;
+            windows_crt_fd_from_handle(
+                host.as_raw_handle(),
+                access.readable,
+                access.writable,
+                false,
+            )
+            .ok_or_else(|| {
+                PathIoError::from_native(std::io::Error::last_os_error()).raise_errno(py, None)
+            })?
+        }
+    };
+    let mut opened = Opened {
+        state: Arc::new(MoltFileState {
+            backend: Mutex::new(Some(MoltFileBackend::File(host))),
+            #[cfg(windows)]
+            crt_fd: Mutex::new(Some(crt_fd)),
+            host_descriptor: of_caller && !closefd,
+            seekable: Default::default(),
+        }),
+        memory: None,
+        writeback: None,
+        of_caller,
+        block: None,
+    };
+    if let Err(error) = opened.inspect(py, file) {
+        opened.disown();
+        return Err(error);
+    }
+    Ok(opened)
+}
+
+/// The arguments of `open`.
+struct OpenCall {
+    file: u64,
+    mode: u64,
+    buffering: u64,
+    encoding: u64,
+    errors: u64,
+    newline: u64,
+    closefd: u64,
+    opener: u64,
+}
+
+impl OpenCall {
+    fn with_defaults(file: u64, mode: u64) -> Self {
+        let none = MoltObject::none().bits();
+        Self {
+            file,
+            mode,
+            buffering: MoltObject::from_int(-1).bits(),
+            encoding: none,
+            errors: none,
+            newline: none,
+            closefd: MoltObject::from_bool(true).bits(),
+            opener: none,
+        }
+    }
+}
+
+fn open_stream(py: &PyToken<'_>, call: OpenCall) -> u64 {
+    open_impl(py, call).unwrap_or_else(|error| error)
+}
+
+/// `open`: one resource, and the two or three streams above it as one object.
+fn open_impl(py: &PyToken<'_>, call: OpenCall) -> Result<u64, u64> {
+    let failed = || MoltObject::none().bits();
+    let checked = || {
+        if exception_pending(py) {
+            Err(failed())
+        } else {
+            Ok(())
+        }
+    };
+    let value_error = |message: &str| raise_exception::<u64>(py, BuiltinExc::ValueError, message);
+    // Every argument converts before the first one is used.
+    let mode = mode_argument(py, call.mode, "open")?;
+    let buffering =
+        crate::builtins::numbers::index_c_int_from_obj(py, call.buffering).ok_or_else(failed)?;
+    let encoding = optional_text_argument(py, call.encoding, "open", "encoding");
+    checked()?;
+    let errors = optional_text_argument(py, call.errors, "open", "errors");
+    checked()?;
+    let newline = optional_text_argument(py, call.newline, "open", "newline");
+    checked()?;
+    let closefd = is_truthy(py, obj_from_bits(call.closefd));
+    checked()?;
+
+    // The stream names the file by the result of `os.fspath`.
+    let name = if crate::builtins::numbers::is_number(py, call.file)
+        .ok_or_else(|| MoltObject::none().bits())?
+    {
+        OwnedRuntimeValue::retain(py.core_token(), call.file)
+    } else {
+        let (name, _) = fspath_bits_with_flavor(py, call.file)?;
+        unsafe { OwnedRuntimeValue::from_owned_bits(py.core_token(), name) }
+    };
+    let (access, text) = parse_open_mode(&mode).map_err(|message| value_error(&message))?;
+    if !text {
+        for (argument, name) in [
+            (&encoding, "an encoding"),
+            (&errors, "an errors"),
+            (&newline, "a newline"),
+        ] {
+            if argument.is_some() {
+                let message = format!("binary mode doesn't take {name} argument");
+                return Err(value_error(&message));
+            }
+        }
+        if buffering == 1
+            && !crate::builtins::warnings_ext::emit_runtime_warning(
+                py,
+                "line buffering (buffering=1) isn't supported in binary mode, \
+                 the default buffer size will be used",
+                BuiltinExc::RuntimeWarning,
+            )
+        {
+            return Err(failed());
+        }
+    }
+    let target = FileTarget::read(py, name.bits())?;
+    let traced = matches!(target, FileTarget::Descriptor(0))
+        && runtime_flags::enabled(RuntimeFlag::MOLT_DEBUG_OPEN_FD);
+    let mut opened = open_resource(py, name.bits(), target, access, closefd, call.opener)?;
+    if access.append
+        && let Err(error) = opened.seek_to_end(py)
+    {
+        opened.disown();
+        return Err(error);
+    }
+    let line_buffering = buffering == 1 || (buffering < 0 && opened.is_terminal());
+    if buffering == 0 && text {
+        return Err(value_error("can't have unbuffered text I/O"));
+    }
+
+    // CPython's buffered streams ask for the position when they start. The one
+    // that reads and writes needs a file that has positions.
+    let position = (buffering != 0).then(|| super::buffer::first_position(&opened.state));
+    if position == Some(None) && access.readable && access.writable {
+        let (_, message) = buffered::Capability::Seekable.row();
+        return Err(raise_exception(
+            py,
+            BuiltinExc::UnsupportedOperation,
+            message,
+        ));
+    }
+
+    let settings = if text {
+        if !warn_default_text_encoding(py, encoding.as_deref()) {
+            return Err(failed());
+        }
+        if !validate_newline(py, newline.as_deref()) {
+            return Err(failed());
+        }
+        let (kind, encoding) = selected_text_encoding(py, encoding.as_deref())
+            .map_err(|message| raise_exception::<u64>(py, BuiltinExc::LookupError, &message))?;
+        Some(TextSettings {
+            kind,
+            encoding,
+            errors: errors.map_or_else(|| Arc::from("strict"), Arc::from),
+            newline: Newline::admitted(newline.as_deref()),
+            line_buffering,
+            write_through: false,
+        })
     } else {
         None
     };
-
-    let builtins = builtin_classes(_py);
-    let buffered_class_bits = if mode_info.readable && mode_info.writable {
-        builtins.buffered_random
-    } else if mode_info.writable {
-        builtins.buffered_writer
-    } else {
-        builtins.buffered_reader
+    let binary_class = match (access.readable, access.writable) {
+        _ if buffering == 0 => StreamClass::FileIO,
+        (true, true) => StreamClass::BufferedRandom,
+        (_, true) => StreamClass::BufferedWriter,
+        _ => StreamClass::BufferedReader,
     };
-    let binary_class_bits = if buffering == 0 {
-        file_io_class.unwrap_or(builtins.file_io)
+    let buffer_size = if buffering < 0 || line_buffering {
+        super::file_buffer_size(py, opened.block)
     } else {
-        buffered_class_bits
+        i64::from(buffering)
     };
-    let handle_class_bits = if mode_info.text {
-        builtins.text_io_wrapper
-    } else {
-        binary_class_bits
-    };
-    let buffer_class_bits = if mode_info.text {
-        buffered_class_bits
-    } else {
-        0
-    };
-    let buffer_size = if buffering == 0 {
-        0
-    } else if line_buffering || buffering < 0 {
-        default_buffer_size(_py)
-    } else {
-        buffering
-    };
-    let buffer_bits = if mode_info.text {
-        let buffer_ptr = alloc_file_handle_with_state(
-            _py,
-            Some(Arc::clone(&state)),
-            mode_info.readable,
-            mode_info.writable,
-            false,
+    let stream = alloc_stream(py, binary_class.bits(py), || {
+        super::handle::file_handle(
+            py,
+            Some(Arc::clone(&opened.state)),
+            access.readable,
+            access.writable,
             closefd,
-            !borrows_fd,
-            false,
-            false,
+            opened.owns_descriptor(),
             buffer_size,
-            buffer_class_bits,
-            path_name_bits,
+            name.bits(),
             mode.clone(),
-            None,
-            None,
-            None,
-            None,
             0,
-            0,
-        );
-        if buffer_ptr.is_null() {
-            return MoltObject::none().bits();
-        }
-        if debug_fd_value == Some(0) && debug_open_fd {
-            eprintln!(
-                "molt open(fd=0) buffer_handle_ptr=0x{:x}",
-                buffer_ptr as usize
-            );
-        }
-        MoltObject::from_ptr(buffer_ptr).bits()
-    } else {
-        0
-    };
-    let ptr = alloc_file_handle_with_state(
-        _py,
-        Some(state),
-        mode_info.readable,
-        mode_info.writable,
-        mode_info.text,
-        closefd,
-        !borrows_fd,
-        line_buffering,
-        false,
-        buffer_size,
-        handle_class_bits,
-        path_name_bits,
-        mode,
-        encoding,
-        encoding_original,
-        errors,
-        newline,
-        buffer_bits,
-        0,
-    );
-    if debug_fd_value == Some(0) && debug_open_fd && !ptr.is_null() {
+            opened.memory_bits(),
+        )
+    });
+    if traced {
         eprintln!(
-            "molt open(fd=0) -> file_handle_ptr=0x{:x} closefd={}",
-            ptr as usize, closefd
+            "molt open(fd=0) -> file_handle_ptr=0x{:x} closefd={closefd}",
+            stream as usize
         );
     }
-    if buffer_bits != 0 {
-        dec_ref_bits(_py, buffer_bits);
+    if stream.is_null() {
+        return Err(failed());
     }
-    if ptr.is_null() {
-        MoltObject::none().bits()
+    let stream = MoltObject::from_ptr(stream).bits();
+    let mut stream = unsafe { OwnedRuntimeValue::from_owned_bits(py.core_token(), stream) };
+    let position = position.flatten();
+    unsafe { stand_at(stream.bits(), position) };
+    if let Some(settings) = settings {
+        let facts = BufferFacts {
+            readable: access.readable,
+            writable: access.writable,
+            has_read1: true,
+            starts: position.map(|position| position == 0),
+        };
+        let text = text_stream_above(py, stream.bits(), settings, facts, mode.clone());
+        if text.is_null() {
+            return Err(failed());
+        }
+        let text = MoltObject::from_ptr(text).bits();
+        stream = unsafe { OwnedRuntimeValue::from_owned_bits(py.core_token(), text) };
+    }
+    // A refused codec or a failed allocation publishes nothing.
+    if let Some(entry) = opened.writeback.take() {
+        vfs_writeback_register(py, &opened.state, entry);
+    }
+    Ok(stream.into_bits())
+}
+
+/// `FileIO.__init__`, in the order of Modules/_io/fileio.c. A later run closes
+/// the descriptor that the stream owns and opens again. After a failure the
+/// stream is closed, and a descriptor that the caller gave stays open.
+fn initialize_file(
+    py: &PyToken<'_>,
+    self_bits: u64,
+    file: u64,
+    [mode, closefd, opener]: [u64; 3],
+) -> Result<(), u64> {
+    let failed = || MoltObject::none().bits();
+    let (pointer, _) =
+        super::construct::stream_receiver(py, self_bits, |class| class == StreamClass::FileIO)
+            .ok_or_else(failed)?;
+    let _owners =
+        [self_bits, file, opener].map(|bits| OwnedRuntimeValue::retain(py.core_token(), bits));
+    // The internal missing singleton tells an omitted mode from None.
+    let mode = if mode == missing_bits(py) {
+        "r".to_owned()
     } else {
-        MoltObject::from_ptr(ptr).bits()
+        mode_argument(py, mode, "FileIO")?
+    };
+    let closefd = is_truthy(py, obj_from_bits(closefd));
+    if exception_pending(py) {
+        return Err(failed());
     }
+    let handle = || unsafe { &mut *file_handle_ptr(pointer) };
+    unsafe { super::write::close_file(py, pointer) }?;
+    let target = FileTarget::read(py, file)?;
+    let access = parse_file_mode(handle(), &mode)
+        .map_err(|message| raise_exception::<u64>(py, BuiltinExc::ValueError, &message))?;
+    handle().closefd = closefd || matches!(target, FileTarget::Path(_));
+    let mut opened = open_resource(py, file, target, access, closefd, opener)?;
+    // The opener can have initialized this stream too.
+    unsafe { super::write::close_file(py, pointer) }?;
+    unsafe {
+        super::handle::replace(
+            py,
+            pointer,
+            super::handle::file_handle(
+                py,
+                Some(Arc::clone(&opened.state)),
+                handle().readable,
+                handle().writable,
+                closefd,
+                opened.owns_descriptor(),
+                0,
+                file,
+                handle().mode.clone(),
+                0,
+                opened.memory_bits(),
+            ),
+        );
+    }
+    if let Some(entry) = opened.writeback.take() {
+        vfs_writeback_register(py, &opened.state, entry);
+    }
+    let published = (|| {
+        let name = crate::NameId::Name.owned_bits(py).ok_or_else(failed)?;
+        let _name = unsafe { OwnedRuntimeValue::from_owned_bits(py.core_token(), name) };
+        dec_ref_bits(
+            py,
+            molt_setattr_builtin_attached_body(py, self_bits, name, file),
+        );
+        if exception_pending(py) {
+            return Err(failed());
+        }
+        if handle().mode.contains('a') {
+            opened.seek_to_end(py)?;
+        }
+        Ok(())
+    })();
+    if published.is_err() {
+        opened.disown();
+        let error = crate::builtins::exceptions::take_raised(py);
+        let _ = unsafe { super::write::close_file(py, pointer) };
+        super::io_chain_close_error(py, error);
+    }
+    published
+}
+
+/// A new `TextIOWrapper` above `buffer`, a new stream of `open` or of the
+/// process. No method of the buffer is called: its maker knows the answers.
+fn text_stream_above(
+    py: &PyToken<'_>,
+    buffer: u64,
+    settings: TextSettings,
+    facts: BufferFacts,
+    mode: String,
+) -> *mut u8 {
+    alloc_stream(py, StreamClass::TextIOWrapper.bits(py), || {
+        super::handle::text_handle(py, TextLayer::ready(settings, facts), mode, buffer)
+    })
+}
+
+/// Tell a new buffered stream where its raw stream stands.
+unsafe fn stand_at(stream: u64, position: Option<u64>) {
+    let stream = obj_from_bits(stream).as_ptr().expect("a new stream");
+    let handle = unsafe { &mut *file_handle_ptr(stream) };
+    super::buffer::raw_stands_at(handle, position.unwrap_or(0) as i64);
 }
 
 fn alloc_stdio_handle(
@@ -1108,26 +1013,12 @@ fn alloc_stdio_handle(
     writable: bool,
     name: &str,
     errors: &str,
-    write_through: bool,
 ) -> u64 {
     let trace_stdio = runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_STDIO_BUILD);
-    // Native hosts give each stream a private duplicate that the handle owns
-    // and closes. WASI has no `dup`: the stream borrows the host descriptor and
-    // must never close it, or host output after runtime teardown is lost.
-    let borrows_host_fd = cfg!(target_arch = "wasm32");
-    let effective_fd = if borrows_host_fd {
-        fd
-    } else {
-        match dup_fd(fd) {
-            Some(val) => val,
-            None => return MoltObject::none().bits(),
-        }
-    };
-    let Some(file) = file_from_fd(effective_fd) else {
-        #[cfg(windows)]
-        unsafe {
-            libc::close(effective_fd as libc::c_int);
-        }
+    // The stream borrows the descriptor of the process and never closes it, as
+    // CPython's `create_stdio` opens it with `closefd=False`. So `fileno` is
+    // 0, 1 or 2, and the stream follows an `os.dup2` onto that descriptor.
+    let Some(file) = file_from_fd(fd) else {
         return MoltObject::none().bits();
     };
     let mode = if readable && writable {
@@ -1137,136 +1028,83 @@ fn alloc_stdio_handle(
     } else {
         "w"
     };
-    let mode_info = match parse_file_mode(mode) {
-        Ok(parsed) => parsed,
-        Err(_) => return MoltObject::none().bits(),
-    };
-    let buffering = -1;
-    let line_buffering = if writable { stdio_isatty(fd) } else { false };
-    let buffer_size = if buffering == 0 {
-        0
-    } else if line_buffering || buffering < 0 {
-        default_buffer_size(_py)
+    // `create_stdio` of Python/pylifecycle.c. Only Windows translates line ends.
+    let line_buffering = fd == 2 || stdio_isatty(fd);
+    let block = file.metadata().ok().as_ref().and_then(super::block_size);
+    let newline = if cfg!(windows) {
+        Newline::Universal
     } else {
-        buffering
+        Newline::Lf
     };
-
     let state = Arc::new(MoltFileState {
         backend: Mutex::new(Some(MoltFileBackend::File(file))),
         #[cfg(windows)]
-        crt_fd: Mutex::new(Some(effective_fd)),
-        host_descriptor: borrows_host_fd,
+        crt_fd: Mutex::new(Some(fd)),
+        host_descriptor: true,
+        seekable: Default::default(),
     });
-    let builtins = builtin_classes(_py);
-    let buffered_class_bits = if mode_info.readable && mode_info.writable {
-        builtins.buffered_random
-    } else if mode_info.writable {
-        builtins.buffered_writer
-    } else {
-        builtins.buffered_reader
+    let position = super::buffer::first_position(&state);
+    let class = match (readable, writable) {
+        (true, true) => StreamClass::BufferedRandom,
+        (_, true) => StreamClass::BufferedWriter,
+        _ => StreamClass::BufferedReader,
     };
-    let binary_class_bits = if buffering == 0 {
-        builtins.file_io
-    } else {
-        buffered_class_bits
-    };
-    let handle_class_bits = if mode_info.text {
-        builtins.text_io_wrapper
-    } else {
-        binary_class_bits
-    };
-    let buffer_class_bits = if mode_info.text {
-        buffered_class_bits
-    } else {
-        0
-    };
-    let name_ptr = alloc_string(_py, name.as_bytes());
-    if name_ptr.is_null() {
+    let name = alloc_string(_py, name.as_bytes());
+    if name.is_null() {
         return MoltObject::none().bits();
     }
-    let name_bits = MoltObject::from_ptr(name_ptr).bits();
-    let mode_string = mode.to_string();
-    let buffer_bits = if mode_info.text {
-        let buffer_ptr = alloc_file_handle_with_state(
+    let _name = PtrDropGuard::new(_py, name);
+    let buffer = alloc_stream(_py, class.bits(_py), || {
+        super::handle::file_handle(
             _py,
-            Some(Arc::clone(&state)),
-            mode_info.readable,
-            mode_info.writable,
-            false,
-            false,
-            !borrows_host_fd,
-            false,
-            false,
-            buffer_size,
-            buffer_class_bits,
-            name_bits,
-            mode_string.clone(),
-            None,
-            None,
-            None,
-            None,
+            Some(state),
+            readable,
+            writable,
+            false, // closefd: closing a standard stream never closes its fd
+            false, // owns_fd
+            super::file_buffer_size(_py, block),
+            MoltObject::from_ptr(name).bits(),
+            mode.to_owned(),
             0,
             0,
-        );
-        if buffer_ptr.is_null() {
-            dec_ref_bits(_py, name_bits);
-            return MoltObject::none().bits();
-        }
+        )
+    });
+    let report = |stage: &str| {
         if trace_stdio
             && let Some((kind, _message)) =
                 crate::builtins::exceptions::pending_exception_diagnostic(_py)
         {
-            eprintln!("stdio build pending after buffer alloc fd={fd}: {kind}");
+            eprintln!("stdio build pending after {stage} alloc fd={fd}: {kind}");
         }
-        MoltObject::from_ptr(buffer_ptr).bits()
-    } else {
-        0
     };
-    let ptr = alloc_file_handle_with_state(
-        _py,
-        Some(state),
-        mode_info.readable,
-        mode_info.writable,
-        mode_info.text,
-        false, // closefd: closing a standard stream never closes its fd
-        !borrows_host_fd,
+    report("buffer");
+    if buffer.is_null() {
+        return MoltObject::none().bits();
+    }
+    let _buffer = PtrDropGuard::new(_py, buffer);
+    let buffer = MoltObject::from_ptr(buffer).bits();
+    unsafe { stand_at(buffer, position) };
+    let encoding = &crate::builtins::platform::startup_encoding(_py).stdio_encoding;
+    let settings = TextSettings {
+        kind: text_encoding(encoding).expect("startup validates the stdio codec"),
+        encoding: encoding.clone(),
+        errors: Arc::from(errors),
+        newline,
         line_buffering,
-        write_through,
-        buffer_size,
-        handle_class_bits,
-        name_bits,
-        mode_string,
-        Some(
-            normalize_text_encoding(
-                &crate::builtins::platform::startup_encoding(_py).stdio_encoding,
-            )
-            .expect("startup validates the stdio codec")
-            .0,
-        ),
-        Some(
-            crate::builtins::platform::startup_encoding(_py)
-                .stdio_encoding
-                .clone(),
-        ),
-        Some(errors.to_string()),
-        None,
-        buffer_bits,
-        0,
-    );
-    if buffer_bits != 0 {
-        dec_ref_bits(_py, buffer_bits);
-    }
-    if trace_stdio
-        && let Some((kind, _message)) =
-            crate::builtins::exceptions::pending_exception_diagnostic(_py)
-    {
-        eprintln!("stdio build pending after wrapper alloc fd={fd}: {kind}");
-    }
-    dec_ref_bits(_py, name_bits);
-    if ptr.is_null() {
+        write_through: false,
+    };
+    let facts = BufferFacts {
+        readable,
+        writable,
+        has_read1: true,
+        starts: position.map(|position| position == 0),
+    };
+    let stream = text_stream_above(_py, buffer, settings, facts, mode.to_owned());
+    report("wrapper");
+    if stream.is_null() {
         MoltObject::none().bits()
     } else {
-        MoltObject::from_ptr(ptr).bits()
+        MoltObject::from_ptr(stream).bits()
     }
 }
 
@@ -1313,7 +1151,6 @@ pub(crate) fn molt_sys_stdin_attached_body(_py: &crate::PyToken<'_>) -> u64 {
                 false,
                 "<stdin>",
                 &crate::builtins::platform::startup_encoding(_py).stdio_errors,
-                false,
             )
         })
     })
@@ -1329,7 +1166,6 @@ pub(crate) fn molt_sys_stdout_attached_body(_py: &crate::PyToken<'_>) -> u64 {
                 true,
                 "<stdout>",
                 &crate::builtins::platform::startup_encoding(_py).stdio_errors,
-                false,
             )
         })
     })
@@ -1338,7 +1174,7 @@ pub(crate) fn molt_sys_stdout_attached_body(_py: &crate::PyToken<'_>) -> u64 {
 pub(crate) fn molt_sys_stderr_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         cached_stdio_handle(_py, &runtime_state(_py).io.sys_stderr_handle_bits, || {
-            alloc_stdio_handle(_py, 2, false, true, "<stderr>", "backslashreplace", true)
+            alloc_stdio_handle(_py, 2, false, true, "<stderr>", "backslashreplace")
         })
     })
 }
@@ -1349,20 +1185,7 @@ pub(crate) fn molt_file_open_attached_body(
     mode_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let none = MoltObject::none().bits();
-        open_impl(
-            _py,
-            path_bits,
-            mode_bits,
-            MoltObject::from_int(-1).bits(),
-            none,
-            none,
-            none,
-            MoltObject::from_bool(true).bits(),
-            none,
-            OpenFileName::Resolved,
-            None,
-        )
+        open_stream(_py, OpenCall::with_defaults(path_bits, mode_bits))
     })
 }
 
@@ -1382,94 +1205,40 @@ pub(crate) fn molt_file_open_ex_attached_body(
     opener_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        open_impl(
+        open_stream(
             _py,
-            file_bits,
-            mode_bits,
-            buffering_bits,
-            encoding_bits,
-            errors_bits,
-            newline_bits,
-            closefd_bits,
-            opener_bits,
-            OpenFileName::Resolved,
-            None,
+            OpenCall {
+                file: file_bits,
+                mode: mode_bits,
+                buffering: buffering_bits,
+                encoding: encoding_bits,
+                errors: errors_bits,
+                newline: newline_bits,
+                closefd: closefd_bits,
+                opener: opener_bits,
+            },
         )
-    })
-}
-
-pub(crate) fn molt_file_io_new_attached_body(
-    _py: &crate::PyToken<'_>,
-    cls_bits: u64,
-    name_bits: u64,
-    mode_bits: u64,
-    closefd_bits: u64,
-    opener_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        if crate::builtins::type_ops::native_constructor_receiver(
-            _py,
-            builtin_classes(_py).file_io,
-            Some(cls_bits),
-        )
-        .is_none()
-        {
-            return MoltObject::none().bits();
-        }
-        let mode_obj = obj_from_bits(mode_bits);
-        let mut mode = if mode_bits == missing_bits(_py) {
-            "r".to_string()
-        } else if let Some(mode) = string_obj_to_owned(mode_obj) {
-            mode
-        } else {
-            let type_name = class_name_for_error(type_of_bits(_py, mode_bits));
-            let msg = format!("FileIO() argument 'mode' must be str, not {type_name}");
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-        };
-        if mode.contains('t') {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ValueError,
-                "FileIO() doesn't take text mode",
-            );
-        }
-        if !mode.contains('b') {
-            mode.push('b');
-        }
-        let mode_ptr = alloc_string(_py, mode.as_bytes());
-        if mode_ptr.is_null() {
-            return MoltObject::none().bits();
-        }
-        let mode_bits = MoltObject::from_ptr(mode_ptr).bits();
-        let buffering_bits = MoltObject::from_int(0).bits();
-        let none = MoltObject::none().bits();
-        let out = open_impl(
-            _py,
-            name_bits,
-            mode_bits,
-            buffering_bits,
-            none,
-            none,
-            none,
-            closefd_bits,
-            opener_bits,
-            OpenFileName::Original,
-            Some(cls_bits),
-        );
-        dec_ref_bits(_py, mode_bits);
-        out
     })
 }
 
 pub(crate) fn molt_file_io_init_attached_body(
     _py: &crate::PyToken<'_>,
-    _self_bits: u64,
-    _name_bits: u64,
-    _mode_bits: u64,
-    _closefd_bits: u64,
-    _opener_bits: u64,
+    self_bits: u64,
+    name_bits: u64,
+    mode_bits: u64,
+    closefd_bits: u64,
+    opener_bits: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, { MoltObject::none().bits() })
+    crate::with_attached_entry_nopanic!(_py, py, {
+        initialize_file(
+            py,
+            self_bits,
+            name_bits,
+            [mode_bits, closefd_bits, opener_bits],
+        )
+        .err()
+        .unwrap_or_else(|| MoltObject::none().bits())
+    })
 }
 
 #[allow(
@@ -1488,18 +1257,18 @@ pub(crate) fn molt_open_builtin_attached_body(
     opener_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        open_impl(
+        open_stream(
             _py,
-            file_bits,
-            mode_bits,
-            buffering_bits,
-            encoding_bits,
-            errors_bits,
-            newline_bits,
-            closefd_bits,
-            opener_bits,
-            OpenFileName::Resolved,
-            None,
+            OpenCall {
+                file: file_bits,
+                mode: mode_bits,
+                buffering: buffering_bits,
+                encoding: encoding_bits,
+                errors: errors_bits,
+                newline: newline_bits,
+                closefd: closefd_bits,
+                opener: opener_bits,
+            },
         )
     })
 }
@@ -1511,7 +1280,7 @@ pub(crate) fn molt_io_open_code_attached_body(py: &crate::PyToken<'_>, path: u64
             .as_ptr()
             .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING);
         if !is_str {
-            let found = class_name_for_error(type_of_bits(py, path));
+            let found = object_type_name(py, TypeNameForm::BadArgument, path);
             let message = format!("open_code() argument 'path' must be str, not {found}");
             return raise_exception(py, BuiltinExc::TypeError, &message);
         }
@@ -1520,20 +1289,7 @@ pub(crate) fn molt_io_open_code_attached_body(py: &crate::PyToken<'_>, path: u64
             return MoltObject::none().bits();
         }
         let mode = MoltObject::from_ptr(mode).bits();
-        let none = MoltObject::none().bits();
-        let file = open_impl(
-            py,
-            path,
-            mode,
-            MoltObject::from_int(-1).bits(),
-            none,
-            none,
-            none,
-            MoltObject::from_bool(true).bits(),
-            none,
-            OpenFileName::Resolved,
-            None,
-        );
+        let file = open_stream(py, OpenCall::with_defaults(path, mode));
         dec_ref_bits(py, mode);
         file
     })

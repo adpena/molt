@@ -159,23 +159,71 @@ primitive's scope. Whole-compiler verification remains open.
 ### Judging a sealed compiler image
 
 Give the Unix [boxed interpreter](../../../../runtime/molt-runtime/src/tir_reference.rs)
-the exact file from the producer. The first field of a replay request is
-`{"rows": path}` for the complete addressed image from `--image`, or
-`{"document": path}` for diagnostic JSON from `--emit-ir`. The differential
-adapter still requests the latter. The producer chooses the format. Never
-translate a program through JSON to judge it. A missing body, trailing bytes
-or a format mismatch refuses that observation. The next request in the
-stream must still run.
+the exact file from the producer. The first field of a replay request is the
+subject. `{"final": {"path": path, "digest": digest}}` is the TIR that the
+object is made from, with `late_tir.digest` of the build reply. The judge
+computes the digest again from the file, runs no pass, and decodes and verifies
+a body when the program first enters it. `{"source": path}` is the document
+before TIR, and the program runs after each pass. Never translate a program
+through JSON to judge it. A missing body, trailing bytes, another digest or a
+format mismatch refuses that observation. The next request in the stream must still run.
+The row of a program has the seconds that the judge used in each phase, the
+number of functions and the steps of the execution (`effort`). The judge also
+names each phase when it begins.
+A program that uses all its time gets the outcome `limit` and names the phase
+that did not end. The worker then starts a new judge for its next program. A judge that breaks the protocol
+stops the admission of programs.
+
+`tests/molt_diff.py --tir-reference` builds each program with
+one call of `molt-backend --build`. The call writes the TIR that the judge
+reads and links the guest that runs. The final TIR is the one that the object
+of the guest is made from. The gates build with a `dev` compiler, whose debug
+assertions check the pass contracts on each program. No Python stage
+lowers a program, and no other compiler builds the guest. This mode is native
+only.
+
+`tests/molt_diff.py --image-route` makes the same build without the judge and
+compares the guest with CPython as each test asks. Such a build writes no TIR.
+It links the objects of the compiled library, which the toolchain step makes
+once for a compiler, a target and a pinned Lib, so a program compiles only its
+own modules. Use it to run many programs and to find what the route refuses.
+The guest gets the `--build-profile` of the run. This mode proves the image
+route. It is no verdict on a compiler that a user still runs.
+
+The selection includes the flagship programs. CPython, the guest and the judge
+get the same arguments and package directories, and the row records the
+arguments. The sample always keeps a program that the list names on its own.
+
+Each selected program has one typed `image` row in `item_results`. Its `end` is
+one member of `ImageEnd` (`tools/compat/image_route.py`): for example `equal`,
+`different`, `refused`, `build_timeout` or `not_run`. The end alone decides the
+status of the program (`ImageEnd.status`). `image.ends` of the summary
+counts them, and the counts add up to the selected programs. A source that
+CPython and Molt reject alike ends as `source_rejected`. With two different
+errors it ends as `different`. Neither counts as a refusal. `image.refusals` has, for each refusal kind, the `refused` programs that
+it stops (`programs`) and those that nothing else stops (`only`).
+`image.failures` has the `failed` programs for each stage that the compiler
+names. The compiler refuses only the content of a program. An error of the
+request, the toolchain or the host ends as `failed`. `reached` of the row
+names the last stage that the program entered:
+`none`, `admit`, `image_bind`, `seal`, `published` or `judged`. The compiler's
+reply stays in the row unchanged, with every refusal. `image.stages` counts
+programs and modules for each stage. A refused program is uncalibrated, and the run is red. It is never
+an expected failure. A guest that ran and gave another output than CPython
+fails, even if the judge refused.
+
+A source that CPython rejects at compilation has no program to judge. The
+compiler must reject it too, with the same exception type and message. Its
+outcome is `rejected`. If CPython accepts the source, the run stays red.
 
 Replay inputs carry the program name in `argv0` and optional trailing
 arguments in `args`, an ordered array of strings. Supply the same operands
 to CPython and the linked program. Each observation replaces the whole
 argument vector, including empty arguments. Omitting `args` resets it to
-the program name alone. Final replay owns one set of local bodies. Only
-pass-by-pass inspection needs a separate view of the other functions.
+the program name alone. Only pass-by-pass inspection runs the
+passes in the judge.
 
-For a three-way comparison, feed the same rows to the native backend with
-`--ir-file`, link the object, and supply both the pinned CPython observation
+For a three-way comparison, supply both the pinned CPython observation
 and the guest's exit code and raw streams to final replay. Require a positive
 observation count, the expected output fingerprint, no difference, refusal
 or limit, and a matching compiled result. Change each expected stream
@@ -232,8 +280,8 @@ a semantic dependency. Check each candidate against its historical bad case.
 
 ### Findings and fixture custody
 
-Use the identity projected by `tools/gen_finding_ids.py` from the ledger.
-`tests/findings/finding_ids.py` separates open from fixed IDs. Check both
+Name a finding by its ledger key. `tests/findings` reads the open and fixed
+keys from the ledger at import. Check both
 static citations and runtime readers. Existing finding records in pytest,
 differential metadata and regrtest have one meaning. Only the documented
 assertion, exit and output or versioned failure reason can identify that

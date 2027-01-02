@@ -66,7 +66,7 @@ use super::records;
 use crate::builtins::exceptions::raise_key_error_with_key;
 use crate::object::HEADER_FLAG_IMMORTAL;
 use crate::object::cells::{cell_detach_value, cell_ptr_from_bits, cell_value_bits};
-use crate::object::code_layout::{CodeNameId, code_slots};
+use crate::object::code_layout::{CodeNameId, CodeSlotRole, code_slots, project_code_slots};
 use crate::object::layout::{CO_OPTIMIZED, code_flags};
 use crate::{
     MoltHeader, PyToken, TYPE_ID_DICT, TYPE_ID_FRAME_BINDINGS, alloc_dict_with_pairs, alloc_object,
@@ -76,8 +76,8 @@ use crate::{
 };
 
 /// The target's frame-object semantics. Derived once per compiled code object
-/// (`CompiledCodeSlot`) and carried by each activation and payload, never
-/// re-read from the target version at a call.
+/// (`CompiledCodeSlot`) for its activations, and once per payload at its first
+/// observation; never re-read from the target version at a call.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FramePolicy(FramePolicyBits);
 
@@ -363,6 +363,72 @@ impl ObserveError {
     }
 }
 
+/// Bind each home of the optimized frame `record` to its slot's value in the tuple `values_bits`. A cell or free slot takes the
+/// cell itself, and a local that compiled code keeps in a cell does too. The
+/// missing sentinel leaves its slot unbound. A record that the arena linked
+/// without homes binds nothing.
+pub(super) fn bind_slots(
+    py: &PyToken<'_>,
+    record: records::FrameRecord,
+    values_bits: u64,
+) -> Result<(), &'static str> {
+    let homes = record.bindings().writable_home_count();
+    if homes == 0 {
+        return Ok(());
+    }
+    let code = obj_from_bits(record.code_bits())
+        .as_ptr()
+        .ok_or("a frame's bindings require a code object")?;
+    let mut roles = vec![CodeSlotRole::Local; homes];
+    let slots = unsafe {
+        project_code_slots(py, code, |slot, role| {
+            if let Some(entry) = roles.get_mut(slot) {
+                *entry = role;
+            }
+        })
+    }?;
+    let base = record.base() as *mut FrameBindingHome;
+    let mut displaced = Vec::with_capacity(homes);
+    let bound = obj_from_bits(values_bits)
+        .as_ptr()
+        .filter(|&ptr| unsafe { object_type_id(ptr) } == crate::TYPE_ID_TUPLE)
+        .and_then(|ptr| unsafe {
+            crate::object::seq_access::with_immutable_tuple_slice(ptr, |values| {
+                if values.len() != homes || slots.names.len() != homes {
+                    return Err("a frame's values disagree with its code slots");
+                }
+                for (slot, (&value, role)) in values.iter().zip(&roles).enumerate() {
+                    let next = match (role, cell_ptr_from_bits(value).is_some()) {
+                        _ if is_missing_bits(py, value) => FrameBindingHome::UNBOUND,
+                        (CodeSlotRole::Local, false) => {
+                            FrameBindingHome::new(FrameHomeKind::Plain, value)
+                        }
+                        (CodeSlotRole::Local, true) => {
+                            FrameBindingHome::new(FrameHomeKind::PrivateCell, value)
+                        }
+                        (_, true) => FrameBindingHome::new(FrameHomeKind::Cell, value),
+                        (_, false) => return Err("a cell slot requires a cell"),
+                    };
+                    if next.holds_reference() {
+                        inc_ref_bits(py, value);
+                    }
+                    let previous = base.add(slot).replace(next);
+                    if previous.holds_reference() {
+                        displaced.push(previous.bits);
+                    }
+                }
+                Ok(())
+            })
+        })
+        .ok_or("a frame's values are not a tuple")
+        .flatten();
+    // A release can run code that observes the frame, so it comes last.
+    for bits in displaced {
+        dec_ref_bits(py, bits);
+    }
+    bound
+}
+
 fn code_slot_count(py: &PyToken<'_>, code_bits: u64) -> Result<usize, ObserveError> {
     let Some(code_ptr) = obj_from_bits(code_bits).as_ptr() else {
         return Ok(0);
@@ -492,15 +558,15 @@ pub(super) fn observe_record_while(
             "frame binding homes do not match the code layout",
         ));
     }
+    // The record's plan holds a policy only for the homes it releases: a class
+    // body, a module body and a frame without a plan have none. The frame
+    // object of each of them still follows the target.
+    let policy = FramePolicy::of_runtime(py);
     let payload = alloc_payload(
         py,
         code_bits,
         count,
-        FrameBindingState::new(
-            FrameBindingSource::LiveHomes,
-            bindings.optimized,
-            bindings.policy.0,
-        ),
+        FrameBindingState::new(FrameBindingSource::LiveHomes, bindings.optimized, policy.0),
         bindings.homes as u64,
     )?;
     if !selected() {
@@ -1219,6 +1285,9 @@ fn code_of(py: &PyToken<'_>, ptr: *mut u8) -> Result<*mut u8, ()> {
 /// The payload's code slot named `key`, in localsplus order (a name that is
 /// both a local and a cell has one slot). `Ok(None)`: not a code slot.
 fn code_slot_of(py: &PyToken<'_>, ptr: *mut u8, key: u64) -> Result<Option<usize>, ()> {
+    if !has_code_slots(ptr) {
+        return Ok(None);
+    }
     // The caller holds the key; the code object holds the slot names.
     let Some(key) = CodeNameId::lookup(py, key) else {
         return Ok(None);
@@ -1235,6 +1304,13 @@ fn code_slot_of(py: &PyToken<'_>, ptr: *mut u8, key: u64) -> Result<Option<usize
         .names
         .iter()
         .position(|&name| CodeNameId::lookup(py, name) == Some(key)))
+}
+
+/// Whether the payload's activation keeps its bindings in code slots
+/// (`CO_OPTIMIZED`). A module or class body binds names in a namespace instead,
+/// and its payload has no homes.
+fn has_code_slots(ptr: *mut u8) -> bool {
+    state_of(ptr).optimized()
 }
 
 /// Every code slot of the observed frame in slot order, each bound value
@@ -1258,6 +1334,9 @@ pub(crate) fn frame_bindings_items<'a, 'py>(
             inc_ref_bits(py, extra);
             items.extra = extra;
         }
+    }
+    if !has_code_slots(ptr) {
+        return Ok(items);
     }
     if let Some(task) = frame_bindings_live_activation(ptr) {
         // Owned pairs, in the activation's layout order.

@@ -1,10 +1,10 @@
 # molt Claude Code hooks
 
-One hook runs: a digest of live facts at session start. No hook blocks,
-delays or re-engages work (owner, 2026-10-21: the hooks exist to speed work
-up, not to stop it).
+Two hooks run: a digest of live facts at session start, and the records of
+earlier work on every worker order. No hook blocks, delays or re-engages work
+(owner, 2026-10-21: the hooks exist to speed work up, not to stop it).
 
-## The hook
+## The hooks
 
 `wiring.py` declares each hook (event, matcher, script, timeout);
 `tools/gen_claude_hooks.py` projects it into `.claude/settings.json`, which
@@ -16,6 +16,13 @@ the session digest. No Bash hook enforces them.
 | Event | Script | Job |
 |---|---|---|
 | `SessionStart` | `session_digest.py` | digest of live facts injected as context: pointers to AGENTS.md, the coordination context and the v1.0 ledger; the landing queue; the proof queue; live worktrees against `drift_harvest`'s SPRAWL threshold |
+| `PreToolUse` on `Agent` and `SendMessage` | `order_records.py` | an order that names ledger keys (`HF-<n>`) gets the lines `agent_coordination.py recall` finds for them: memory files, handoff notes, unlanded commits, ledger rows, tracked files. The hook appends them to the order (`updatedInput`) and returns them as context for the caller. After them it appends the contract of the order (`CONTRACT`): each ruling names its evidence, no step asks the host again for a state an earlier step knew, no class is named unknown, a new row lives in a repository test, and the memory-error classes are checked. The worker holds the integrator to it. It gives no permission decision. An order with no key, a call from inside a worker and an order that already has its block stay as they are |
+
+**Why the second hook (owner, 2026-12-31).** A rule "read X before you rule on
+Y" lived in a memory file. Only the memory index loads at session start, so
+the rule was not in context, and an order went out without the earlier work
+on its finding. The key in the order is an identity, so the hook needs no
+list of topics.
 
 The 2026-10-21 owner decision retired the Bash guard, the Stop legs
 (anti-recurrence, triality, magnitude-dismissal), the landing gate, session
@@ -62,4 +69,10 @@ queue reader.
 The settings.json shape, the `SessionStart` stdout-as-context behavior and
 the exit-code semantics were verified against
 `https://code.claude.com/docs/en/hooks` (2026-07-10; the 2026-10-21 review
-rechecked the exit codes and `CLAUDE_PROJECT_DIR`).
+rechecked the exit codes and `CLAUDE_PROJECT_DIR`). Read there on 2026-12-31
+for `PreToolUse`: a matcher is a list of exact tool names; `updatedInput`
+replaces the whole input and is valid with no `permissionDecision`;
+`additionalContext` arrives beside the tool result, at most 10,000
+characters; `agent_id` is set for a call from inside a worker; an edit of the
+settings reaches a running session. The page does not give the input of
+`SendMessage`; the hook reads `message`, and leaves the call alone without it.

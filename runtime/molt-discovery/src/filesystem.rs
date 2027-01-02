@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +20,8 @@ pub use ty_module_resolver::ModuleName;
 use ty_module_resolver::{FallibleStrategy, SearchPathSettings, SearchPathSettingsError};
 
 use crate::TargetMinor;
+
+mod frozen_sources_generated;
 
 #[salsa::db]
 #[derive(Clone)]
@@ -49,10 +52,57 @@ impl ruff_db::Db for ResolverDb {
 #[salsa::db]
 impl ty_module_resolver::Db for ResolverDb {}
 
+/// Who supplies the files below a search root. The plan says it once for each
+/// root, and each answer of the search has the owner of the root that gave it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RootOwner {
+    /// The selected release or Molt. A file or a directory that the search
+    /// cannot read there is a fault of the installation.
+    Toolchain,
+    /// The program. CPython does not see a directory that it cannot list.
+    Program,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SearchRoot {
+    pub path: PathBuf,
+    pub owner: RootOwner,
+}
+
+impl SearchRoot {
+    pub fn toolchain(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            owner: RootOwner::Toolchain,
+        }
+    }
+
+    pub fn program(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            owner: RootOwner::Program,
+        }
+    }
+
+    fn join(&self, name: &str) -> Self {
+        Self {
+            path: self.path.join(name),
+            owner: self.owner,
+        }
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub enum FilesystemProvider {
-    Source { file: PathBuf, is_package: bool },
-    Namespace(Vec<PathBuf>),
+    Source {
+        file: PathBuf,
+        is_package: bool,
+        owner: RootOwner,
+    },
+    Namespace(Vec<SearchRoot>),
+    /// A compiled module that the target's Python loads.
+    Extension(PathBuf),
     Absent,
 }
 
@@ -61,6 +111,7 @@ pub struct ModuleEntry {
     pub name: ModuleName,
     pub file: PathBuf,
     pub is_package: bool,
+    pub owner: RootOwner,
     pub package_root: Option<PathBuf>,
 }
 
@@ -78,11 +129,20 @@ pub struct FileEntry {
 pub enum LookupError {
     InvalidPackageRule(String),
     InvalidPackageAlias(String),
+    FrozenConflict(String),
+    MissingFrozenSource {
+        name: String,
+        path: PathBuf,
+    },
     NonUtf8Path(PathBuf),
     EntryFile {
         path: PathBuf,
         error: std::io::Error,
     },
+    /// A search root that is no directory.
+    NoDirectory(SearchRoot),
+    /// A directory of the toolchain that is there and that the search cannot list.
+    Unlisted(PathBuf),
     SearchPaths(SearchPathSettingsError),
 }
 
@@ -91,9 +151,21 @@ impl fmt::Display for LookupError {
         match self {
             Self::InvalidPackageRule(name) => write!(out, "invalid lookup package root {name:?}"),
             Self::InvalidPackageAlias(name) => write!(out, "invalid lookup package alias {name:?}"),
+            Self::FrozenConflict(name) => write!(out, "conflicting frozen source for {name}"),
+            Self::MissingFrozenSource { name, path } => write!(
+                out,
+                "missing frozen source for {name} at {}",
+                path.display()
+            ),
             Self::NonUtf8Path(path) => write!(out, "non-UTF-8 resolver path {}", path.display()),
             Self::EntryFile { path, error } => {
                 write!(out, "cannot select entry file {}: {error}", path.display())
+            }
+            Self::NoDirectory(root) => {
+                write!(out, "{} does not point to a directory", root.path.display())
+            }
+            Self::Unlisted(path) => {
+                write!(out, "cannot list the directory {}", path.display())
             }
             Self::SearchPaths(error) => error.fmt(out),
         }
@@ -114,24 +186,39 @@ pub enum SearchExtent {
 /// absent provider cannot escape its scope by falling back to a broader rule.
 #[derive(Clone, Debug)]
 pub struct SearchPlan {
-    default: Vec<PathBuf>,
+    default: Vec<SearchRoot>,
     packages: BTreeMap<(ModuleName, SearchExtent), RootOrder>,
-    orders: Vec<Vec<PathBuf>>,
-    aliases: Vec<(ModuleName, PathBuf)>,
+    orders: Vec<Vec<SearchRoot>>,
+    aliases: Vec<(ModuleName, SearchRoot)>,
+    frozen: &'static [(&'static str, &'static str)],
     withheld: BTreeSet<ModuleName>,
     entry_excluded_root: Option<PathBuf>,
+    extension_suffixes: Vec<String>,
 }
 
 impl SearchPlan {
-    pub fn new(default: Vec<PathBuf>) -> Self {
+    pub fn new(default: Vec<SearchRoot>) -> Self {
         Self {
             default,
             packages: BTreeMap::new(),
             orders: Vec::new(),
             aliases: Vec::new(),
+            frozen: &[],
             withheld: BTreeSet::new(),
             entry_excluded_root: None,
+            extension_suffixes: Vec::new(),
         }
+    }
+
+    /// A plan in which the toolchain has no root yet.
+    pub fn of_program(default: impl IntoIterator<Item = PathBuf>) -> Self {
+        Self::new(default.into_iter().map(SearchRoot::program).collect())
+    }
+
+    /// The suffixes of the target's `importlib.machinery.EXTENSION_SUFFIXES`.
+    /// Without them the search finds sources only.
+    pub fn find_extensions(&mut self, suffixes: Vec<String>) {
+        self.extension_suffixes = suffixes;
     }
 
     /// Names that resolve to nothing, with their descendants, whatever alias
@@ -147,23 +234,21 @@ impl SearchPlan {
     /// Scope a directory before deriving per-package orders. Its files
     /// remain addressable by the explicit scopes that own them.
     pub fn remove_default_root(&mut self, directory: &Path) {
-        self.default.retain(|root| root != directory);
+        self.default.retain(|root| root.path != directory);
     }
 
-    pub fn default_roots(&self) -> &[PathBuf] {
+    pub fn default_roots(&self) -> &[SearchRoot] {
         &self.default
     }
 
-    pub fn package_roots(&self) -> impl Iterator<Item = (&str, SearchExtent, &[PathBuf])> {
+    pub fn package_roots(&self) -> impl Iterator<Item = (&str, SearchExtent, &[SearchRoot])> {
         self.packages.iter().map(|((name, extent), order)| {
             (name.as_str(), *extent, self.orders[order.0].as_slice())
         })
     }
 
-    pub fn package_aliases(&self) -> impl DoubleEndedIterator<Item = (&ModuleName, &Path)> {
-        self.aliases
-            .iter()
-            .map(|(name, path)| (name, path.as_path()))
+    pub fn package_aliases(&self) -> impl DoubleEndedIterator<Item = (&ModuleName, &SearchRoot)> {
+        self.aliases.iter().map(|(name, root)| (name, root))
     }
 
     /// The CPython regression fixture's lookup root participates in imports
@@ -222,9 +307,9 @@ impl SearchPlan {
             .rev()
             .filter_map(|(prefix, root)| {
                 Some((
-                    root.components().count(),
+                    root.path.components().count(),
                     prefix,
-                    file.strip_prefix(root).ok()?,
+                    file.strip_prefix(&root.path).ok()?,
                 ))
             })
             .max_by_key(|&(depth, _, _)| depth)
@@ -241,6 +326,7 @@ impl SearchPlan {
             .default
             .iter()
             .rev()
+            .map(|root| &root.path)
             .filter(|root| self.entry_excluded_root.as_ref() != Some(*root))
             .filter_map(|root| Some((root.components().count(), file.strip_prefix(root).ok()?)))
             .max_by_key(|&(depth, _)| depth)
@@ -263,19 +349,48 @@ impl SearchPlan {
         })
     }
 
+    /// Install bootstrap aliases from the selected CPython release. The
+    /// caller owns admission of the Lib root and validation of its bytes.
+    /// Return the same mapping for subsequent member checks.
+    pub fn install_frozen_sources(
+        &mut self,
+        target: TargetMinor,
+        lib: &Path,
+    ) -> Result<&'static [(&'static str, &'static str)], LookupError> {
+        let frozen = frozen_sources_generated::frozen_sources(target);
+        for &(name, source) in frozen {
+            let path = lib.join(source.replace('.', "/"));
+            if self
+                .package_aliases()
+                .any(|(other, root)| other.as_str() == name && root.path != path)
+            {
+                return Err(LookupError::FrozenConflict(name.into()));
+            }
+        }
+        for &(name, source) in frozen {
+            let root = SearchRoot::toolchain(lib.join(source.replace('.', "/")));
+            self.alias_package(name, root)?;
+        }
+        self.frozen = frozen;
+        Ok(frozen)
+    }
+
     /// Bind a logical package name to an admitted source location. A forward
     /// lookup uses the first location for a name. A file entry can be named
     /// from any admitted alias that contains it.
-    pub fn alias_package(&mut self, name: &str, path: PathBuf) -> Result<(), LookupError> {
+    pub fn alias_package(&mut self, name: &str, root: SearchRoot) -> Result<(), LookupError> {
         let alias = ModuleName::new(name)
             .filter(|_| name.is_ascii())
             .ok_or_else(|| LookupError::InvalidPackageAlias(name.into()))?;
         if !self
             .aliases
             .iter()
-            .any(|(registered, root)| *registered == alias && *root == path)
+            .any(|(registered, held)| *registered == alias && *held == root)
         {
-            self.aliases.push((alias, path));
+            if self.frozen.iter().any(|&(frozen, _)| frozen == name) {
+                return Err(LookupError::FrozenConflict(name.into()));
+            }
+            self.aliases.push((alias, root));
         }
         Ok(())
     }
@@ -285,7 +400,7 @@ impl SearchPlan {
     pub fn restrict_packages(
         &mut self,
         names: impl IntoIterator<Item = (ModuleName, SearchExtent)>,
-        roots: Vec<PathBuf>,
+        roots: Vec<SearchRoot>,
     ) -> Result<(), LookupError> {
         let order = RootOrder(self.orders.len());
         self.orders.push(roots);
@@ -435,7 +550,7 @@ impl ProviderLookups {
 pub struct FilesystemResolver {
     db: ResolverDb,
     target: TargetMinor,
-    contexts: RefCell<BTreeSet<Vec<PathBuf>>>,
+    contexts: RefCell<BTreeSet<Vec<SearchRoot>>>,
 }
 
 impl FilesystemResolver {
@@ -484,6 +599,7 @@ impl FilesystemResolver {
         (self.db.files.try_system(&self.db, path).is_some()
             && system_path_to_directory(&self.db, path).is_ok())
             || self.contexts.borrow().iter().flatten().any(|root| {
+                let root = &root.path;
                 if root.is_absolute() {
                     root.starts_with(path.as_std_path())
                 } else {
@@ -500,13 +616,18 @@ impl FilesystemResolver {
         self.target
     }
 
-    fn register_roots(&self, scope: &[PathBuf]) -> Result<(), LookupError> {
+    fn register_roots(&self, scope: &[SearchRoot]) -> Result<(), LookupError> {
         let mut contexts = self.contexts.borrow_mut();
         if !contexts.contains(scope) {
-            let roots = scope
-                .iter()
-                .map(|path| system_path(path))
-                .collect::<Result<_, _>>()?;
+            let mut roots = Vec::with_capacity(scope.len());
+            for root in scope {
+                let path = system_path(&root.path)?;
+                // ty refuses it too, and does not say whose it is.
+                if !self.db.system.is_directory(&path) {
+                    return Err(LookupError::NoDirectory(root.clone()));
+                }
+                roots.push(path);
+            }
             SearchPathSettings::new(roots)
                 .to_search_paths(
                     &self.db.system,
@@ -523,36 +644,49 @@ impl FilesystemResolver {
     /// All scopes borrow one revision. A scope registers its filesystem roots
     /// when a query uses it. Equal ordered roots share one Astral context.
     pub fn search_plan<'db>(&'db mut self, plan: &'db SearchPlan) -> PlannedSearch<'db> {
+        let suffixes = plan.extension_suffixes.as_slice();
         PlannedSearch {
-            default: self.search(plan.default_roots()),
+            default: self.search(plan.default_roots(), suffixes),
             packages: plan
                 .packages
                 .iter()
                 .map(|((name, extent), order)| ((name.as_str(), *extent), *order))
                 .collect(),
-            orders: plan.orders.iter().map(|roots| self.search(roots)).collect(),
+            orders: (plan.orders.iter())
+                .map(|roots| self.search(roots, suffixes))
+                .collect(),
             aliases: plan
                 .package_aliases()
                 .rev()
                 .map(|(name, root)| {
                     let search = FilesystemSearch {
                         resolver: self,
-                        roots: Cow::Owned(vec![self.cwd().join(root)]),
+                        roots: Cow::Owned(vec![SearchRoot {
+                            path: self.cwd().join(&root.path),
+                            owner: root.owner,
+                        }]),
                         registered: Cell::new(false),
+                        suffixes,
                         lookups: None,
                     };
                     (name.as_str(), search)
                 })
                 .collect(),
+            frozen: plan.frozen,
             withheld: plan.withheld.iter().map(ModuleName::as_str).collect(),
         }
     }
 
-    fn search<'db>(&'db self, roots: &'db [PathBuf]) -> FilesystemSearch<'db> {
+    fn search<'db>(
+        &'db self,
+        roots: &'db [SearchRoot],
+        suffixes: &'db [String],
+    ) -> FilesystemSearch<'db> {
         FilesystemSearch {
             resolver: self,
             roots: Cow::Borrowed(roots),
             registered: Cell::new(false),
+            suffixes,
             lookups: None,
         }
     }
@@ -563,6 +697,7 @@ pub struct PlannedSearch<'db> {
     packages: BTreeMap<(&'db str, SearchExtent), RootOrder>,
     orders: Vec<FilesystemSearch<'db>>,
     aliases: BTreeMap<&'db str, FilesystemSearch<'db>>,
+    frozen: &'static [(&'static str, &'static str)],
     withheld: BTreeSet<&'db str>,
 }
 
@@ -580,18 +715,59 @@ impl<'db> PlannedSearch<'db> {
     pub fn module_entry(&self, name: &ModuleName) -> Result<Option<ModuleEntry>, LookupError> {
         let main = name.join(&ModuleName::new_static("__main__").expect("valid main name"));
         for candidate in [&main, name] {
-            if let FilesystemProvider::Source { file, is_package } =
-                self.resolve(candidate.as_str())?
+            if let FilesystemProvider::Source {
+                file,
+                is_package,
+                owner,
+            } = self.resolve(candidate.as_str())?
             {
                 return Ok(Some(ModuleEntry {
                     name: candidate.clone(),
                     package_root: dotted_entry_package_root(&file, candidate.as_str(), is_package),
                     file,
                     is_package,
+                    owner,
                 }));
             }
         }
         Ok(None)
+    }
+
+    /// If the toolchain must have a source of `name` when the search finds none.
+    /// The package above it decides: if the program supplies that one, no file of
+    /// the toolchain is below it, as in CPython.
+    pub fn below_toolchain(&self, name: &str) -> Result<bool, LookupError> {
+        let Some((parent, _)) = name.rsplit_once('.') else {
+            return Ok(true);
+        };
+        Ok(match self.resolve(parent)? {
+            FilesystemProvider::Source { owner, .. } => owner == RootOwner::Toolchain,
+            FilesystemProvider::Namespace(portions) => {
+                let mut portions = portions.iter();
+                portions.any(|portion| portion.owner == RootOwner::Toolchain)
+            }
+            FilesystemProvider::Extension(_) => false,
+            FilesystemProvider::Absent => self.below_toolchain(parent)?,
+        })
+    }
+
+    /// The toolchain directory that must supply `name`: a rule for this exact
+    /// module names it.
+    pub fn promised(&self, name: &str) -> Option<&Path> {
+        let order = self.packages.get(&(name, SearchExtent::Module))?;
+        (self.orders[order.0].roots.iter().rev())
+            .find(|root| root.owner == RootOwner::Toolchain)
+            .map(|root| root.path.as_path())
+    }
+
+    /// Where an alias places `name`, without a suffix.
+    pub fn alias_location(&self, name: &str) -> Option<PathBuf> {
+        let (prefix, search) =
+            package_prefixes(name).find_map(|prefix| Some((prefix, self.aliases.get(prefix)?)))?;
+        let below = name[prefix.len()..].split('.').skip(1);
+        let mut path = search.roots[0].path.clone();
+        path.extend(below);
+        Some(path)
     }
 
     pub fn resolve(&self, name: &str) -> Result<FilesystemProvider, LookupError> {
@@ -602,12 +778,19 @@ impl<'db> PlannedSearch<'db> {
         if name
             .split('.')
             .any(|component| component.is_empty() || component.contains(['/', '\\', ':', '\0']))
-            || package_prefixes(name).any(|prefix| self.withheld.contains(prefix))
+            || package_prefixes(name).any(|prefix| {
+                self.withheld.contains(prefix)
+                    // Frozen source modules cannot have ordinary package children.
+                    || (prefix != name && self.frozen.iter().any(|&(frozen, _)| frozen == prefix))
+            })
         {
             return Ok(FilesystemProvider::Absent);
         }
         let alias = self.resolve_alias(name)?;
-        if matches!(alias, FilesystemProvider::Source { .. }) {
+        if matches!(
+            alias,
+            FilesystemProvider::Source { .. } | FilesystemProvider::Extension(_)
+        ) {
             return Ok(alias);
         }
         // A package initializer can have a narrower grant than its children
@@ -624,7 +807,10 @@ impl<'db> PlannedSearch<'db> {
             .resolve(name)?;
         Ok(
             if matches!(alias, FilesystemProvider::Namespace(_))
-                && !matches!(standard, FilesystemProvider::Source { .. })
+                && !matches!(
+                    standard,
+                    FilesystemProvider::Source { .. } | FilesystemProvider::Extension(_)
+                )
             {
                 alias
             } else {
@@ -637,14 +823,29 @@ impl<'db> PlannedSearch<'db> {
         for prefix in package_prefixes(name) {
             if let Some(search) = self.aliases.get(prefix) {
                 let provider = search.root_provider(&search.roots[0], ProviderCheck::Metadata)?;
+                if self.frozen.iter().any(|&(frozen, _)| frozen == prefix)
+                    && !matches!(
+                        provider,
+                        FilesystemProvider::Source {
+                            is_package: false,
+                            ..
+                        }
+                    )
+                {
+                    return Err(LookupError::MissingFrozenSource {
+                        name: prefix.into(),
+                        path: search.roots[0].path.with_extension("py"),
+                    });
+                }
                 // A module file is no search root and has no submodule.
                 // Only a package directory has an environment.
                 if matches!(
                     provider,
-                    FilesystemProvider::Source {
-                        is_package: false,
-                        ..
-                    }
+                    FilesystemProvider::Extension(_)
+                        | FilesystemProvider::Source {
+                            is_package: false,
+                            ..
+                        }
                 ) {
                     return Ok(if prefix == name {
                         provider
@@ -672,8 +873,9 @@ fn package_prefixes(name: &str) -> impl Iterator<Item = &str> {
 
 struct FilesystemSearch<'db> {
     resolver: &'db FilesystemResolver,
-    roots: Cow<'db, [PathBuf]>,
+    roots: Cow<'db, [SearchRoot]>,
     registered: Cell<bool>,
+    suffixes: &'db [String],
     lookups: Option<&'db ProviderLookups>,
 }
 
@@ -693,6 +895,7 @@ impl FilesystemSearch<'_> {
         &self,
         path: &Path,
         check: ProviderCheck,
+        owner: RootOwner,
     ) -> Result<ProviderPathKind, LookupError> {
         let db = &self.resolver.db;
         let system = SystemPath::from_std_path(path)
@@ -708,8 +911,12 @@ impl FilesystemSearch<'_> {
                     None => ProviderPathKind::Absent,
                 },
                 Err(_) => {
+                    let is_there = ProviderPathKind::at(db, parent) == ProviderPathKind::Directory;
+                    if is_there && owner == RootOwner::Toolchain {
+                        return Err(LookupError::Unlisted(parent.as_std_path().to_owned()));
+                    }
                     if let Some(lookups) = self.lookups
-                        && ProviderPathKind::at(db, parent) == ProviderPathKind::Directory
+                        && is_there
                     {
                         lookups.record(parent.as_std_path(), check, ProviderPathKind::Unlisted);
                     }
@@ -727,30 +934,61 @@ impl FilesystemSearch<'_> {
 
     fn root_provider(
         &self,
-        root: &Path,
+        root: &SearchRoot,
         check: ProviderCheck,
     ) -> Result<FilesystemProvider, LookupError> {
-        let directory = self.path_kind(root, check)? == ProviderPathKind::Directory;
+        let SearchRoot { path, owner } = root;
+        let owner = *owner;
+        let directory = self.path_kind(path, check, owner)? == ProviderPathKind::Directory;
         if directory {
-            let package = root.join("__init__.py");
-            if self.path_kind(&package, ProviderCheck::Metadata)? == ProviderPathKind::File {
+            if let Some(file) = self.extension(path, "__init__", owner)? {
+                return Ok(FilesystemProvider::Extension(file));
+            }
+            let package = path.join("__init__.py");
+            if self.path_kind(&package, ProviderCheck::Metadata, owner)? == ProviderPathKind::File {
                 return Ok(FilesystemProvider::Source {
                     file: package,
                     is_package: true,
+                    owner,
                 });
             }
         }
-        let source = root.with_extension("py");
-        if self.path_kind(&source, check)? == ProviderPathKind::File {
+        if let Some((parent, name)) = path.parent().zip(path.file_name().and_then(OsStr::to_str))
+            && let Some(file) = self.extension(parent, name, owner)?
+        {
+            return Ok(FilesystemProvider::Extension(file));
+        }
+        let source = path.with_extension("py");
+        if self.path_kind(&source, check, owner)? == ProviderPathKind::File {
             return Ok(FilesystemProvider::Source {
                 file: source,
                 is_package: false,
+                owner,
             });
         }
         if directory {
-            return Ok(FilesystemProvider::Namespace(vec![root.to_owned()]));
+            return Ok(FilesystemProvider::Namespace(vec![root.clone()]));
         }
         Ok(FilesystemProvider::Absent)
+    }
+
+    /// The file by which the target's Python loads `name` as compiled code.
+    /// Its finder tries these suffixes, in this order, before the source. A
+    /// file with the tag of another interpreter is no candidate. Each file that
+    /// this did not find is a premise of the source that it selects.
+    fn extension(
+        &self,
+        directory: &Path,
+        name: &str,
+        owner: RootOwner,
+    ) -> Result<Option<PathBuf>, LookupError> {
+        for suffix in self.suffixes {
+            let file = directory.join(format!("{name}{suffix}"));
+            if self.path_kind(&file, ProviderCheck::Entry, owner)? == ProviderPathKind::File {
+                return Ok(Some(file));
+            }
+        }
+        Ok(None)
     }
 
     fn resolve(&self, name: &str) -> Result<FilesystemProvider, LookupError> {
@@ -769,9 +1007,10 @@ impl FilesystemSearch<'_> {
                 FilesystemProvider::Source {
                     mut file,
                     is_package: true,
+                    owner,
                 } => {
                     file.pop();
-                    Cow::Owned(vec![file])
+                    Cow::Owned(vec![SearchRoot { path: file, owner }])
                 }
                 _ => return Ok(FilesystemProvider::Absent),
             };
@@ -779,12 +1018,21 @@ impl FilesystemSearch<'_> {
         Ok(FilesystemProvider::Absent)
     }
 
-    fn component(&self, roots: &[PathBuf], name: &str) -> Result<FilesystemProvider, LookupError> {
+    fn component(
+        &self,
+        roots: &[SearchRoot],
+        name: &str,
+    ) -> Result<FilesystemProvider, LookupError> {
         let mut portions = Vec::new();
         for root in roots {
-            let path = self.resolver.cwd().join(root).join(name);
-            match self.root_provider(&path, ProviderCheck::Entry)? {
-                source @ FilesystemProvider::Source { .. } => return Ok(source),
+            let root = SearchRoot {
+                path: self.resolver.cwd().join(&root.path),
+                owner: root.owner,
+            };
+            match self.root_provider(&root.join(name), ProviderCheck::Entry)? {
+                found @ (FilesystemProvider::Source { .. } | FilesystemProvider::Extension(_)) => {
+                    return Ok(found);
+                }
                 FilesystemProvider::Namespace(paths) => portions.extend(paths),
                 FilesystemProvider::Absent => {}
             }
@@ -807,6 +1055,78 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn frozen_bootstrap_uses_the_selected_lib_before_ordinary_roots() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let project = cwd.join("project");
+        let lib = cwd.join("Lib");
+        fs::create_dir(&project).unwrap();
+        fs::create_dir(&lib).unwrap();
+        let mut plan = SearchPlan::of_program([project.clone(), lib.clone()]);
+        let target = TargetMinor::Py315;
+        let frozen = plan.install_frozen_sources(target, &lib).unwrap();
+        assert!(!frozen.is_empty());
+        for &(name, source) in frozen {
+            let file = lib.join(source.replace('.', "/")).with_extension("py");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, "value = 1").unwrap();
+            fs::write(project.join(name).with_extension("py"), "value = 2").unwrap();
+            let shadow = project.join(name);
+            fs::create_dir_all(&shadow).unwrap();
+            fs::write(shadow.join("__init__.py"), "value = 3").unwrap();
+            fs::write(shadow.join("child.py"), "value = 4").unwrap();
+        }
+        let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
+        for &(name, source) in frozen {
+            assert_eq!(
+                resolver
+                    .search_plan(&plan)
+                    .resolve(&format!("{name}.child"))
+                    .unwrap(),
+                FilesystemProvider::Absent
+            );
+            assert_eq!(
+                resolver.search_plan(&plan).resolve(name).unwrap(),
+                FilesystemProvider::Source {
+                    file: lib.join(source.replace('.', "/")).with_extension("py"),
+                    is_package: false,
+                    owner: RootOwner::Toolchain,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn missing_frozen_source_cannot_select_an_application_shadow() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let target = TargetMinor::Py315;
+        let mut plan = SearchPlan::of_program([cwd.clone()]);
+        let lib = cwd.join("Lib");
+        let frozen = plan.install_frozen_sources(target, &lib).unwrap();
+        let name = frozen[0].0;
+        let shadow = cwd.join(name);
+        fs::write(shadow.with_extension("py"), "value = 2").unwrap();
+        let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
+        assert!(matches!(
+            resolver.search_plan(&plan).resolve(name),
+            Err(LookupError::MissingFrozenSource { .. })
+        ));
+        assert!(matches!(
+            plan.alias_package(name, SearchRoot::program(shadow.clone())),
+            Err(LookupError::FrozenConflict(_))
+        ));
+        let mut other = SearchPlan::of_program([cwd.clone()]);
+        other
+            .alias_package(name, SearchRoot::program(shadow))
+            .unwrap();
+        assert!(matches!(
+            other.install_frozen_sources(target, &lib),
+            Err(LookupError::FrozenConflict(_))
+        ));
+    }
+
+    #[test]
     fn file_entry_names_follow_sdk_alias_and_program_root_precedence() {
         let workspace = tempfile::tempdir().unwrap();
         let cwd = fs::canonicalize(workspace.path()).unwrap();
@@ -818,13 +1138,18 @@ mod tests {
         for root in [&sdk, &deep, &other, &regression_root] {
             fs::create_dir_all(root).unwrap();
         }
-        let mut plan = SearchPlan::new(vec![cwd.clone(), regression_root.clone()]);
+        let mut plan = SearchPlan::of_program([cwd.clone(), regression_root.clone()]);
         plan.exclude_file_entry_root(regression_root);
-        plan.alias_package("z_first", package.clone()).unwrap();
-        plan.alias_package("z_first", other).unwrap();
-        plan.alias_package("a_second", package).unwrap();
-        plan.alias_package("inner", deep).unwrap();
-        plan.alias_package("sdk_alias", sdk.clone()).unwrap();
+        plan.alias_package("z_first", SearchRoot::program(package.clone()))
+            .unwrap();
+        plan.alias_package("z_first", SearchRoot::program(other))
+            .unwrap();
+        plan.alias_package("a_second", SearchRoot::program(package))
+            .unwrap();
+        plan.alias_package("inner", SearchRoot::program(deep))
+            .unwrap();
+        plan.alias_package("sdk_alias", SearchRoot::program(sdk.clone()))
+            .unwrap();
         for (path, name, is_package, package_root) in [
             ("vendor/__init__.py", "z_first", true, Some("vendor")),
             ("vendor/sub.py", "z_first.sub", false, Some("vendor")),
@@ -861,9 +1186,52 @@ mod tests {
             resolver.search_plan(&plan).resolve("z_first.sub").unwrap(),
             FilesystemProvider::Source {
                 file: cwd.join("vendor/sub.py"),
-                is_package: false
+                is_package: false,
+                owner: RootOwner::Program,
             },
         );
+    }
+
+    #[test]
+    fn only_an_extension_of_the_target_precedes_the_source() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        fs::create_dir_all(cwd.join("package")).unwrap();
+        for file in [
+            "plain.so",
+            "both.cpython-315-darwin.so",
+            "both.py",
+            "older.cpython-312-darwin.so",
+            "older.py",
+            "package/__init__.abi3.so",
+        ] {
+            fs::write(cwd.join(file), "").unwrap();
+        }
+        let mut plan = SearchPlan::of_program([cwd.clone()]);
+        plan.find_extensions(
+            [".cpython-315-darwin.so", ".abi3.so", ".so"]
+                .map(Into::into)
+                .into(),
+        );
+        let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
+        let search = resolver.search_plan(&plan);
+        let extension = |file| FilesystemProvider::Extension(cwd.join(file));
+        for (name, provider) in [
+            ("plain", extension("plain.so")),
+            ("plain.child", FilesystemProvider::Absent),
+            ("both", extension("both.cpython-315-darwin.so")),
+            (
+                "older",
+                FilesystemProvider::Source {
+                    file: cwd.join("older.py"),
+                    is_package: false,
+                    owner: RootOwner::Program,
+                },
+            ),
+            ("package", extension("package/__init__.abi3.so")),
+        ] {
+            assert_eq!(search.resolve(name).unwrap(), provider, "{name}");
+        }
     }
 
     #[test]
@@ -874,7 +1242,7 @@ mod tests {
         let dependency = cwd.join("dependency");
         let source = dependency.join("sample.py");
         let shadow = project.join("sample.py");
-        let roots = [project.clone(), dependency.clone()];
+        let plan = [project.clone(), dependency.clone()].map(SearchRoot::program);
         fs::create_dir_all(&project).unwrap();
         fs::create_dir_all(&dependency).unwrap();
         fs::write(&source, "value = 1\n").unwrap();
@@ -884,30 +1252,31 @@ mod tests {
         let from = |path: &Path| FilesystemProvider::Source {
             file: path.to_path_buf(),
             is_package: false,
+            owner: RootOwner::Program,
         };
         assert_eq!(
-            resolver.search(&roots).resolve("sample").unwrap(),
+            resolver.search(&plan, &[]).resolve("sample").unwrap(),
             from(&source)
         );
 
         fs::write(&shadow, "value = 2\n").unwrap();
         resolver.synchronize(std::slice::from_ref(&shadow)).unwrap();
         assert_eq!(
-            resolver.search(&roots).resolve("sample").unwrap(),
+            resolver.search(&plan, &[]).resolve("sample").unwrap(),
             from(&shadow)
         );
 
         fs::remove_file(&shadow).unwrap();
         resolver.synchronize(std::slice::from_ref(&shadow)).unwrap();
         assert_eq!(
-            resolver.search(&roots).resolve("sample").unwrap(),
+            resolver.search(&plan, &[]).resolve("sample").unwrap(),
             from(&source)
         );
 
         fs::remove_file(&source).unwrap();
         resolver.synchronize(&[source]).unwrap();
         assert_eq!(
-            resolver.search(&roots).resolve("sample").unwrap(),
+            resolver.search(&plan, &[]).resolve("sample").unwrap(),
             FilesystemProvider::Absent
         );
     }
@@ -927,7 +1296,7 @@ mod tests {
         fs::write(next.join("nested/added.py"), "").unwrap();
         fs::write(next.join("nested/return.py"), "").unwrap();
 
-        let plan = SearchPlan::new(vec![cwd.clone()]);
+        let plan = SearchPlan::of_program([cwd.clone()]);
         let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
         let queries = |resolver: &mut FilesystemResolver| {
             let search = resolver.search_plan(&plan);
@@ -941,6 +1310,7 @@ mod tests {
         let source = |name: &str| FilesystemProvider::Source {
             file: old.join("nested").join(name),
             is_package: false,
+            owner: RootOwner::Program,
         };
         assert_eq!(
             queries(&mut resolver),
@@ -981,18 +1351,23 @@ mod tests {
 
         let mut resolver =
             FilesystemResolver::new(&cwd, TargetMinor::from_minor(15).unwrap()).unwrap();
-        let plan = SearchPlan::new(roots.to_vec());
+        let plan = SearchPlan::of_program(roots.to_vec());
         let lookups = ProviderLookups::default();
         let search = resolver.search_plan(&plan).observing(Some(&lookups));
         assert_eq!(
             search.resolve("widgets").unwrap(),
-            FilesystemProvider::Namespace(vec![first_part.clone(), second_part,]),
+            FilesystemProvider::Namespace(
+                [first_part.clone(), second_part]
+                    .map(SearchRoot::program)
+                    .into()
+            ),
         );
         assert_eq!(
             search.resolve("widgets.controls").unwrap(),
             FilesystemProvider::Source {
                 file: implementation,
-                is_package: false
+                is_package: false,
+                owner: RootOwner::Program,
             },
         );
         let paths = lookups
@@ -1027,7 +1402,7 @@ mod tests {
         fs::write(early.join("pkg/py.typed"), "partial\n").unwrap();
         fs::write(late.join("pkg/child.py"), "").unwrap();
         let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
-        let plan = SearchPlan::new(vec![early.clone(), late.clone()]);
+        let plan = SearchPlan::of_program([early.clone(), late.clone()]);
         // Populate both roots before observing this request. Only the
         // winning regular package can supply a child (CPython PathFinder).
         resolver.search_plan(&plan).resolve("unrelated").unwrap();
@@ -1060,12 +1435,19 @@ mod tests {
         let portion = cwd.join("pkg");
         fs::create_dir(&portion).unwrap();
         let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
-        let plan = SearchPlan::new(vec![cwd.clone()]);
+        let plan = SearchPlan::of_program([cwd.clone()]);
         // Reproduce a failed listing even when the test runs as root.
         let directory = system_path(&portion).unwrap();
         system_path_to_directory(&resolver.db, &directory).unwrap();
         directory_listing(&resolver.db, &system_path(&cwd).unwrap()).unwrap();
         fs::remove_dir(&portion).unwrap();
+        // CPython cannot see such a directory of the program. One of the
+        // toolchain is a fault of the installation.
+        let toolchain = SearchPlan::new(vec![SearchRoot::toolchain(cwd.clone())]);
+        assert!(matches!(
+            resolver.search_plan(&toolchain).resolve("pkg.child"),
+            Err(LookupError::Unlisted(path)) if path == portion
+        ));
         let lookups = ProviderLookups::default();
         let search = resolver.search_plan(&plan).observing(Some(&lookups));
         assert_eq!(
@@ -1080,6 +1462,32 @@ mod tests {
     }
 
     #[test]
+    fn the_toolchain_owes_no_module_below_a_package_of_the_program() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let [project, lib] = ["project", "Lib"].map(|name| cwd.join(name));
+        for package in ["whole", "file", "lost"] {
+            fs::create_dir_all(lib.join(package)).unwrap();
+            fs::write(lib.join(package).join("__init__.py"), "").unwrap();
+        }
+        fs::create_dir(&project).unwrap();
+        fs::write(project.join("file.py"), "").unwrap();
+        fs::remove_dir_all(lib.join("lost")).unwrap();
+        let roots = vec![SearchRoot::program(project), SearchRoot::toolchain(lib)];
+        let plan = SearchPlan::new(roots);
+        let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
+        let search = resolver.search_plan(&plan);
+        for (name, owes) in [
+            ("whole", true),
+            ("whole.child", true),
+            ("file.child", false),
+            ("lost.child", true),
+        ] {
+            assert_eq!(search.below_toolchain(name).unwrap(), owes, "{name}");
+        }
+    }
+
+    #[test]
     fn active_lookups_register_only_distinct_used_scopes() {
         let workspace = tempfile::tempdir().unwrap();
         let cwd = fs::canonicalize(workspace.path()).unwrap();
@@ -1089,15 +1497,15 @@ mod tests {
         fs::create_dir_all(&unused).unwrap();
         let app = cwd.join("app.py");
         fs::write(&app, "pass\n").unwrap();
-        let mut plan = SearchPlan::new(vec![cwd.clone()]);
+        let mut plan = SearchPlan::of_program([cwd.clone()]);
         plan.restrict_packages(
             ["alpha", "beta"].map(|name| (ModuleName::new(name).unwrap(), SearchExtent::Subtree)),
-            vec![private],
+            vec![SearchRoot::program(private)],
         )
         .unwrap();
         plan.restrict_packages(
             [(ModuleName::new("unused").unwrap(), SearchExtent::Subtree)],
-            vec![unused],
+            vec![SearchRoot::program(unused)],
         )
         .unwrap();
         let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
@@ -1123,7 +1531,8 @@ mod tests {
             search.resolve("app").unwrap(),
             FilesystemProvider::Source {
                 file: app,
-                is_package: false
+                is_package: false,
+                owner: RootOwner::Program,
             },
         );
         for name in ["alpha", "beta"] {
@@ -1149,15 +1558,18 @@ mod tests {
         }
         fs::write(installed.join("sys.pyi"), "pass\n").unwrap();
         fs::write(checkout.join("sys.py"), "pass\n").unwrap();
-        let mut plan = SearchPlan::new(vec![checkout.clone()]);
+        let mut plan = SearchPlan::of_program([checkout.clone()]);
         plan.restrict_packages(
             [(ModuleName::new("sys").unwrap(), SearchExtent::Subtree)],
-            vec![installed.clone(), checkout.clone()],
+            vec![
+                SearchRoot::toolchain(installed.clone()),
+                SearchRoot::program(checkout.clone()),
+            ],
         )
         .unwrap();
         plan.restrict_packages(
             [(ModuleName::new("test").unwrap(), SearchExtent::Subtree)],
-            vec![installed.clone()],
+            vec![SearchRoot::toolchain(installed.clone())],
         )
         .unwrap();
         plan.restrict_packages(
@@ -1165,7 +1577,10 @@ mod tests {
                 ModuleName::new("test.tokenizedata").unwrap(),
                 SearchExtent::Subtree,
             )],
-            vec![checkout.clone(), installed.clone()],
+            vec![
+                SearchRoot::program(checkout.clone()),
+                SearchRoot::toolchain(installed.clone()),
+            ],
         )
         .unwrap();
         let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
@@ -1177,6 +1592,7 @@ mod tests {
             FilesystemProvider::Source {
                 file: installed.join("test/__init__.py"),
                 is_package: true,
+                owner: RootOwner::Toolchain,
             }
         );
         assert_eq!(
@@ -1184,6 +1600,7 @@ mod tests {
             FilesystemProvider::Source {
                 file: checkout.join("test/tokenizedata/local.py"),
                 is_package: false,
+                owner: RootOwner::Program,
             }
         );
         assert_eq!(
@@ -1195,6 +1612,7 @@ mod tests {
             FilesystemProvider::Source {
                 file: checkout.join("sys.py"),
                 is_package: false,
+                owner: RootOwner::Program,
             }
         );
         let sdk_sys = installed.join("sys.py");
@@ -1207,6 +1625,7 @@ mod tests {
             FilesystemProvider::Source {
                 file: sdk_sys,
                 is_package: false,
+                owner: RootOwner::Toolchain,
             }
         );
     }
@@ -1233,13 +1652,15 @@ mod tests {
             fs::write(path, "value = 1\n").unwrap();
         }
 
-        let mut plan = SearchPlan::new(vec![project]);
-        plan.alias_package("logical", broad.clone()).unwrap();
-        plan.alias_package("logical.vendor", "narrow source".into())
+        let mut plan = SearchPlan::of_program([project]);
+        plan.alias_package("logical", SearchRoot::program(broad.clone()))
             .unwrap();
-        plan.alias_package("logical.vendor", broad).unwrap();
+        plan.alias_package("logical.vendor", SearchRoot::program("narrow source"))
+            .unwrap();
+        plan.alias_package("logical.vendor", SearchRoot::program(broad))
+            .unwrap();
         // One alias can name a single module file.
-        plan.alias_package("frozen_data", vendor.join("data"))
+        plan.alias_package("frozen_data", SearchRoot::program(vendor.join("data")))
             .unwrap();
         let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
         let resolve = |resolver: &mut FilesystemResolver, name: &str| {
@@ -1248,6 +1669,7 @@ mod tests {
         let source = |file: &Path, is_package| FilesystemProvider::Source {
             file: file.to_owned(),
             is_package,
+            owner: RootOwner::Program,
         };
         assert_eq!(
             resolve(&mut resolver, "logical.vendor"),
@@ -1280,7 +1702,7 @@ mod tests {
         resolver.synchronize(&[alias_child, package]).unwrap();
         assert_eq!(
             resolve(&mut resolver, "logical.vendor"),
-            FilesystemProvider::Namespace(vec![vendor])
+            FilesystemProvider::Namespace(vec![SearchRoot::program(vendor)])
         );
         assert_eq!(
             resolve(&mut resolver, "logical.vendor.data"),

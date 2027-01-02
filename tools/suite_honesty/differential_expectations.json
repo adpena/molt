@@ -266,16 +266,6 @@
         }
       }
     },
-    "tests/differential/basic/capability_error_messages_io_net.py": {
-      "dimensions": {
-        "native": {
-          "evidence": "calibrated-run 2026-06-05 native@3.14 (raw 'fail'); confirmed in clean isolated re-run",
-          "root_cause": "CPython error-message text parity gap (3.12/3.13/3.14 phrasing)",
-          "status": "fail",
-          "tracking": "error-message-parity"
-        }
-      }
-    },
     "tests/differential/basic/class_no_init_args.py": {
       "dimensions": {
         "native": {
@@ -1110,9 +1100,9 @@
       "dimensions": {
         "native": {
           "evidence": "calibrated-run 2026-06-06 native@3.14 via tests/molt_diff.py (raw 'fail'). FAILURE MODE CHANGED (task #70, loud-refusal doctrine; authority flipped 2026-07-02): the build no longer reaches the linker. The live reachability profile-ceiling gate refuses native micro only when backend IR reaches stdlib_ast callables, with the actionable message \"Profile 'micro' excludes the 'stdlib_ast' runtime feature that this program's REACHED code requires ... --stdlib-profile full / MOLT_STDLIB_PROFILE=full\", naming reached symbols such as molt_ast_parse/molt_ast_get_docstring/molt_ast_iter_child_nodes/molt_ast_iter_fields/molt_ast_walk instead of a static import-graph module. Previously (pre-#70) this surfaced as raw link spew 'Undefined symbols: _molt_ast_get_docstring/_molt_ast_iter_child_nodes/_molt_ast_iter_fields' (confirmed in two isolated jobs=1 re-runs). Still a `fail` vs CPython (molt exits nonzero, CPython runs the program): the reached ast intrinsics are genuinely unavailable on micro, and the loud refusal is the correct micro behavior.",
-          "root_cause": "native micro profile (the default for small programs) excludes the stdlib_ast cargo feature by design (rustpython-parser ~2MB, binary-size tradeoff); the profile is a ceiling, while feature refusal is reachability-driven. The runtime DEFINES the ast intrinsics (builtins/ast.rs, #[unsafe(no_mangle)]) but the whole `ast` mod is gated behind #[cfg(feature=\"stdlib_ast\")] (builtins/mod.rs), so on micro the symbols are absent from libmolt_runtime.a. The backend IR preparation path now detects reached link-affecting runtime callables with src/molt/cli/required_features.py and refuses loudly before link instead of letting absent symbols surface as linker errors. Remedy: build with --stdlib-profile full (the full profile includes stdlib_ast). The seed remains because `ast` still does not WORK on micro — the loud refusal IS the correct micro behavior.",
+          "root_cause": "`ast.parse` calls compile(..., PyCF_ONLY_AST), and Molt's compile() returns no tree (HF-1416). The earlier cause is retired: the pinned Lib/ast.py is compiled as the `ast` module, so the `stdlib_ast` cargo feature and the five `molt_ast_*` intrinsics that it gated had no caller, and they were deleted (HF-1416). This program was not run again; the evidence field is the 2026-06-06 history.",
           "status": "fail",
-          "tracking": "native-micro-feature-gap (stdlib_ast) #13; loud-refusal made executable #70"
+          "tracking": "HF-1416 (one syntax authority)"
         }
       }
     },

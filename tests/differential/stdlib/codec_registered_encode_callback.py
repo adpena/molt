@@ -1,8 +1,6 @@
-"""Registered codec callback custody; compiled runtime support remains open.
+"""A registered error handler owns the encoder while it runs.
 
-This independent differential case is deliberately retained without an xfail or
-skip. CPython supplies the oracle; it is not part of the narrower writer-dispatch
-qualification while registered encoding handlers remain unsupported in Molt.
+The handler changes the stream and the errors value of the writer that calls it.
 """
 
 

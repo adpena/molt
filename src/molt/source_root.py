@@ -63,6 +63,9 @@ def installed_distribution_root(
     """
     source = source_root.resolve(strict=False)
     marker = source / MANIFEST_NAME
+    from molt import input_report
+
+    input_report.report_probe(marker)
     if marker.exists() or marker.is_symlink():
         return source.parent
     env = os.environ if environ is None else environ

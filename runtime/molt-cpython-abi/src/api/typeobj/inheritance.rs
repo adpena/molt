@@ -60,15 +60,25 @@ pub(super) unsafe fn prepare_layout(tp: *mut PyTypeObject) {
     }
 }
 
-pub(super) unsafe fn prepare_new(tp: *mut PyTypeObject, managed: bool) {
+/// CPython's `type_ready_set_new`. A C type states its constructor in `tp_new`.
+/// The runtime sealed whether a runtime type has one, so the shell of a type
+/// without `tp_new` takes neither the flag nor `object`'s constructor.
+pub(super) unsafe fn prepare_new(
+    tp: *mut PyTypeObject,
+    projection: Option<crate::bridge::RuntimeTypeProjection>,
+) {
+    use crate::bridge::RuntimeTypeProjection::{Native, RuntimeSlots};
     unsafe {
         let base = (*tp).tp_base;
-        if !managed
-            && (*tp).tp_new.is_none()
+        if (*tp).tp_new.is_none()
             && base == &raw mut PyBaseObject_Type
             && (*tp).tp_flags & Py_TPFLAGS_HEAPTYPE == 0
         {
-            (*tp).tp_flags |= Py_TPFLAGS_DISALLOW_INSTANTIATION;
+            match projection {
+                None => (*tp).tp_flags |= Py_TPFLAGS_DISALLOW_INSTANTIATION,
+                Some(Native) => return,
+                Some(RuntimeSlots) => {}
+            }
         }
         if (*tp).tp_flags & Py_TPFLAGS_DISALLOW_INSTANTIATION != 0 {
             (*tp).tp_new = None;

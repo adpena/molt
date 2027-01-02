@@ -720,14 +720,21 @@ pub(in super::super) fn importlib_module_from_spec_impl(_py: &PyToken<'_>, spec_
         let mut shared_extension = false;
         let present = {
             let loader = read_loader()?;
-            getattr_optional_bits(_py, loader.bits(), create_module_name)?
-                .map(|bits| ExceptionValue::adopt(_py, bits))
-                .is_some()
+            crate::builtins::types::runs_native_create(_py, loader.bits())?
+                || getattr_optional_bits(_py, loader.bits(), create_module_name)?
+                    .map(|bits| ExceptionValue::adopt(_py, bits))
+                    .is_some()
         };
-        if present {
-            // hasattr and invocation are independent descriptor observations.
-            // A present None/non-callable reaches the normal call error.
-            let loader = read_loader()?;
+        // hasattr and invocation are independent descriptor observations.
+        // A present None/non-callable reaches the normal call error.
+        let loader = present.then(&read_loader).transpose()?;
+        let direct = match &loader {
+            Some(loader) => crate::builtins::types::runs_native_create(_py, loader.bits())?,
+            None => false,
+        };
+        if direct {
+            // The native body leaves the module to this caller.
+        } else if let Some(loader) = loader {
             let create = ExceptionValue::adopt(
                 _py,
                 crate::builtins::attributes::get_attr_name(_py, loader.bits(), create_module_name)

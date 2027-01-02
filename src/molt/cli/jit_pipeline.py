@@ -54,6 +54,7 @@ from molt.cli.models import (
     _PreparedBuildRoots,
     _ResolvedBuildEntry,
 )
+from molt.cli.module_registry import program_source_digests
 from molt.cli.native_launch_plan import NativeLaunchPlan
 from molt.cli.output import fail as _fail
 from molt.cli.native_link_plan import image_generation_witness
@@ -111,9 +112,7 @@ def _run_jit_pipeline(
     output_layout = prepared_frontend_pipeline_bundle.output_layout
     native_artifact_plan = prepared_frontend_pipeline_bundle.native_artifact_plan
     module_graph = prepared_frontend_pipeline_bundle.module_graph
-    # The AOT backend pipeline's one source of logical paths (HF-372).
     graph_metadata = prepared_frontend_pipeline_bundle.prepared_frontend_run_ticket.frontend_layer_execution_context.module_graph_metadata
-    logical_source_path_by_module = graph_metadata.logical_source_path_by_module
     molt_root = prepared_build_roots.molt_root
     # Admit the runner first: its probe refuses a host that blocks executable
     # memory before this build builds the runtime and links its 37 MiB image.
@@ -199,10 +198,10 @@ def _run_jit_pipeline(
     )
     plan = NativeLaunchPlan.for_program(
         resolved_capability_policy=prepared_build_config.resolved_capability_policy,
-        compiled_source_paths=(
-            prepared_frontend_pipeline_bundle.module_source_catalog.source_paths(
-                logical_source_path_by_module.values()
-            )
+        source_digests=program_source_digests(
+            prepared_backend_ir.module_registry,
+            prepared_frontend_pipeline_bundle.module_source_catalog,
+            prepared_build_config.resolved_capability_policy,
         ),
     )
     try:
@@ -265,6 +264,7 @@ def _run_jit_pipeline(
                 program_artifact=share,
                 program_kind=NativeArtifactKind.OBJECT,
                 runtime_image=runtime_image,
+                runtime_lib=binding.runtime_lib,
                 target=native_target,
                 sysroot_path=prepared_build_roots.sysroot_path,
                 profile=profile,

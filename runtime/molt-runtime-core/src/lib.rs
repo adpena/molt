@@ -31,7 +31,7 @@ mod call_census_names_generated;
 pub mod cpu_count_config;
 pub mod crc32;
 pub mod divmod;
-pub mod float_repr;
+pub mod hex;
 pub mod host_capabilities_generated;
 pub mod integer_decimal;
 pub mod molt_vec;
@@ -972,7 +972,8 @@ impl<'py, P: RuntimeValueRelease> RuntimeValueOwner<'py, P> {
     }
 
     /// Borrow immutable string storage while both this owner and GIL custody live.
-    /// No additional reference or allocation is created.
+    /// No additional reference or allocation is created. `None` comes with a
+    /// pending exception, as from [`rt_string_as_bytes`].
     ///
     /// ```compile_fail
     /// use molt_runtime_core::{OwnedRuntimeValue, PyToken};
@@ -1324,7 +1325,8 @@ pub fn rt_repr(py: &PyToken, bits: u64) -> u64 {
 /// lifetime. The caller must hold execution/GIL custody throughout every use,
 /// without suspension, shutdown or transfer to another thread. The token alone
 /// does not own this value; its frame, argument or other real owner must remain
-/// live. Returns `None` if the value is not a string or the provider fails.
+/// live. Returns `None` with a pending exception if the value is not a string
+/// or the provider fails, so this is no test of a value's type.
 ///
 /// ```compile_fail
 /// fn unowned(bits: u64) -> Option<&'static [u8]> {
@@ -1578,6 +1580,7 @@ pub mod prelude {
         obj_from_bits, opaque_handle_bits, opaque_handle_ptr_from_bits, ptr_from_bits,
     };
     pub use crate::{with_attached_entry, with_attached_entry_nopanic};
+    pub use molt_obj_model::TypeNameForm;
 
     // Safe runtime wrappers
     pub use crate::{
@@ -1605,8 +1608,8 @@ pub type RuntimeExtensionStateDrop = unsafe extern "C" fn(*mut u8);
 
 /// `MOLTVTAB` encoded as a little-endian `u64`.
 pub const RUNTIME_VTABLE_ABI_MAGIC: u64 = 0x4241_5456_544c_4f4d;
-// Version 12 carries the attached execution context on Python-dependent slots.
-pub const RUNTIME_VTABLE_ABI_VERSION: u32 = 12;
+// Version 13 has no `decode_ascii_input` slot.
+pub const RUNTIME_VTABLE_ABI_VERSION: u32 = 13;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1635,8 +1638,6 @@ pub struct RuntimeVtable {
     pub replace_exception: unsafe extern "C" fn(u64, u16, *const u8, usize) -> u64,
     pub exception_pending: unsafe extern "C" fn(u64) -> i32,
     pub exception_new_from_class: unsafe extern "C" fn(u64, u64, u64) -> u64,
-    /// Run the actual strict ASCII codec and translate its UnicodeEncodeError.
-    pub decode_ascii_input: unsafe extern "C" fn(u64, u64) -> u64,
 
     // --- Allocation ---
     pub alloc_tuple: unsafe extern "C" fn(u64, *const u64, usize) -> *mut u8,
@@ -1648,7 +1649,7 @@ pub struct RuntimeVtable {
     // --- Object inspection ---
     pub object_type_id: unsafe extern "C" fn(*mut u8) -> u32,
     pub string_obj_to_owned: unsafe extern "C" fn(u64, *mut *const u8, *mut usize) -> i32,
-    pub type_name: unsafe extern "C" fn(u64, u64, *mut *const u8, *mut usize) -> i32,
+    pub type_name: unsafe extern "C" fn(u64, u32, u64, *mut *const u8, *mut usize) -> i32,
     pub is_truthy: unsafe extern "C" fn(u64, u64) -> i32,
     pub bytes_like_slice: unsafe extern "C" fn(*mut u8, *mut *const u8, *mut usize) -> i32,
     pub string_bytes: unsafe extern "C" fn(*mut u8, *mut *const u8, *mut usize) -> i32,
@@ -1656,7 +1657,6 @@ pub struct RuntimeVtable {
     pub bytes_like_slice_raw: unsafe extern "C" fn(*mut u8, *mut *const u8, *mut usize) -> i32,
     pub format_obj: unsafe extern "C" fn(u64, u64, *mut *const u8, *mut usize) -> i32,
     pub format_obj_str: unsafe extern "C" fn(u64, u64, *mut *const u8, *mut usize) -> i32,
-    pub class_name_for_error: unsafe extern "C" fn(u64, *mut *const u8, *mut usize) -> i32,
     pub type_of_bits: unsafe extern "C" fn(u64, u64) -> u64,
     pub maybe_ptr_from_bits: unsafe extern "C" fn(u64) -> *mut u8,
     pub molt_is_callable: unsafe extern "C" fn(u64, u64) -> i32,
@@ -1687,16 +1687,7 @@ pub struct RuntimeVtable {
         unsafe extern "C" fn(f64, *mut i32, *mut *const u8, *mut usize) -> i32,
     pub bigint_bits: unsafe extern "C" fn(u64, i32, *const u8, usize) -> u64,
     pub bigint_to_inline: unsafe extern "C" fn(i32, *const u8, usize) -> u64,
-    pub index_i64_from_obj: unsafe extern "C" fn(u64, u64, *const u8, usize) -> i64,
-    pub index_bigint_from_obj: unsafe extern "C" fn(
-        u64,
-        u64,
-        *const u8,
-        usize,
-        *mut i32,
-        *mut *const u8,
-        *mut usize,
-    ) -> i32,
+    pub index_i64_from_obj: unsafe extern "C" fn(u64, u64) -> i64,
 
     // --- Callable / protocol ---
     pub call_callable0: unsafe extern "C" fn(u64, u64) -> u64,

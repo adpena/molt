@@ -63,6 +63,7 @@ from tools.command_execution import (  # noqa: E402
 )
 from tools import proof_receipts, toolchain_probe  # noqa: E402
 from tools.proof_command_argv import (  # noqa: E402
+    PYTEST_WORKER_MEMORY_OPTION,
     is_python_command,
     proof_child_environment,
     pytest_allocation_request,
@@ -276,9 +277,6 @@ def cargo_native_units(data: Mapping[str, Any]) -> dict[str, list[str]]:
         for unit in ("target", "host")
         if unit in raw
     }
-
-
-PYTEST_WORKER_MEMORY_OPTION = "--molt-worker-memory-gb"
 
 
 def pytest_declaration_argv(data: Mapping[str, Any]) -> tuple[str, ...]:
@@ -6188,7 +6186,7 @@ def execute_commands(
     )
 
 
-def replay_recent_commits(plan: ProofPlan, count: int) -> dict[str, Any]:
+def replay_recent_commits(plan: ProofPlan, count: int) -> _proof_plan_cli.ReplayReport:
     return _proof_plan_cli.replay_recent_commits(
         plan,
         count,

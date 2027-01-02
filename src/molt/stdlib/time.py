@@ -374,9 +374,6 @@ _require_intrinsic('molt_function_set_builtin')(gmtime)
 
 
 def strftime(fmt: str, t: _Any | None = None, /) -> str:
-    if not isinstance(fmt, str):
-        name = type(fmt).__name__
-        raise TypeError(f"strftime() format must be str, not {name}")
     if t is None:
         t = localtime()
     return str(_MOLT_TIME_STRFTIME(fmt, t))

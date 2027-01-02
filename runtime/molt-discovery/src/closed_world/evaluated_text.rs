@@ -49,7 +49,8 @@ impl TextMode {
 
 /// Why the build has no text for a call. A site whose text the build knows can
 /// still miss: another call of its function, or a body the compiler refuses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MissCause {
     /// The text depends on a value the build does not know.
     UnknownValue,

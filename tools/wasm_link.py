@@ -182,6 +182,7 @@ def _link_admitted_standard_object(
                 status = link_standard_object(
                     wasm_ld=str(entrypoint),
                     app_object=app_object,
+                    source_digests=args.source_digests,
                     stdlib_archive=args.stdlib_archive,
                     runtime=runtime,
                     allowlist=native.allowlist,
@@ -196,10 +197,13 @@ def _link_admitted_standard_object(
                     freestanding=args.freestanding,
                 )
             if status == 0 and split_output_dir is not None:
+                assert deploy_runtime is not None
                 status = link_side_module(
                     wasm_ld=str(entrypoint),
                     app_object=app_object,
+                    source_digests=args.source_digests,
                     stdlib_archive=args.stdlib_archive,
+                    runtime=deploy_runtime.path,
                     app=outputs["app"],
                     app_export_contract=args.app_export_contract,
                     native_link_requirements=native.requirements,
@@ -251,6 +255,12 @@ def main() -> int:
     )
     parser.add_argument("--runtime-receipt-sha256", required=True)
     parser.add_argument("--input", type=Path, default=_default_input_path())
+    parser.add_argument(
+        "--source-digests",
+        type=Path,
+        required=True,
+        help="Relocatable object with the digests of the program's source files",
+    )
     parser.add_argument(
         "--stdlib-archive",
         type=Path,

@@ -1,0 +1,24 @@
+# What the host says of a path has three values. Each of these gives a caller an
+# error, or a false, that it can take for "nothing is there" (HF-1445).
+disallowed-methods = [
+    { path = "std::path::Path::exists", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::path::Path::is_file", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::path::Path::is_dir", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::path::Path::try_exists", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::path::Path::metadata", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::path::Path::symlink_metadata", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::path::Path::is_symlink", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::path::Path::canonicalize", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::path::Path::read_link", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::path::Path::read_dir", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::fs::exists", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::fs::metadata", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::fs::symlink_metadata", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::fs::canonicalize", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::fs::read", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::fs::read_to_string", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::fs::read_dir", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::fs::read_link", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::fs::File::open", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+    { path = "std::fs::OpenOptions::open", reason = "ask molt_source_capture::host, which has no answer for a fault but a fault" },
+]

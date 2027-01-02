@@ -11,7 +11,6 @@ use molt_runtime_core::{
     RuntimeExtensionStateClear, RuntimeExtensionStateDrop, RuntimeExtensionStateInit,
     RuntimeVtable, RuntimeVtableHeader,
 };
-use std::borrow::Cow;
 use std::sync::OnceLock;
 
 /// Global vtable reference, populated once at init time.
@@ -117,10 +116,6 @@ pub fn replace_exception(_py: &PyToken, kind: impl Into<ExcKind>, message: &str)
     }
 }
 
-pub fn decode_ascii_input(_py: &PyToken, bits: u64) -> u64 {
-    unsafe { (vt().decode_ascii_input)(_py.attached_context(), bits) }
-}
-
 pub fn raise_binascii_error(py: &PyToken, message: &str) -> u64 {
     raise_exception(py, BuiltinExc::BinasciiError, message)
 }
@@ -198,22 +193,23 @@ pub fn string_obj_to_owned(obj: MoltObject) -> Option<String> {
     }
 }
 
-pub fn type_name(_py: &PyToken, obj: MoltObject) -> Cow<'static, str> {
+pub fn type_name(_py: &PyToken, form: TypeNameForm, bits: u64) -> String {
     let mut out_ptr: *const u8 = std::ptr::null();
     let mut out_len: usize = 0;
     let ok = unsafe {
         (vt().type_name)(
             _py.attached_context(),
-            obj.bits(),
+            form.code(),
+            bits,
             &mut out_ptr,
             &mut out_len,
         )
     };
     if ok != 0 && !out_ptr.is_null() {
         let boxed = unsafe { bridge_owned_u8_buffer(out_ptr, out_len) };
-        Cow::Owned(String::from_utf8_lossy(&boxed).into_owned())
+        String::from_utf8_lossy(&boxed).into_owned()
     } else {
-        Cow::Borrowed("<unknown>")
+        "<unknown>".to_owned()
     }
 }
 
@@ -554,43 +550,8 @@ pub fn bigint_to_inline(_py: &PyToken, value: &num_bigint::BigInt) -> u64 {
     unsafe { (vt().bigint_to_inline)(sign_i32, bytes.as_ptr(), bytes.len()) }
 }
 
-pub fn index_i64_from_obj(_py: &PyToken, obj_bits: u64, err: &str) -> i64 {
-    unsafe { (vt().index_i64_from_obj)(_py.attached_context(), obj_bits, err.as_ptr(), err.len()) }
-}
-
-pub fn index_bigint_from_obj(
-    _py: &PyToken,
-    obj_bits: u64,
-    err: &str,
-) -> Option<num_bigint::BigInt> {
-    use num_bigint::{BigInt, Sign};
-    let mut out_sign: i32 = 0;
-    let mut out_ptr: *const u8 = std::ptr::null();
-    let mut out_len: usize = 0;
-    let ok = unsafe {
-        (vt().index_bigint_from_obj)(
-            _py.attached_context(),
-            obj_bits,
-            err.as_ptr(),
-            err.len(),
-            &mut out_sign,
-            &mut out_ptr,
-            &mut out_len,
-        )
-    };
-    if ok == 0 {
-        return None;
-    }
-    let sign = match out_sign {
-        -1 => Sign::Minus,
-        0 => Sign::NoSign,
-        _ => Sign::Plus,
-    };
-    if out_len == 0 {
-        return Some(BigInt::from(0));
-    }
-    let bytes = unsafe { bridge_owned_u8_buffer(out_ptr, out_len) };
-    Some(BigInt::from_bytes_be(sign, &bytes))
+pub fn index_i64_from_obj(_py: &PyToken, obj_bits: u64) -> i64 {
+    unsafe { (vt().index_i64_from_obj)(_py.attached_context(), obj_bits) }
 }
 
 // ---------------------------------------------------------------------------
@@ -607,18 +568,6 @@ pub fn call_callable2(_py: &PyToken, call_bits: u64, arg0: u64, arg1: u64) -> u6
 
 pub fn intern_static_name(_py: &PyToken, key: &[u8]) -> u64 {
     unsafe { (vt().intern_static_name)(_py.attached_context(), key.as_ptr(), key.len()) }
-}
-
-pub fn class_name_for_error(type_bits: u64) -> String {
-    let mut out_ptr: *const u8 = std::ptr::null();
-    let mut out_len: usize = 0;
-    let ok = unsafe { (vt().class_name_for_error)(type_bits, &mut out_ptr, &mut out_len) };
-    if ok != 0 && !out_ptr.is_null() {
-        let boxed = unsafe { bridge_owned_u8_buffer(out_ptr, out_len) };
-        String::from_utf8_lossy(&boxed).into_owned()
-    } else {
-        "<unknown>".to_string()
-    }
 }
 
 pub fn type_of_bits(_py: &PyToken, val_bits: u64) -> u64 {

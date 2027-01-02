@@ -1,24 +1,17 @@
 """Intrinsic-backed `_md5` compatibility surface."""
 
-from __future__ import annotations
-
-from typing import Any
-
-import hashlib as _hashlib
+from _hashlib import _Hash, _type_constructor
 
 
 _GIL_MINSIZE = 2048
 
 
-class md5(_hashlib._Hash):
-    def __init__(self, data: Any = b"", *, usedforsecurity: bool = True) -> None:
-        super().__init__(
-            "md5",
-            data,
-            {"usedforsecurity": usedforsecurity},
-        )
+# CPython gives the type the name of its constructor function.
+class md5(_Hash):
+    __slots__ = ()
 
 
 MD5Type = md5
+md5 = _type_constructor(MD5Type, "md5")
 
 __all__ = ["MD5Type", "_GIL_MINSIZE", "md5"]

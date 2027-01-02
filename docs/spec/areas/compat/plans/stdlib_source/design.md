@@ -493,7 +493,7 @@ already has. Its inputs, and where each one is captured today:
 | Compiler, its content, sysroot, linker tools | The toolchain content manifest |
 | `CFLAGS` and the other names that `cc` reads | `ambient_c_build_environment` |
 | Target, profile, features | The family configuration |
-| Python release | New: one field. The archive is built for one release. A 3.12, 3.13 or 3.14 target that reaches the module stops with a message that names the module and the release |
+| Python release | New: one field. The archive is built for one release. A 3.12, 3.13 or 3.14 target has no archive, so the import raises `ModuleNotFoundError`, as in every cell that is not qualified |
 | libc | The target triple and the sysroot content on WASM. New on native: the libc name and its floor. The floor is the highest `GLIBC_` version that the archive's undefined symbols need, read from the build host's libc. A shipped archive states it, and a link against an older libc is refused with both versions |
 | Bridge exports | New: the digest of the generated export list |
 
@@ -521,7 +521,9 @@ place.
 `build`, `reference` or `test_input`. One path rule for each use admits a
 row (`_SOURCE_PATHS`, `gen_stdlib_members.py`); any other row is one typed
 refusal, `SourcePinRefusal`, which names the release, the row and the
-allowed uses. `build` is `Include` and `Modules`. `reference` and
+allowed uses. `build` is `Include` and `Modules`, and `Python/opcode_metadata.h`,
+which has the stack effects of 3.12 and which the owner admitted by name on
+2027-01-01 (HF-1634). `reference` and
 `test_input` are the files the owner approved by name on 2026-12-24 for the
 syntax work (HF-1416): CPython's parser helpers, tokenizer and
 `c_generator.py`, and five files of `Lib/test`. `Parser/parser.c` is not
@@ -602,39 +604,43 @@ producer is smaller now, because this version adds no producer.
 | Slice 1 | `import _sre`, `sorted(vars(_sre))`, and one direct `_sre.compile` call with a code list taken from CPython, whose pattern then matches. Linked, run and equal to CPython 3.15.2 |
 | Slice 2 | `import re`, one `search`, one `sub` with a template and one `finditer`. It needs HF-1408: `re` imports `functools`, which calls `namedtuple` at import, and that call fails at 3.15.2 |
 | Refusing case | One changed byte in the fetched `sre.c`: the build stops and names the file and `molt setup` |
-| Bar and kill number | Per match, in retired instructions: CPython's count is the bar. Over 2.0 times it, in either match case below, the module does not ship |
+| Landing | `import re` and `import json` run and equal CPython 3.15.2. No 3.15 program imports either one without `_sre`, so a cost over the bar does not hold the module back |
+| Bar | Per match, in retired instructions: CPython's count is the bar. A cost over it stays open on HF-1350 with its number and its cause |
 
 One long scan measures the C text, which is the same on both sides. Matches
-measure the boundary. So the kill number is per match, as the difference of
-two input lengths under valgrind.
+measure the boundary. So the bar is per match, as the difference of
+two input lengths under callgrind, for the LLVM release build. Valgrind does
+not decode one store that Cranelift emits on this guest (HF-1203).
 
 | Case | Crossings per match | Prediction against CPython |
 | --- | --- | --- |
 | `finditer` over 1 MB with 100,000 short matches | One call of `scanner.search`, one new C object to Molt | 1.5 to 3 |
 | `sub` with a Python callable, same input | One C object to Molt, one call from C, one string back | 1.5 to 2.5 |
 | One `search` over 1 MB without a match | None in the loop | 1.0 to 1.05. Over 1.10 is a defect of the compile or of the string view |
-| `match(text, pos)` in a loop, text of 10,000 and of 1,000,000 characters | One call, one new C object | The cost per call is the same at both lengths. A cost that grows with the text is a copy of the subject, and the module does not ship |
+| `match(text, pos)` in a loop, text of 10,000 and of 1,000,000 characters | One call, one new C object | The cost per call is the same at both lengths. A cost that grows with the text is a copy of the subject, which is a defect |
 
-CPython is the floor, so the bar is 1.0. At or under it the module ships
-clean. Between 1.0 and 2.0 it ships with an open release-blocking ledger row
-that names the boundary cost per call and the mechanism that removes it. Over
-2.0 it does not ship, and the word in the view comes first. The prediction
-allows that.
+CPython is the floor, so the bar is 1.0. At or under it the row closes. Over
+it the module lands with an open release-blocking ledger row that names the
+cost per call and the mechanism that removes it. The measured costs on
+2026-12-24 are far over the prediction, so their causes come before the word in
+the view.
 
 *Isolates.* A static C extension raises `RuntimeError` in an isolated runtime
 (`cpython_abi_hooks.rs:5745`). `_sre` works in no runtime today, so that named
-refusal takes nothing away, and a differential fixes its text. The condition
+refusal takes nothing away. `concurrency/isolates.rs` already tests its text. The condition
 "tests pass in an isolate" stays for each module that replaces a working
 provider. The design for it is owed before `_struct`, `_random` or `_csv`, not
 before `_sre`.
 
-*Cells.* A cell is qualified by a run, or refused by name when the program
-reaches the module.
+*Cells.* A cell is qualified by a run. In every other cell the module has no
+provider, as before this change: the program builds, and the import raises
+`ModuleNotFoundError` with the module's name. A build that stops would take
+away programs that catch that error today.
 
 | Cell | State at the first landing |
 | --- | --- |
-| aarch64 Linux, Cranelift | Qualified by the differential |
-| x86-64 Linux; aarch64 macOS; LLVM release on each | Same archive. Qualified by the same differential in the postsubmit cell; refused until it passed once |
+| aarch64 Linux, Cranelift and LLVM | Qualified by the differential |
+| x86-64 Linux; aarch64 macOS; Cranelift and LLVM on each | Same archive. Qualified by the same differential in the postsubmit cell; refused until it passed once |
 | wasm32-wasip1, linked | Qualified in the same change: no linked WASM program has run a pinned module yet |
 | wasm32-unknown-unknown | Refused. `_sre` calls `tolower` and `isalnum`, and no libc is there |
 | Windows | Refused. No run of the bridge's C shim there is on record in this design |
@@ -660,10 +666,14 @@ functions have such an `_impl`.
 *Not chosen.* A mechanical C-to-Rust translation keeps the same boundary and
 adds a source that Molt must maintain.
 
-Two more conditions hold before the first landing: a layout check compiles
-once per cell and compares the size and offsets of each C struct that the
-module reads with the linked header tier, and the licence text of the pinned
-source ships with the archive. The writable-static gate above reads the
+No separate layout check is necessary. A module compiles against the linked
+header tier itself, and `gen_cpython_abi_layout.py --check` compares that tier
+with Rust. An object struct that the tier does not declare is opaque to the
+module, and an inline function that reads one becomes a call of the bridge.
+The first `_sre` build had `_PyModule_GetState` inline. It read CPython's
+module struct from a Molt module and stopped with SIGSEGV. The licence text of
+the pinned source ships with the archive. Slice 1 ships no archive, so
+packaging brings it. The writable-static gate above reads the
 archive's symbols.
 
 **Lifetime of each built thing.**
@@ -1528,7 +1538,7 @@ mechanism joins the slice before landing; an unreconciled consumer blocks it.
 | Boundary | Existing consumers and intended change |
 | --- | --- |
 | Target default and exact interpreter | `src/molt/target_python_policy.py`, `src/molt/target_python.py`, `src/molt/python_interpreter.py`, `src/molt/python_environment_identity.py`, `src/molt/host_python.py`, `src/molt/cli/build_inputs.py`, `build_pipeline.py`, `external_native.py`, `tests/molt_diff.py`, `tools/dev.py`, `.github/actions/setup-project/action.yml`: distinguish frontend execution from semantic target, route default/oracle through the policy, and preserve exact physical interpreter identity. `.python-version` and `uv.lock` retain development-image custody. |
-| Tier and proof projections | `config/release_targets.toml`, `config/verified_subset.toml`, `tools/gen_release_matrix.py`, generated `src/molt/release_matrix.py`, `src/molt/verified_subset.py`, `tools/verified_subset.py`, `tools/release/consumer_replay.py`, `tools/proof_plan.py`, `tools/proof_plan.toml`, `tools/gen_proof_plan.py`, `.github/proof-plan.generated.json`, generated workflows declared by `tools/generator_manifest.toml`: remove 3.12 Tier 1 cells, preserve admitted Tier 2 targets, migrate default-target cells and their references together. |
+| Tier and proof projections | `config/release_targets.toml`, `config/verified_subset.toml`, `tools/gen_release_matrix.py`, generated `src/molt/release_matrix.py`, `src/molt/verified_subset.py`, `tools/verified_subset.py`, `tools/release/consumer_replay.py`, `tools/proof_plan.py`, `tools/proof_plan.toml`, generated workflows declared by `tools/generator_manifest.toml`: remove 3.12 Tier 1 cells, preserve admitted Tier 2 targets, migrate default-target cells and their references together. |
 | Admission-dependent generators | `tools/gen_stdlib_module_union.py`, `tools/gen_host_capabilities.py`, `tools/gen_token_metadata.py`, `tools/gen_python_numeric_errors.py`, `tools/check_table_drift.py`, `tools/generator_manifest.toml` and all their manifest-declared output siblings: generate 3.15 projections from pinned source and selected interpreters, without borrowing host metadata. Reserved output changes are returned to their owner. |
 | Policy fixtures and direct readers | `tests/cli/test_cli_target_python.py`, `test_cli_target_python_coverage.py`, `tests/test_target_python_oracle.py`, `test_python_runtime_identity.py`, `test_module_registry_gates.py`, `test_proof_plan.py`, `test_table_drift_gate.py`, `test_generator_manifest.py`, `tests/tools/test_release_supply_chain.py`, `test_setup_project_inputs.py`, `test_dev_py.py`, `test_verified_subset.py`, `test_gen_python_numeric_errors.py`, `test_gen_token_metadata.py`, `tests/cli/test_cli_cache_fingerprint.py`, `test_cli_module_graph_cache_authority.py`, `test_cli_import_collection.py`, `test_cli_lowering_cache_tooling_scope.py`: separate default assumptions from intentional version tests and update fake release/interpreter records at their real boundary. |
 | Memory and timeout readers | `src/molt/environment_registry.toml` and generated `_environment_registry.py`, `tools/harness_memory_guard.py`, `tools/memory_guard_core/harness_outcomes.py`, `tools/ci_resource_env.py`, `tests/conftest.py`, `tests/process_guard_common.py`, `tests/test_molt_diff_memory_guard.py`, `tests/test_cpython_regrtest_memory_guard.py`, `tests/test_harness_memory_guard.py`, `tests/tools/test_ci_resource_env.py`: reuse the existing registered limits, verify effective child environments, and retain guard receipts; no new environment selector or guard registry. |
@@ -1543,7 +1553,7 @@ mechanism joins the slice before landing; an unreconciled consumer blocks it.
 | Runtime registrations | `runtime/molt-runtime/src/intrinsics/{manifest.pyi,public_objects.toml,categories.toml}`, `runtime/runtime_abi.toml`, `runtime/molt-ir/src/tir/runtime_names.toml`, `tools/gen_runtime_names.py`, `tools/gen_intrinsics.py`, generated attached exports and resolvers: migrate signatures, names, public identities and retired producers together. Reserved generated outputs require integrator routing. |
 | Test fakes and path readers | `tests/test_asyncio_private_module_surface.py`, `tests/stdlib_intrinsic_registry.py`, `tests/test_native_async_shutdown_refcount.py`, `tests/test_native_async_protocol.py`, `tests/test_wasm_async_protocol.py`, `tests/test_stdlib_stubs.py`, `tests/test_check_stdlib_intrinsics.py`, `tests/test_stdlib_intrinsic_import_evidence.py`, `tests/test_stdlib_intrinsic_registry.py`, `tests/conftest.py`: replace circular fake success and migrate source-path/finalizer lists. Keep independent lifecycle oracles. |
 | Compiler/source tests | `tests/cli/test_cli_module_resolution_authority.py`, `test_cli_module_stdlib_policy_authority.py`, `test_compiler_source_root.py`, `test_cli_cache_fingerprint.py`, `test_cli_source_closure_receipt.py`, `test_cli_python_source_closure.py`, `test_source_scan_authority_closure.py`, `test_installed_compiler.py`, `test_cli_shared_stdlib_cache.py`, `test_cli_native_link_stdlib_cache.py`, `tests/test_target_python_oracle.py`, `tests/test_cpython_regrtest_memory_guard.py`, `tests/tools/test_gen_stdlib_module_union_memory_guard.py`: extend existing source/target and pin fixture boundaries. |
-| Proof selection | `tools/proof_plan.toml`, `tools/gen_proof_plan.py`, `.github/proof-plan.generated.json`, `tools/gen_diff_lanes.py`, `tests/differential/stdlib/TESTS.txt`, `tests/differential/basic/CORE_TESTS.txt`, `tests/differential/COVERAGE_INDEX.yaml`, `tools/cpython_regrtest_core.txt`, `tools/cpython_regrtest_skip.txt`, `tools/suite_honesty/differential_expectations.json`: register new source globs and changed readers; select real producers and remove only proven obsolete skips. |
+| Proof selection | `tools/proof_plan.toml`, `tools/gen_diff_lanes.py`, `tests/differential/stdlib/TESTS.txt`, `tests/differential/basic/CORE_TESTS.txt`, `tests/differential/COVERAGE_INDEX.yaml`, `tools/cpython_regrtest_core.txt`, `tools/cpython_regrtest_skip.txt`, `tools/suite_honesty/differential_expectations.json`: register new source globs and changed readers; select real producers and remove only proven obsolete skips. |
 | Public contracts | `README.md`, `docs/getting-started.md`, `docs/design/v0_1_support_matrix.md`, `docs/spec/areas/compat/plans/stdlib_lowering_plan.md`, `docs/internals/source_scan_authority.md`, stdlib surface/audit generated documents and `docs/agent/V1_HANDOFF_FINDINGS.md`: quote the owner decisions in changed owning docs, explain selected source and qualify only demonstrated cells. No parallel burndown. |
 
 The retained `logs/agents/stdlib-ast-diff/{stdlib_ast_diff.py,stdlib_report.py}`

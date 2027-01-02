@@ -318,7 +318,10 @@ objects (`builtins/warnings_ext.rs`) and defines `warn` and `warn_explicit` over
 the engine and its location authority, so an empty-path warning does not load
 `warnings`. Until `warnings` is loaded, the engine applies its own filters and
 writes to the `sys.stderr` object, as CPython's `get_warnings_attr(..., 0)` and
-`show_warning` do.
+`show_warning` do. The display of a warning imports `warnings` for a warning
+with a source, and from 3.13 for each one (`get_warnings_attr(..., 1)`). A
+program without that module uses the display of the engine, as CPython does
+after an `ImportError`.
 
 Completed cache hits add no finder, bootstrap, lock-map or filesystem work. A cold
 finder traversal owns its three arguments, iterator and current observations;

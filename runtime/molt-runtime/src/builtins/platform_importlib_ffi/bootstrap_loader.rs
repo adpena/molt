@@ -4,20 +4,6 @@ use crate::builtins::compatibility_error::CompatibilityError;
 use digest::Digest;
 use sha1::Sha1;
 
-pub(crate) fn molt_sys_bootstrap_path_attached_body(
-    _py: &crate::PyToken<'_>,
-    module_file_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let module_file = match module_file_from_bits(_py, module_file_bits) {
-            Ok(value) => value,
-            Err(bits) => return bits,
-        };
-        let state = sys_bootstrap_state_from_module_file(_py, module_file);
-        alloc_string_list_bits(_py, &state.path).unwrap_or_else(|| MoltObject::none().bits())
-    })
-}
-
 pub(crate) fn molt_sys_bootstrap_pythonpath_attached_body(
     _py: &crate::PyToken<'_>,
     module_file_bits: u64,
@@ -155,13 +141,12 @@ pub(crate) fn molt_importlib_extension_loader_payload_attached_body(
     })
 }
 
-pub(super) fn importlib_zip_source_exec_payload_checked(
+/// Admit that the archive member exists and may be read.
+fn importlib_admit_zip_source(
     _py: &PyToken<'_>,
-    module_name: &str,
     archive_path: &str,
     inner_path: &str,
-    spec_is_package: bool,
-) -> Result<ImportlibZipSourceExecPayload, u64> {
+) -> Result<(), u64> {
     let allowed = has_capability(_py, crate::CapabilityId::FsRead);
     audit_capability_decision(
         "importlib.zip.source_exec_payload",
@@ -176,7 +161,8 @@ pub(super) fn importlib_zip_source_exec_payload_checked(
             "missing fs.read capability",
         ));
     }
-    importlib_zip_source_exec_payload(module_name, archive_path, inner_path, spec_is_package)
+    zip_archive_read_entry(archive_path, inner_path)
+        .map(drop)
         .map_err(|err| raise_importlib_io_error(_py, err))
 }
 
@@ -217,107 +203,6 @@ pub(super) fn importlib_extension_loader_resolution_checked(
         path,
         spec_is_package,
     ))
-}
-
-pub(crate) fn molt_importlib_zip_source_exec_payload_attached_body(
-    _py: &crate::PyToken<'_>,
-    module_name_bits: u64,
-    archive_path_bits: u64,
-    inner_path_bits: u64,
-    spec_is_package_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let module_name = match string_arg_from_bits(_py, module_name_bits, "module name") {
-            Ok(value) => value,
-            Err(bits) => return bits,
-        };
-        let archive_path = match string_arg_from_bits(_py, archive_path_bits, "archive path") {
-            Ok(value) => value,
-            Err(bits) => return bits,
-        };
-        let inner_path = match string_arg_from_bits(_py, inner_path_bits, "inner path") {
-            Ok(value) => value,
-            Err(bits) => return bits,
-        };
-        let spec_is_package = is_truthy(_py, obj_from_bits(spec_is_package_bits));
-        let payload = match importlib_zip_source_exec_payload_checked(
-            _py,
-            &module_name,
-            &archive_path,
-            &inner_path,
-            spec_is_package,
-        ) {
-            Ok(value) => value,
-            Err(bits) => return bits,
-        };
-
-        let source_ptr = alloc_string(_py, &payload.source);
-        if source_ptr.is_null() {
-            return crate::builtins::exceptions::ExceptionSentinel::exception_sentinel();
-        }
-        let source_bits = MoltObject::from_ptr(source_ptr).bits();
-        let origin_bits = match alloc_str_bits(_py, &payload.origin) {
-            Ok(bits) => bits,
-            Err(err) => {
-                dec_ref_bits(_py, source_bits);
-                return err;
-            }
-        };
-        let module_package_bits = match alloc_str_bits(_py, &payload.module_package) {
-            Ok(bits) => bits,
-            Err(err) => {
-                dec_ref_bits(_py, source_bits);
-                dec_ref_bits(_py, origin_bits);
-                return err;
-            }
-        };
-        let package_root_bits = match payload.package_root.as_deref() {
-            Some(root) => match alloc_str_bits(_py, root) {
-                Ok(bits) => bits,
-                Err(err) => {
-                    dec_ref_bits(_py, source_bits);
-                    dec_ref_bits(_py, origin_bits);
-                    dec_ref_bits(_py, module_package_bits);
-                    return err;
-                }
-            },
-            None => MoltObject::none().bits(),
-        };
-        let is_package_bits = MoltObject::from_bool(payload.is_package).bits();
-
-        let keys_and_values: [(&[u8], u64); 5] = [
-            (b"source", source_bits),
-            (b"origin", origin_bits),
-            (b"is_package", is_package_bits),
-            (b"module_package", module_package_bits),
-            (b"package_root", package_root_bits),
-        ];
-        let mut pairs: Vec<u64> = Vec::with_capacity(keys_and_values.len() * 2);
-        let mut owned: Vec<u64> = Vec::with_capacity(keys_and_values.len() * 2);
-        for (key, value_bits) in keys_and_values {
-            let key_ptr = alloc_string(_py, key);
-            if key_ptr.is_null() {
-                for bits in owned {
-                    dec_ref_bits(_py, bits);
-                }
-                return MoltObject::none().bits();
-            }
-            let key_bits = MoltObject::from_ptr(key_ptr).bits();
-            pairs.push(key_bits);
-            pairs.push(value_bits);
-            owned.push(key_bits);
-            owned.push(value_bits);
-        }
-        let dict_ptr = alloc_dict_with_pairs(_py, &pairs);
-        for bits in owned {
-            dec_ref_bits(_py, bits);
-        }
-        if dict_ptr.is_null() {
-            MoltObject::none().bits()
-        } else {
-            MoltObject::from_ptr(dict_ptr).bits()
-        }
-    })
 }
 
 fn importlib_admit_dynamic_extension(
@@ -660,14 +545,7 @@ pub(crate) fn molt_importlib_zip_source_loader_exec_module_attached_body(
         importlib_loader_exec_module(_py, loader_bits, module_bits, |ctx| {
             // zipimporter.exec_module reads the archive member before running
             // it; the read admits the capability and the member's presence.
-            let spec_is_package = importlib_module_spec_is_package_bits(_py, module_bits)?;
-            importlib_zip_source_exec_payload_checked(
-                _py,
-                &ctx.module_name,
-                &archive_path,
-                &inner_path,
-                spec_is_package,
-            )?;
+            importlib_admit_zip_source(_py, &archive_path, &inner_path)?;
             importlib_loader_exec_module_apply(
                 _py,
                 module_bits,
@@ -747,7 +625,7 @@ pub(crate) fn molt_linecache_loader_get_source_attached_body(
     })
 }
 
-pub(super) fn importlib_coerce_module_name_bits(
+pub(crate) fn importlib_coerce_module_name_bits(
     _py: &PyToken<'_>,
     module_bits: u64,
     loader_bits: u64,
@@ -828,20 +706,6 @@ pub(super) fn importlib_coerce_module_name_bits(
     ))
 }
 
-pub(crate) fn molt_importlib_coerce_module_name_attached_body(
-    _py: &crate::PyToken<'_>,
-    module_bits: u64,
-    loader_bits: u64,
-    spec_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        match importlib_coerce_module_name_bits(_py, module_bits, loader_bits, spec_bits) {
-            Ok(bits) => bits,
-            Err(bits) => bits,
-        }
-    })
-}
-
 pub(crate) fn molt_importlib_package_root_from_origin_attached_body(
     _py: &crate::PyToken<'_>,
     path_bits: u64,
@@ -869,105 +733,6 @@ pub(crate) fn molt_traceback_exception_suppress_context_attached_body(
         match traceback_exception_suppress_context_bits(_py, value_bits) {
             Ok(value) => MoltObject::from_bool(value).bits(),
             Err(bits) => bits,
-        }
-    })
-}
-
-pub(crate) fn molt_importlib_zip_archive_path_attached_body(
-    _py: &crate::PyToken<'_>,
-    path_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, {
-        let path = match string_arg_from_bits(py, path_bits, "archive path") {
-            Ok(value) => value,
-            Err(bits) => return bits,
-        };
-        if let Err(error) = crate::require_operation::<u64>(
-            py,
-            crate::OperationId::ImportlibZipArchivePath,
-            AuditArgs::None,
-        ) {
-            return error;
-        }
-        let Some((archive, prefix)) = split_zip_archive_path(&path) else {
-            return MoltObject::none().bits();
-        };
-        // Use the same central-directory parser as native discovery. A regular
-        // file with an archive suffix is not enough to claim a path hook.
-        #[cfg(feature = "stdlib_archive")]
-        let admitted = zip_archive_open(&archive).is_ok();
-        #[cfg(not(feature = "stdlib_archive"))]
-        let admitted = false;
-        if !admitted {
-            return MoltObject::none().bits();
-        }
-        let archive_bits = match alloc_str_bits(py, &archive) {
-            Ok(bits) => bits,
-            Err(bits) => return bits,
-        };
-        let prefix_bits = match alloc_str_bits(py, &prefix) {
-            Ok(bits) => bits,
-            Err(bits) => {
-                dec_ref_bits(py, archive_bits);
-                return bits;
-            }
-        };
-        let result = alloc_tuple(py, &[archive_bits, prefix_bits]);
-        dec_ref_bits(py, archive_bits);
-        dec_ref_bits(py, prefix_bits);
-        if result.is_null() {
-            crate::builtins::exceptions::ExceptionSentinel::exception_sentinel()
-        } else {
-            MoltObject::from_ptr(result).bits()
-        }
-    })
-}
-
-pub(crate) fn molt_importlib_zip_read_entry_attached_body(
-    _py: &crate::PyToken<'_>,
-    archive_path_bits: u64,
-    inner_path_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
-        audit_capability_decision(
-            "importlib.zip.read_entry",
-            "fs.read",
-            AuditArgs::None,
-            allowed,
-        );
-        if !allowed {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::PermissionError,
-                "missing fs.read capability",
-            );
-        }
-        let archive_path = match string_arg_from_bits(_py, archive_path_bits, "archive path") {
-            Ok(value) => value,
-            Err(bits) => return bits,
-        };
-        let inner_path = match string_arg_from_bits(_py, inner_path_bits, "inner path") {
-            Ok(value) => value,
-            Err(bits) => return bits,
-        };
-        let normalized = inner_path.replace('\\', "/").trim_matches('/').to_string();
-        if normalized.is_empty() {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::OSError,
-                "zip archive entry path is empty",
-            );
-        }
-        let bytes = match zip_archive_read_entry(&archive_path, &normalized) {
-            Ok(value) => value,
-            Err(err) => return raise_importlib_io_error(_py, err),
-        };
-        let out_ptr = alloc_bytes(_py, &bytes);
-        if out_ptr.is_null() {
-            crate::builtins::exceptions::ExceptionSentinel::exception_sentinel()
-        } else {
-            MoltObject::from_ptr(out_ptr).bits()
         }
     })
 }

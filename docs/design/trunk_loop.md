@@ -109,6 +109,26 @@ extra packages, recommendations, upgrades and removals. Use
 `molt doctor --completion-shells molt-gate` to verify the package pins and
 both shell versions without installing anything.
 
+The owner approved `cargo-modules` and `cargo-llvm-lines` on 2026-12-31 for
+molt-linux alone. The host's `cargo_tools` inventory record is the approval and
+holds the two versions. Run `molt setup --install-cargo-tools molt-linux` while
+the guest is idle. Setup runs `cargo install --locked` on the guest with the
+checkout's Rust toolchain, holds the worker locks and writes only to
+`cargo-tools` under the custody root. It refuses an empty version. Use
+`molt doctor --cargo-tools molt-linux` to verify the versions without
+installing anything.
+
+The owner approved Miri on 2027-01-01 for molt-linux alone. The host's
+`install_miri` inventory record is the approval.
+`config/rust_nightly_toolchain.txt` holds the one nightly. Run
+`molt setup --install-miri molt-linux` while the guest is idle. Setup holds the
+worker locks, has rustup install that nightly with `miri` and `rust-src`, and
+runs `cargo miri setup` in the checkout. rustup does not update itself
+(`--no-self-update`), and setup refuses a changed rustup version or default.
+When the pin moves, setup first removes each other dated nightly, so the host
+holds one. Use `molt doctor --miri molt-linux` to verify the components, the
+rustup version and the default without installing anything.
+
 On POSIX hosts, a prerequisite that is still missing is named with its own fix,
 and provision exits 2. It never prints a blanket list that asks for an install
 the host already has. On macOS the Command Line Tools provide the compiler and

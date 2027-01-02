@@ -37,7 +37,8 @@ impl Solver<'_> {
         };
         let index = entry.index() as u32;
         let type_name = self.names.id(entry.key().0.type_name());
-        self.texts.insert(index, type_name);
+        self.scalar_types.push(type_name);
+        self.scalar_names.push(NONE);
         entry.insert(self.kind.len() as u32);
         self.object(Kind::Constant, index, origin as u32)
     }
@@ -97,6 +98,8 @@ impl Solver<'_> {
                         .map(|row| row.1);
                     let finder = identity.and_then(Acquisition::of).is_some();
                     self.functions.push(Function {
+                        bound_reader: NONE,
+                        bound_call: None,
                         module: id,
                         local,
                         import: identity.filter(|&id| import_operand(id)),
@@ -523,22 +526,21 @@ impl Solver<'_> {
                     let row = Constraint::DeleteItem { key: v + key, from };
                     self.watch(v + object, row);
                 }
+                Op::Runtime {
+                    entry,
+                    arguments,
+                    dst,
+                } => {
+                    self.native(entry, NONE, run(arguments), v + dst, from);
+                }
                 Op::Unmodelled { arguments, dst } => {
-                    let unmodelled = self.words.unmodelled;
-                    self.native(unmodelled, NONE, run(arguments), v + dst, from);
+                    self.open_operation(OpenOperation::Unmodelled, NONE, run(arguments), v + dst);
                 }
                 Op::Raise { src } => {
                     let raised = self.raised;
                     self.edge(v + src, raised, COPY);
                     // A raised class is called without arguments.
-                    self.watch(
-                        v + src,
-                        Constraint::Call {
-                            arguments: Run::default(),
-                            dst: raised,
-                            from,
-                        },
-                    );
+                    self.call(v + src, Run::default(), raised, from);
                 }
             }
         }

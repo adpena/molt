@@ -4,6 +4,8 @@
 //! linker symbol so that `wasm-ld --gc-sections` can drop unused entries.
 
 use crate::BuiltinExc;
+use crate::TypeNameForm;
+use crate::builtins::type_names::object_type_name;
 use crate::object::buffer_exports::bytearray_mutate;
 use crate::*;
 use molt_obj_model::MoltObject;
@@ -39,7 +41,8 @@ pub use {
     ops_bytes_ascii::molt_bytes_upper, ops_bytes_ascii::molt_bytes_zfill,
 };
 
-use super::ops::parse_codec_arg;
+use super::buffer_exports::ScopedBuffer;
+use super::ops::codec_arguments;
 
 /// Both byte-storage families use the same index-or-simple-buffer protocol.
 /// Coercion and exporter callbacks finish before observing the haystack address.
@@ -56,7 +59,7 @@ pub(crate) fn bytes_contains_builtin(py: &PyToken<'_>, container: u64, needle: u
         crate::builtins::numbers::index_ssize_clamped_from_obj(
             py,
             needle,
-            "object cannot be interpreted as an integer",
+            crate::builtins::numbers::not_an_integer(py, needle),
         )
     } else {
         None
@@ -84,7 +87,7 @@ pub(crate) fn bytes_contains_builtin(py: &PyToken<'_>, container: u64, needle: u
             BuiltinExc::TypeError,
             &format!(
                 "a bytes-like object is required, not '{}'",
-                type_name(py, obj_from_bits(needle)),
+                object_type_name(py, TypeNameForm::TpName100, needle),
             ),
         );
     }
@@ -149,13 +152,6 @@ pub(super) fn collect_bytearray_assign_bytes(_py: &PyToken<'_>, bits: u64) -> Op
             {
                 return Some(bytes_like_slice_raw(ptr).unwrap_or(&[]).to_vec());
             }
-            if type_id == TYPE_ID_STRING {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "can assign only bytes, buffers, or iterables of ints in range(0, 256)",
-                );
-            }
             if type_id == TYPE_ID_MEMORYVIEW {
                 if memoryview_released(ptr) {
                     let _ = raise_released_memoryview::<u64>(_py);
@@ -168,11 +164,39 @@ pub(super) fn collect_bytearray_assign_bytes(_py: &PyToken<'_>, bits: u64) -> Op
             }
         }
     }
+    let text = obj
+        .as_ptr()
+        .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_STRING });
+    if text || crate::builtins::numbers::is_number(_py, bits)? {
+        return raise_exception::<_>(
+            _py,
+            BuiltinExc::TypeError,
+            "can assign only bytes, buffers, or iterables of ints in range(0, 256)",
+        );
+    }
     if crate::object::buffer_exports::supports_buffer(_py, bits).ok()? {
         return byte_buffer(_py, bits).map(|(bytes, _owner)| bytes);
     }
-    let mut iter = crate::object::iterable::OwnedIterator::new(_py, bits)?;
+    let mut iter = bytes_constructor_iter(_py, bits, BytesCtorKind::Bytearray)?;
     bytes_collect_from_iter(_py, &mut iter, BytesCtorKind::Bytearray, 0)
+}
+
+/// The items of an `extend` source that exports no buffer.
+fn collect_bytearray_extend_items(py: &PyToken<'_>, bits: u64) -> Option<Vec<u8>> {
+    let mut iter = byte_iterator(py, bits, || {
+        let name = object_type_name(py, TypeNameForm::TpName100, bits);
+        format!("can't extend bytearray with {name}")
+    })?;
+    let items = bytes_collect_from_iter(py, &mut iter, BytesCtorKind::Bytearray, 0);
+    let text = obj_from_bits(bits)
+        .as_ptr()
+        .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_STRING });
+    if items.is_none() && text && crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
+        replace_type_error(py, || {
+            "expected iterable of integers; got: 'str'".to_owned()
+        });
+    }
+    items
 }
 
 pub(crate) fn molt_bytearray_extend_attached_body(
@@ -221,7 +245,7 @@ pub(crate) fn molt_bytearray_extend_attached_body(
                         BuiltinExc::TypeError,
                         &format!(
                             "can't set bytearray slice from {}",
-                            type_name(_py, obj_from_bits(other_bits))
+                            object_type_name(_py, TypeNameForm::TpName100, other_bits)
                         ),
                     );
                 }
@@ -231,8 +255,12 @@ pub(crate) fn molt_bytearray_extend_attached_body(
         };
         let payload = if let Some(source) = source.as_ref() {
             source.as_slice().to_vec()
+        } else if other_bits == bytearray_bits {
+            unsafe { bytes_like_slice_raw(bytearray_ptr) }
+                .unwrap_or(&[])
+                .to_vec()
         } else {
-            let Some(payload) = collect_bytearray_assign_bytes(_py, other_bits) else {
+            let Some(payload) = collect_bytearray_extend_items(_py, other_bits) else {
                 return MoltObject::none().bits();
             };
             payload
@@ -615,6 +643,68 @@ pub(crate) fn molt_bytearray_resize_attached_body(
     })
 }
 
+pub(crate) fn molt_bytearray_take_bytes_attached_body(
+    _py: &crate::PyToken<'_>,
+    bytearray_bits: u64,
+    count_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let none = MoltObject::none().bits();
+        let bytearray_ptr = match obj_from_bits(bytearray_bits).as_ptr() {
+            Some(ptr) if unsafe { object_type_id(ptr) } == TYPE_ID_BYTEARRAY => ptr,
+            _ => {
+                return raise_exception::<_>(
+                    _py,
+                    BuiltinExc::TypeError,
+                    "bytearray.take_bytes expects bytearray",
+                );
+            }
+        };
+        let requested = if obj_from_bits(count_bits).is_none() {
+            None
+        } else {
+            let error = "n must be an integer or None";
+            match crate::builtins::numbers::index_i64_with_overflow(_py, count_bits, error, None) {
+                Some(count) => Some(count),
+                None => return none,
+            }
+        };
+        // `__index__` can resize the bytearray, so its length is read after it.
+        let size = unsafe { bytearray_len(bytearray_ptr) };
+        let count = match requested {
+            None => size as i64,
+            Some(count) if count < 0 => count + size as i64,
+            Some(count) => count,
+        };
+        if count < 0 || count > size as i64 {
+            let msg = format!("can't take {count} bytes outside size {size}");
+            return raise_exception::<_>(_py, BuiltinExc::IndexError, &msg);
+        }
+        let count = count as usize;
+        unsafe {
+            if let Err(error) =
+                crate::object::buffer_exports::bytearray_require_unexported(_py, bytearray_ptr)
+            {
+                return error;
+            }
+            let taken = alloc_bytes(_py, &bytearray_bytes(bytearray_ptr)[..count]);
+            if taken.is_null() {
+                return none;
+            }
+            let taken = MoltObject::from_ptr(taken).bits();
+            if bytearray_mutate(_py, bytearray_ptr, size - count, |elems| {
+                elems.replace_range(0..count, &[]);
+            })
+            .is_none()
+            {
+                dec_ref_bits(_py, taken);
+                return none;
+            }
+            taken
+        }
+    })
+}
+
 fn bytes_decode_impl(
     _py: &PyToken<'_>,
     hay_bits: u64,
@@ -630,27 +720,47 @@ fn bytes_decode_impl(
         if object_type_id(hay_ptr) != type_id {
             return MoltObject::none().bits();
         }
-        let encoding = match parse_codec_arg(_py, encoding_bits, "decode", "encoding", "utf-8") {
-            Some(val) => val,
-            None => return MoltObject::none().bits(),
-        };
-        let errors = match parse_codec_arg(_py, errors_bits, "decode", "errors", "strict") {
-            Some(val) => val,
-            None => return MoltObject::none().bits(),
-        };
-        let bytes = bytes_like_slice(hay_ptr).unwrap_or(&[]);
-
-        match decode_bytes_text(&encoding, &errors, bytes) {
-            Ok((text_bytes, _label)) => {
-                let ptr = alloc_string(_py, &text_bytes);
-                if ptr.is_null() {
-                    return MoltObject::none().bits();
-                }
-                MoltObject::from_ptr(ptr).bits()
-            }
-            Err(error) => error.raise(_py, bytes),
+        // The method reads the object's own storage, whatever a subclass exports.
+        match ScopedBuffer::physical_byte_storage(_py, hay_ptr) {
+            Ok(input) => decode_held(_py, hay_bits, &input, encoding_bits, errors_bits),
+            Err(_) => MoltObject::none().bits(),
         }
     }
+}
+
+/// `PyUnicode_FromEncodedObject` for the buffer `input` of `object`. The caller
+/// holds its export, error handlers included.
+pub(crate) fn decode_held(
+    py: &PyToken<'_>,
+    object: u64,
+    input: &ScopedBuffer<'_, '_>,
+    encoding_bits: u64,
+    errors_bits: u64,
+) -> u64 {
+    use crate::builtins::codec_registry::{self, Direction};
+    let none = MoltObject::none().bits();
+    let Some((encoding, errors)) = codec_arguments(py, NameId::Decode, encoding_bits, errors_bits)
+    else {
+        return none;
+    };
+    let text = if input.as_slice().is_empty() {
+        // CPython returns before it looks for the codec.
+        Ok(std::borrow::Cow::Borrowed(&[] as &[u8]))
+    } else if let Some(kind) = crate::object::ops_encoding::normalize_encoding(&encoding) {
+        crate::builtins::codecs::decode_bytes(py, kind, &errors, input)
+            .inspect_err(|_| codec_registry::note_native_failure(py, Direction::Decode, &encoding))
+    } else {
+        let given = (errors_bits != missing_bits(py)).then_some(errors_bits);
+        return codec_registry::decode_text(py, object, &encoding, given).unwrap_or(none);
+    };
+    let Ok(text) = text else {
+        return none;
+    };
+    let ptr = alloc_string(py, &text);
+    if ptr.is_null() {
+        return none;
+    }
+    MoltObject::from_ptr(ptr).bits()
 }
 
 pub(crate) fn molt_bytes_decode_attached_body(
@@ -697,7 +807,7 @@ fn bytes_replace_protocol(
         let message = || {
             format!(
                 "a bytes-like object is required, not '{}'",
-                type_name(py, value)
+                object_type_name(py, TypeNameForm::TpName100, value.bits())
             )
         };
         let Some(pointer) = value.as_ptr() else {
@@ -752,226 +862,44 @@ pub(crate) fn molt_bytes_replace_attached_body(
     })
 }
 
-fn bytes_hex_sep_from_bits(_py: &PyToken<'_>, sep_bits: u64) -> Result<Option<String>, u64> {
-    if sep_bits == 0 || obj_from_bits(sep_bits).is_none() {
-        return Ok(None);
-    }
-    let sep_obj = obj_from_bits(sep_bits);
-    let Some(sep_ptr) = sep_obj.as_ptr() else {
-        return Err(raise_exception::<_>(
-            _py,
-            BuiltinExc::TypeError,
-            "sep must be str or bytes",
-        ));
+/// The byte of `sep`, or the error that CPython has for it once it has the bytes.
+/// An object of another type is asked for its length and then refused. That runs
+/// its code, so this refuses it at once, after `source` looked at the bytes.
+fn bytes_hex_separator(
+    py: &PyToken<'_>,
+    bits: u64,
+    source: impl FnOnce() -> Result<(), u64>,
+) -> Result<Result<u8, (BuiltinExc, &'static str)>, u64> {
+    use molt_runtime_core::hex::Separator;
+    let pointer = obj_from_bits(bits).as_ptr();
+    let separator = match pointer.map(|ptr| (ptr, unsafe { object_type_id(ptr) })) {
+        Some((ptr, TYPE_ID_STRING)) => Separator::Text(unsafe {
+            std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr))
+        }),
+        Some((ptr, TYPE_ID_BYTES)) => {
+            Separator::Bytes(unsafe { bytes_like_slice(ptr) }.unwrap_or(&[]))
+        }
+        _ => {
+            source()?;
+            let length = crate::molt_len_attached_body(py, bits);
+            if exception_pending(py) {
+                return Err(MoltObject::none().bits());
+            }
+            return Separator::Other(to_i64(obj_from_bits(length)))
+                .byte(false)
+                .map(Ok)
+                .map_err(|(kind, message)| raise_exception::<u64>(py, kind, message));
+        }
     };
-    unsafe {
-        let type_id = object_type_id(sep_ptr);
-        if type_id == TYPE_ID_STRING {
-            let bytes = std::slice::from_raw_parts(string_bytes(sep_ptr), string_len(sep_ptr));
-            let Ok(sep_str) = std::str::from_utf8(bytes) else {
-                return Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "sep must be str or bytes",
-                ));
-            };
-            if sep_str.chars().count() != 1 {
-                return Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "sep must be length 1",
-                ));
-            }
-            return Ok(Some(sep_str.to_string()));
-        }
-        if type_id == TYPE_ID_BYTES || type_id == TYPE_ID_BYTEARRAY {
-            let bytes = bytes_like_slice(sep_ptr).unwrap_or(&[]);
-            if bytes.len() != 1 {
-                return Err(raise_exception::<_>(
-                    _py,
-                    BuiltinExc::ValueError,
-                    "sep must be length 1",
-                ));
-            }
-            let ch = char::from(bytes[0]);
-            return Ok(Some(ch.to_string()));
-        }
-    }
-    Err(raise_exception::<_>(
-        _py,
-        BuiltinExc::TypeError,
-        "sep must be str or bytes",
-    ))
+    Ok(separator.byte(false))
 }
 
-fn bytes_hex_string(bytes: &[u8], sep: Option<&str>, bytes_per_sep: i64) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    if bytes.is_empty() {
-        return String::new();
-    }
-    let hex_len = bytes.len() * 2;
-    let Some(sep_str) = sep else {
-        // SIMD fast path for no-separator hex encoding
-        let mut raw: Vec<u8> = Vec::with_capacity(hex_len);
-        let mut i = 0usize;
-        #[cfg(target_arch = "aarch64")]
-        {
-            if bytes.len() >= 16 && std::arch::is_aarch64_feature_detected!("neon") {
-                unsafe {
-                    use std::arch::aarch64::*;
-                    let hex_lut = vld1q_u8(b"0123456789abcdef".as_ptr());
-                    let mask_lo = vdupq_n_u8(0x0F);
-                    while i + 16 <= bytes.len() {
-                        let chunk = vld1q_u8(bytes.as_ptr().add(i));
-                        let hi_nibbles = vshrq_n_u8(chunk, 4);
-                        let lo_nibbles = vandq_u8(chunk, mask_lo);
-                        let hi_hex = vqtbl1q_u8(hex_lut, hi_nibbles);
-                        let lo_hex = vqtbl1q_u8(hex_lut, lo_nibbles);
-                        let zipped_lo = vzip1q_u8(hi_hex, lo_hex);
-                        let zipped_hi = vzip2q_u8(hi_hex, lo_hex);
-                        let len = raw.len();
-                        raw.set_len(len + 32);
-                        vst1q_u8(raw.as_mut_ptr().add(len), zipped_lo);
-                        vst1q_u8(raw.as_mut_ptr().add(len + 16), zipped_hi);
-                        i += 16;
-                    }
-                }
-            }
-        }
-        #[cfg(target_arch = "x86_64")]
-        {
-            if bytes.len() >= 16 && std::arch::is_x86_feature_detected!("ssse3") {
-                unsafe {
-                    use std::arch::x86_64::*;
-                    let mask_lo = _mm_set1_epi8(0x0F);
-                    let hex_lut = _mm_setr_epi8(
-                        b'0' as i8, b'1' as i8, b'2' as i8, b'3' as i8, b'4' as i8, b'5' as i8,
-                        b'6' as i8, b'7' as i8, b'8' as i8, b'9' as i8, b'a' as i8, b'b' as i8,
-                        b'c' as i8, b'd' as i8, b'e' as i8, b'f' as i8,
-                    );
-                    while i + 16 <= bytes.len() {
-                        let chunk = _mm_loadu_si128(bytes.as_ptr().add(i) as *const __m128i);
-                        let hi_nibbles = _mm_and_si128(_mm_srli_epi16(chunk, 4), mask_lo);
-                        let lo_nibbles = _mm_and_si128(chunk, mask_lo);
-                        let hi_hex = _mm_shuffle_epi8(hex_lut, hi_nibbles);
-                        let lo_hex = _mm_shuffle_epi8(hex_lut, lo_nibbles);
-                        let interleaved_lo = _mm_unpacklo_epi8(hi_hex, lo_hex);
-                        let interleaved_hi = _mm_unpackhi_epi8(hi_hex, lo_hex);
-                        let len = raw.len();
-                        raw.set_len(len + 32);
-                        _mm_storeu_si128(raw.as_mut_ptr().add(len) as *mut __m128i, interleaved_lo);
-                        _mm_storeu_si128(
-                            raw.as_mut_ptr().add(len + 16) as *mut __m128i,
-                            interleaved_hi,
-                        );
-                        i += 16;
-                    }
-                }
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if cfg!(target_feature = "simd128") && bytes.len() >= 16 {
-                unsafe {
-                    use std::arch::wasm32::*;
-                    let mask_lo = u8x16_splat(0x0F);
-                    let hex_lut = v128_load(b"0123456789abcdef".as_ptr() as *const v128);
-                    while i + 16 <= bytes.len() {
-                        let chunk = v128_load(bytes.as_ptr().add(i) as *const v128);
-                        let hi_nibbles = v128_and(u16x8_shr(chunk, 4), mask_lo);
-                        let lo_nibbles = v128_and(chunk, mask_lo);
-                        let hi_hex = i8x16_swizzle(hex_lut, hi_nibbles);
-                        let lo_hex = i8x16_swizzle(hex_lut, lo_nibbles);
-                        // Interleave hi and lo hex chars
-                        let interleaved_lo = i8x16_shuffle::<
-                            0,
-                            16,
-                            1,
-                            17,
-                            2,
-                            18,
-                            3,
-                            19,
-                            4,
-                            20,
-                            5,
-                            21,
-                            6,
-                            22,
-                            7,
-                            23,
-                        >(hi_hex, lo_hex);
-                        let interleaved_hi = i8x16_shuffle::<
-                            8,
-                            24,
-                            9,
-                            25,
-                            10,
-                            26,
-                            11,
-                            27,
-                            12,
-                            28,
-                            13,
-                            29,
-                            14,
-                            30,
-                            15,
-                            31,
-                        >(hi_hex, lo_hex);
-                        let len = raw.len();
-                        raw.set_len(len + 32);
-                        v128_store(raw.as_mut_ptr().add(len) as *mut v128, interleaved_lo);
-                        v128_store(raw.as_mut_ptr().add(len + 16) as *mut v128, interleaved_hi);
-                        i += 16;
-                    }
-                }
-            }
-        }
-        // Scalar tail
-        for &b in &bytes[i..] {
-            raw.push(HEX[(b >> 4) as usize]);
-            raw.push(HEX[(b & 0xF) as usize]);
-        }
-        // SAFETY: all bytes are valid ASCII hex characters
-        return unsafe { String::from_utf8_unchecked(raw) };
-    };
-    let group = bytes_per_sep.unsigned_abs() as usize;
-    let separators = bytes
-        .len()
-        .saturating_sub(1)
-        .checked_div(group)
-        .unwrap_or(0);
-    let mut out = String::with_capacity(hex_len + separators * sep_str.len());
-    if bytes_per_sep > 0 {
-        for (idx, &b) in bytes.iter().enumerate() {
-            if idx > 0 && idx % group == 0 {
-                out.push_str(sep_str);
-            }
-            out.push(char::from(HEX[(b >> 4) as usize]));
-            out.push(char::from(HEX[(b & 0xF) as usize]));
-        }
-    } else {
-        let mut first_group = bytes.len() % group;
-        if first_group == 0 {
-            first_group = group;
-        }
-        for (idx, &b) in bytes.iter().enumerate() {
-            if idx == first_group
-                || (idx > first_group && (idx - first_group).is_multiple_of(group))
-            {
-                out.push_str(sep_str);
-            }
-            out.push(char::from(HEX[(b >> 4) as usize]));
-            out.push(char::from(HEX[(b & 0xF) as usize]));
-        }
-    }
-    out
-}
-
-pub(crate) fn bytes_hex_from_bits(
+/// The text of `hex`. It borrows `bytes` after all user code of the call: the
+/// `__index__` of the group size and the `__len__` of the separator can change or
+/// release the object.
+pub(crate) fn bytes_hex_from_bits<B: AsRef<[u8]>>(
     _py: &PyToken<'_>,
-    bytes: &[u8],
+    bytes: impl Fn() -> Result<B, u64>,
     sep_bits: u64,
     bytes_per_sep_bits: u64,
 ) -> u64 {
@@ -980,33 +908,37 @@ pub(crate) fn bytes_hex_from_bits(
     // raises "'X' object cannot be interpreted as an integer" first — e.g.
     // b'abcd'.hex(123, 'x') reports the 'x' bytes_per_sep error, not the 123 sep
     // error. (Verified against CPython 3.12/3.13/3.14.)
-    let bytes_per_sep = if bytes_per_sep_bits == missing_bits(_py) {
+    let group = if bytes_per_sep_bits == missing_bits(_py) {
         1
+    } else if crate::object::ops_sys::runtime_target_at_least(_py, 3, 15) {
+        crate::builtins::numbers::index_ssize_from_obj(_py, bytes_per_sep_bits) as isize
     } else {
-        let bps_msg = format!(
-            "'{}' object cannot be interpreted as an integer",
-            type_name(_py, obj_from_bits(bytes_per_sep_bits))
-        );
-        index_i64_from_obj(_py, bytes_per_sep_bits, &bps_msg)
+        // Through 3.14 the parameter is a C int.
+        crate::builtins::numbers::index_c_int_from_obj(_py, bytes_per_sep_bits).unwrap_or(0)
+            as isize
     };
     if exception_pending(_py) {
         return MoltObject::none().bits();
     }
-    let sep_opt = if sep_bits == missing_bits(_py) {
+    let separator = if sep_bits == missing_bits(_py) {
         None
     } else {
-        match bytes_hex_sep_from_bits(_py, sep_bits) {
-            Ok(sep) => sep,
-            Err(err_bits) => return err_bits,
+        match bytes_hex_separator(_py, sep_bits, || bytes().map(drop)) {
+            Ok(separator) => Some(separator),
+            Err(error) => return error,
         }
     };
-    // bytes_per_sep == 0 means "no grouping" in CPython: the (already validated)
-    // separator is unused and the plain ungrouped hex string is returned. Forcing
-    // sep to None routes bytes_hex_string through its no-separator fast path, which
-    // never consults bytes_per_sep, so a zero group can never divide by zero.
-    let sep_for_grouping = if bytes_per_sep == 0 { None } else { sep_opt };
-    let text = bytes_hex_string(bytes, sep_for_grouping.as_deref(), bytes_per_sep);
-    let ptr = alloc_string(_py, text.as_bytes());
+    let bytes = match bytes() {
+        Ok(bytes) => bytes,
+        Err(error) => return error,
+    };
+    let bytes = bytes.as_ref();
+    let text = match separator {
+        None => molt_runtime_core::hex::encode(bytes),
+        Some(Ok(separator)) => molt_runtime_core::hex::encode_groups(bytes, separator, group),
+        Some(Err((kind, message))) => return raise_exception::<u64>(_py, kind, message),
+    };
+    let ptr = alloc_string(_py, &text);
     if ptr.is_null() {
         return MoltObject::none().bits();
     }
@@ -1037,7 +969,7 @@ fn bytes_translate_protocol(
         let message = || {
             format!(
                 "a bytes-like object is required, not '{}'",
-                type_name(py, value)
+                object_type_name(py, TypeNameForm::TpName100, value.bits())
             )
         };
         let Some(pointer) = value.as_ptr() else {
@@ -1145,7 +1077,7 @@ pub(crate) fn molt_bytes_maketrans_attached_body(
             let message = || {
                 format!(
                     "a bytes-like object is required, not '{}'",
-                    type_name(py, value)
+                    object_type_name(py, TypeNameForm::TpName100, value.bits())
                 )
             };
             let Some(pointer) = value.as_ptr() else {
@@ -1236,33 +1168,46 @@ fn bytes_fromhex_parse(_py: &PyToken<'_>, text: &[u8]) -> Result<Vec<u8>, u64> {
     Ok(out)
 }
 
+/// The bytes that the argument of `fromhex` spells. From 3.14 it can be any
+/// contiguous buffer of ASCII text.
+fn fromhex_argument(py: &PyToken<'_>, text: u64) -> Result<Vec<u8>, u64> {
+    use crate::object::buffer_exports::{ScopedBuffer, supports_buffer};
+    if let Some(ptr) = obj_from_bits(text)
+        .as_ptr()
+        .filter(|&ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING)
+    {
+        let text = unsafe { std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr)) };
+        return bytes_fromhex_parse(py, text);
+    }
+    let modern = crate::object::ops_sys::runtime_target_at_least(py, 3, 14);
+    let expected = if modern { "str or bytes-like" } else { "str" };
+    let supported = match modern.then(|| supports_buffer(py, text)) {
+        Some(Err(error)) => return Err(error.raise(py, "invalid buffer")),
+        Some(Ok(supported)) => supported,
+        None => false,
+    };
+    if !supported {
+        let form = TypeNameForm::BadArgument.or_full_name(modern);
+        let given = object_type_name(py, form, text);
+        let message = format!("fromhex() argument must be {expected}, not {given}");
+        return Err(raise_exception::<_>(py, BuiltinExc::TypeError, &message));
+    }
+    let buffer =
+        ScopedBuffer::simple(py, text).map_err(|error| error.raise(py, "invalid buffer"))?;
+    bytes_fromhex_parse(py, buffer.as_slice())
+}
+
 pub(crate) fn molt_bytes_fromhex_attached_body(
     _py: &crate::PyToken<'_>,
     cls_bits: u64,
     text_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let text_obj = obj_from_bits(text_bits);
-        let Some(text_ptr) = text_obj.as_ptr() else {
-            let msg = format!(
-                "fromhex() argument must be str, not {}",
-                type_name(_py, text_obj)
-            );
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+        let out = match fromhex_argument(_py, text_bits) {
+            Ok(out) => out,
+            Err(err_bits) => return err_bits,
         };
         unsafe {
-            if object_type_id(text_ptr) != TYPE_ID_STRING {
-                let msg = format!(
-                    "fromhex() argument must be str, not {}",
-                    type_name(_py, text_obj)
-                );
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-            }
-            let text = std::slice::from_raw_parts(string_bytes(text_ptr), string_len(text_ptr));
-            let out = match bytes_fromhex_parse(_py, text) {
-                Ok(out) => out,
-                Err(err_bits) => return err_bits,
-            };
             let bytes_ptr = alloc_bytes(_py, &out);
             if bytes_ptr.is_null() {
                 return MoltObject::none().bits();
@@ -1296,27 +1241,11 @@ pub(crate) fn molt_bytearray_fromhex_attached_body(
     text_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let text_obj = obj_from_bits(text_bits);
-        let Some(text_ptr) = text_obj.as_ptr() else {
-            let msg = format!(
-                "fromhex() argument must be str, not {}",
-                type_name(_py, text_obj)
-            );
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+        let out = match fromhex_argument(_py, text_bits) {
+            Ok(out) => out,
+            Err(err_bits) => return err_bits,
         };
         unsafe {
-            if object_type_id(text_ptr) != TYPE_ID_STRING {
-                let msg = format!(
-                    "fromhex() argument must be str, not {}",
-                    type_name(_py, text_obj)
-                );
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-            }
-            let text = std::slice::from_raw_parts(string_bytes(text_ptr), string_len(text_ptr));
-            let out = match bytes_fromhex_parse(_py, text) {
-                Ok(out) => out,
-                Err(err_bits) => return err_bits,
-            };
             let ba_ptr = alloc_bytearray(_py, &out);
             if ba_ptr.is_null() {
                 return MoltObject::none().bits();
@@ -1359,8 +1288,8 @@ pub(crate) fn molt_bytes_hex_attached_body(
             if object_type_id(hay_ptr) != TYPE_ID_BYTES {
                 return MoltObject::none().bits();
             }
-            let hay_bytes = bytes_like_slice(hay_ptr).unwrap_or(&[]);
-            bytes_hex_from_bits(_py, hay_bytes, sep_bits, bytes_per_sep_bits)
+            let bytes = || Ok(bytes_like_slice(hay_ptr).unwrap_or(&[]));
+            bytes_hex_from_bits(_py, bytes, sep_bits, bytes_per_sep_bits)
         }
     })
 }
@@ -1380,8 +1309,8 @@ pub(crate) fn molt_bytearray_hex_attached_body(
             if object_type_id(hay_ptr) != TYPE_ID_BYTEARRAY {
                 return MoltObject::none().bits();
             }
-            let hay_bytes = bytes_like_slice(hay_ptr).unwrap_or(&[]);
-            bytes_hex_from_bits(_py, hay_bytes, sep_bits, bytes_per_sep_bits)
+            let bytes = || Ok(bytes_like_slice(hay_ptr).unwrap_or(&[]));
+            bytes_hex_from_bits(_py, bytes, sep_bits, bytes_per_sep_bits)
         }
     })
 }
@@ -1437,13 +1366,8 @@ impl BytesCtorKind {
         format!("cannot convert '{}' object to {}", type_name, self.name())
     }
 
-    fn arg_type_message(self, arg: &str, type_name: &str) -> String {
-        format!(
-            "{} argument '{}' must be str, not {}",
-            self.ctor_label(),
-            arg,
-            type_name
-        )
+    fn argument_label(self, argument: &str) -> String {
+        format!("{} argument '{argument}'", self.ctor_label())
     }
 }
 
@@ -1539,7 +1463,7 @@ fn native_bytes_iterable(py: &PyToken<'_>, bits: u64, kind: BytesCtorKind) -> Op
         {
             unsafe { errors::PyErr_Clear() };
             let name = unsafe {
-                molt_cpython_abi::api::typeobj::object_type_name_with_precision(source, 200)
+                molt_cpython_abi::api::typeobj::object_type_name(source, TypeNameForm::TpName200)
             };
             return raise_exception(py, BuiltinExc::TypeError, &kind.non_iterable_message(&name));
         }
@@ -1588,27 +1512,43 @@ fn bytes_constructor_iter<'a, 'py>(
     source: u64,
     kind: BytesCtorKind,
 ) -> Option<crate::object::iterable::OwnedIterator<'a, 'py>> {
+    byte_iterator(py, source, || {
+        kind.non_iterable_message(&object_type_name(py, TypeNameForm::TpName200, source))
+    })
+}
+
+/// The iterator of a byte source. CPython prints its own sentence in place of
+/// each TypeError of the `iter` call.
+fn byte_iterator<'a, 'py>(
+    py: &'a PyToken<'py>,
+    source: u64,
+    message: impl FnOnce() -> String,
+) -> Option<crate::object::iterable::OwnedIterator<'a, 'py>> {
     let iter = crate::object::iterable::OwnedIterator::new(py, source);
-    if iter.is_none() && exception_pending(py) {
-        let error = molt_exception_last_pending_attached_body(py);
-        let replace = crate::builtins::exceptions::exception_matches_kind(
-            py,
-            error,
-            crate::BuiltinExc::TypeError,
-        );
-        if replace {
-            clear_exception(py);
-        }
-        dec_ref_bits(py, error);
-        if replace {
-            raise_exception::<()>(
-                py,
-                BuiltinExc::TypeError,
-                &kind.non_iterable_message(&type_name(py, obj_from_bits(source))),
-            );
-        }
+    if iter.is_none() {
+        replace_type_error(py, message);
     }
     iter
+}
+
+/// Raise a TypeError with `message` in place of a pending TypeError.
+fn replace_type_error(py: &PyToken<'_>, message: impl FnOnce() -> String) {
+    if !exception_pending(py) {
+        return;
+    }
+    let error = molt_exception_last_pending_attached_body(py);
+    let replace = crate::builtins::exceptions::exception_matches_kind(
+        py,
+        error,
+        crate::BuiltinExc::TypeError,
+    );
+    if replace {
+        clear_exception(py);
+    }
+    dec_ref_bits(py, error);
+    if replace {
+        raise_exception::<()>(py, BuiltinExc::TypeError, &message());
+    }
 }
 
 /// __bytes__ is a physical descriptor, distinct from the converting builtin.
@@ -1655,7 +1595,7 @@ fn byte_count(py: &PyToken<'_>, bits: u64) -> Result<Option<usize>, ()> {
     let value = crate::builtins::numbers::index_bigint_from_obj(
         py,
         bits,
-        "object cannot be interpreted as an integer",
+        crate::builtins::numbers::not_an_integer(py, bits),
     );
     let Some(value) = value else {
         let error = molt_exception_last_pending_attached_body(py);
@@ -1803,9 +1743,7 @@ fn bytes_from_obj_impl(
                 "string argument without an encoding",
             );
         }
-        let name = type_name(py, obj_from_bits(bits)).into_owned();
-        let name =
-            molt_cpython_abi::api::typeobj::native_name_bytes_with_precision(name.as_bytes(), 200);
+        let name = object_type_name(py, TypeNameForm::TpName200, bits);
         return raise_exception::<_>(
             py,
             BuiltinExc::TypeError,
@@ -2049,17 +1987,10 @@ fn bytes_from_str_impl(
         if bits == missing {
             return Ok(None);
         }
-        let obj = obj_from_bits(bits);
-        if let Some(text) = string_obj_to_owned(obj) {
-            return Ok(Some(text));
-        }
-        let type_name = if obj.is_none() {
-            "None".to_string()
-        } else {
-            class_name_for_error(type_of_bits(_py, bits))
-        };
-        let msg = kind.arg_type_message(arg, &type_name);
-        Err(raise_exception::<_>(_py, BuiltinExc::TypeError, &msg))
+        let label = kind.argument_label(arg);
+        crate::object::ops_string::utf8_argument(_py, bits, &label, "str")
+            .map(Some)
+            .ok_or(MoltObject::none().bits())
     };
     let encoding = match codec_arg(encoding_bits, "encoding") {
         Ok(encoding) => encoding,
@@ -2114,9 +2045,29 @@ fn bytes_from_str_impl(
         );
     };
     let bytes = unsafe { std::slice::from_raw_parts(string_bytes(src_ptr), string_len(src_ptr)) };
-    let out = match encode_string_with_errors(bytes, &encoding, errors.as_deref()) {
-        Ok(bytes) => bytes,
-        Err(error) => return error.raise(_py, src_bits),
+    use crate::builtins::codec_registry::{self, Direction};
+    let encoded;
+    let out = match crate::object::ops_encoding::normalize_encoding(&encoding) {
+        Some(codec) => {
+            let errors = errors.as_deref().unwrap_or("strict");
+            match crate::builtins::codecs::encode_text(_py, src_bits, codec, errors, bytes) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    error.raise::<()>(_py, src_bits);
+                    codec_registry::note_native_failure(_py, Direction::Encode, &encoding);
+                    return MoltObject::none().bits();
+                }
+            }
+        }
+        None => {
+            let given = errors.is_some().then_some(errors_bits);
+            match codec_registry::encode_text(_py, src_bits, &encoding, given) {
+                Ok(bits) => encoded = crate::builtins::exceptions::ExceptionValue::adopt(_py, bits),
+                Err(_) => return MoltObject::none().bits(),
+            }
+            let bytes = unsafe { bytes_like_slice(crate::ptr_from_bits(encoded.bits())) };
+            std::borrow::Cow::Borrowed(bytes.unwrap_or_default())
+        }
     };
     let out_ptr = match kind {
         BytesCtorKind::Bytes => alloc_bytes(_py, &out),

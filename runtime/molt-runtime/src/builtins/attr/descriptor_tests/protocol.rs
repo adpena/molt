@@ -560,13 +560,12 @@ fn test_type_bits(
         );
         dec_ref_bits(_py, attr_bits);
     }
-    let class_bits = crate::builtins::types::molt_type_new_attached_body(
+    let class_bits = crate::test_support::new_class(
         _py,
         metaclass_bits,
         name_bits,
-        base_bits,
+        &[base_bits],
         namespace_bits,
-        MoltObject::none().bits(),
     );
     assert!(!obj_from_bits(class_bits).is_none());
     assert!(!exception_pending(_py));

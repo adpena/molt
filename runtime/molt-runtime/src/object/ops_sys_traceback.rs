@@ -1,9 +1,10 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::TypeNameForm;
 use crate::builtins::exceptions::{
-    ExceptionFieldSlot, ExceptionStorage, ExceptionValue, exception_class, exception_field,
-    exception_is_instance,
+    ExceptionFieldSlot, ExceptionStorage, ExceptionValue, exception_field, exception_is_instance,
 };
+use crate::builtins::type_names::object_type_name;
 use crate::object::ops_format::{format_obj_str_bytes, string_obj_bytes};
 use num_bigint::Sign;
 use rustpython_parser::ast::Ranged;
@@ -101,7 +102,7 @@ pub(crate) fn traceback_store_next<'a, 'py>(
     {
         let message = format!(
             "expected traceback object, got '{}'",
-            type_name(py, obj_from_bits(next))
+            object_type_name(py, TypeNameForm::TpName, next)
         );
         raise_exception::<()>(py, BuiltinExc::TypeError, &message);
         return Err(());
@@ -215,116 +216,311 @@ pub(crate) fn traceback_frames(
     }
     out
 }
-/// The source files of the modules compiled into this program: static C
-/// strings the native entry stub registers once, before the runtime starts.
-/// Tracebacks may show their lines without `fs.read`, because they are the
-/// program's own source; a second registration is ignored, so no code that
-/// runs later can extend the set.
-struct CompiledSources {
-    paths: *const *const std::ffi::c_char,
-    count: usize,
+
+/// What one read of a source file gave. The bytes are those that the digest
+/// covers, so the answer and a shown line come from one version of the file.
+#[derive(Debug, PartialEq, Eq)]
+enum SourceRead {
+    /// The bytes that the build compiled. They need no grant.
+    /// `text_is_bytes`: the build read them as themselves in UTF-8.
+    Same {
+        bytes: Vec<u8>,
+        text_is_bytes: bool,
+    },
+    /// Other bytes than the build compiled, with the grant.
+    Differs(Vec<u8>),
+    /// The build recorded no digest for the path, with the grant.
+    Unknown(Vec<u8>),
+    /// Other bytes than the build compiled, and no grant to show them.
+    DiffersWithoutGrant,
+    /// Neither a digest nor a grant: the file was not opened.
+    NotAllowed,
+    Absent,
+    /// A directory, a FIFO or a device.
+    NotRegular,
+    ReadFailed,
+    NoMemory,
 }
 
-// SAFETY: the stub passes a static array of static, NUL-terminated strings;
-// the registry only reads them.
-unsafe impl Send for CompiledSources {}
-unsafe impl Sync for CompiledSources {}
-
-static COMPILED_SOURCES: std::sync::OnceLock<CompiledSources> = std::sync::OnceLock::new();
-
-/// Register the program's compiled source files (see `CompiledSources`).
-///
-/// # Safety
-/// `paths` must point to `count` NUL-terminated strings that live as long as
-/// the process, or be null with `count` zero.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn molt_register_compiled_sources(
-    paths: *const *const std::ffi::c_char,
-    count: u64,
-) {
-    let count = if paths.is_null() { 0 } else { count as usize };
-    let _ = COMPILED_SOURCES.set(CompiledSources { paths, count });
-}
-
-fn is_compiled_source(filename: &str) -> bool {
-    let Some(sources) = COMPILED_SOURCES.get() else {
-        return false;
+/// Read `path` once, by the route of `os.stat`. A mounted path needs the grants
+/// of its mount in each case, and a miss there never reaches the host. No
+/// Python exception is left behind. The GIL is free while the file system
+/// works, and no other lock is held then.
+fn read_source(py: &PyToken<'_>, path: &str) -> SourceRead {
+    use sha2::{Digest, Sha256};
+    let digest = crate::builtins::module_table::module_registry()
+        .and_then(|registry| registry.source_digest(path));
+    let audit = |capability, allowed| {
+        audit_capability_decision(
+            "traceback.source_line",
+            capability,
+            AuditArgs::Path(path.to_string()),
+            allowed,
+        );
     };
-    (0..sources.count).any(|index| {
-        // SAFETY: registration guarantees `count` live, NUL-terminated strings.
-        let path = unsafe { std::ffi::CStr::from_ptr(*sources.paths.add(index)) };
-        path.to_bytes() == filename.as_bytes()
+    let Ok(route) = crate::builtins::io::selected_vfs_route(py, std::path::Path::new(path)) else {
+        clear_exception(py);
+        return SourceRead::ReadFailed;
+    };
+    let granted = has_capability(py, crate::CapabilityId::FsRead);
+    if granted || digest.is_none() || route.is_some() {
+        audit(crate::CapabilityId::FsRead.as_str(), granted);
+        if !granted {
+            return SourceRead::NotAllowed;
+        }
+    }
+    let mounted = match route {
+        Some((prefix, backend, path)) => {
+            let Ok(mount) = crate::vfs::caps::mount_requirements(&prefix, true, false) else {
+                return SourceRead::ReadFailed;
+            };
+            for capability in mount.capabilities().map(|capability| capability.token()) {
+                let granted = crate::async_rt::channels::has_named_capability(py, capability);
+                audit(capability, granted);
+                if !granted {
+                    return SourceRead::ReadFailed;
+                }
+            }
+            Some((backend, path))
+        }
+        None => None,
+    };
+    let suspended = crate::concurrency::gil::GilReleaseGuard::suspend();
+    let read = match &mounted {
+        Some((backend, path)) => read_mounted_source(&**backend, path),
+        None => read_host_source(path),
+    };
+    let read = read.map_or_else(
+        |refused| refused,
+        |bytes| match digest {
+            None => SourceRead::Unknown(bytes),
+            Some(digest) if Sha256::digest(&bytes).as_slice() == digest.sha256 => {
+                SourceRead::Same {
+                    bytes,
+                    text_is_bytes: digest.text_is_bytes != 0,
+                }
+            }
+            Some(_) if granted => SourceRead::Differs(bytes),
+            Some(_) => SourceRead::DiffersWithoutGrant,
+        },
+    );
+    drop(suspended);
+    if !granted {
+        audit("compiled-source", matches!(read, SourceRead::Same { .. }));
+    }
+    read
+}
+
+fn read_mounted_source(
+    backend: &dyn crate::vfs::VfsBackend,
+    path: &str,
+) -> Result<Vec<u8>, SourceRead> {
+    use crate::vfs::VfsError;
+    match backend.stat(path) {
+        Ok(stat) if !stat.is_file => Err(SourceRead::NotRegular),
+        Ok(_) => backend.open_read(path).map_err(|_| SourceRead::ReadFailed),
+        Err(VfsError::NotFound) => Err(SourceRead::Absent),
+        Err(_) => Err(SourceRead::ReadFailed),
+    }
+}
+
+fn read_host_source(path: &str) -> Result<Vec<u8>, SourceRead> {
+    use std::io::{ErrorKind, Read};
+    let refused = |error: std::io::Error| match error.kind() {
+        ErrorKind::NotFound | ErrorKind::NotADirectory => SourceRead::Absent,
+        ErrorKind::OutOfMemory => SourceRead::NoMemory,
+        _ => SourceRead::ReadFailed,
+    };
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    // A FIFO with no writer would stop a blocking open.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    #[cfg(not(unix))]
+    if !std::fs::metadata(path).map_err(refused)?.is_file() {
+        return Err(SourceRead::NotRegular);
+    }
+    let mut file = options.open(path).map_err(refused)?;
+    let metadata = file.metadata().map_err(refused)?;
+    if !metadata.is_file() {
+        return Err(SourceRead::NotRegular);
+    }
+    let mut bytes = Vec::new();
+    usize::try_from(metadata.len())
+        .ok()
+        .and_then(|size| bytes.try_reserve_exact(size).ok())
+        .ok_or(SourceRead::NoMemory)?;
+    // It starts an interrupted read again.
+    file.read_to_end(&mut bytes).map_err(refused)?;
+    Ok(bytes)
+}
+
+/// The text of a source file by the encoding that it declares: the shared source
+/// decoder, or the codec registry for a codec outside its table. That lookup can
+/// run Python, as it does in CPython. A codec that the program does not have
+/// gives no text. No Python exception is left behind.
+fn decode_declared(py: &PyToken<'_>, mut bytes: Vec<u8>) -> Option<String> {
+    use molt_stdlib_text::tokenize::{SourceDecodeError, decode_source, detect_source_encoding};
+    match decode_source(&mut bytes) {
+        Ok((text, _)) => return Some(text),
+        Err(SourceDecodeError::Unsupported(_)) => {}
+        Err(_) => return None,
+    }
+    let mut lines = bytes.split_inclusive(|byte| *byte == b'\n');
+    let declared = detect_source_encoding(
+        lines.next().unwrap_or_default(),
+        lines.next().unwrap_or_default(),
+    );
+    let mut text = None;
+    crate::builtins::exceptions::with_saved_raised_exception(py, || {
+        let own = |ptr: *mut u8| {
+            (!ptr.is_null()).then(|| ExceptionValue::adopt(py, MoltObject::from_ptr(ptr).bits()))
+        };
+        let data = own(alloc_bytes(py, &bytes));
+        let encoding = own(alloc_string(py, declared.encoding.as_bytes()));
+        if let (Some(data), Some(encoding)) = (data, encoding) {
+            let decoded = ExceptionValue::adopt(
+                py,
+                crate::object::ops_bytes::molt_bytes_decode_attached_body(
+                    py,
+                    data.bits(),
+                    encoding.bits(),
+                    missing_bits(py),
+                ),
+            );
+            text = string_obj_bytes(obj_from_bits(decoded.bits()))
+                .and_then(|text| String::from_utf8(text).ok());
+        }
+        if exception_pending(py) {
+            clear_exception(py);
+        }
+        true
+    });
+    text
+}
+
+/// The lines of a source text without their ends: `\n`, `\r\n` and a lone `\r`
+/// end a line, and nothing else does.
+fn source_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let end = rest.find(['\n', '\r']).unwrap_or(rest.len());
+        let (line, tail) = rest.split_at(end);
+        rest = tail
+            .strip_prefix("\r\n")
+            .or_else(|| tail.get(1..))
+            .unwrap_or_default();
+        Some(line)
     })
 }
 
-pub(crate) fn traceback_source_line_native(
-    _py: &PyToken<'_>,
-    filename: &[u8],
-    lineno: i64,
-) -> Vec<u8> {
-    traceback_source_span_native(_py, filename, lineno, lineno)
+/// The source files of one print, each read once. The print makes the map, hands
+/// it to each frame, chained exceptions included, and drops it at its end: the
+/// answer about a file holds for one print only.
+#[derive(Default)]
+pub(crate) struct PrintedSources {
+    /// The decoded text at each path, or `None` when the print shows no line.
+    files: HashMap<String, Option<String>>,
+    /// The first file whose bytes are not those that the build compiled.
+    changed: Option<String>,
 }
 
-fn traceback_source_span_native(
-    _py: &PyToken<'_>,
-    filename: &[u8],
-    lineno: i64,
-    end_lineno: i64,
-) -> Vec<u8> {
-    if lineno <= 0 {
-        return Vec::new();
-    }
-    let Ok(filename) = std::str::from_utf8(filename) else {
-        return Vec::new();
-    };
-    // The program's own compiled sources need no capability; any other file
-    // is a read the program must be granted.
-    let (capability, allowed) = if is_compiled_source(filename) {
-        ("compiled-source", true)
-    } else {
-        ("fs.read", has_capability(_py, crate::CapabilityId::FsRead))
-    };
-    audit_capability_decision(
-        "traceback.source_line",
-        capability,
-        AuditArgs::Path(filename.to_string()),
-        allowed,
-    );
-    if !allowed {
-        return Vec::new();
-    }
-    let Ok(file) = std::fs::File::open(filename) else {
-        return Vec::new();
-    };
-    let reader = BufReader::new(file);
-    let full_span = runtime_target_at_least(_py, 3, 13);
-    let last = if full_span {
-        end_lineno.max(lineno)
-    } else {
-        lineno
-    };
-    let mut source = String::new();
-    for (idx, line_result) in reader.lines().enumerate() {
-        let number = idx as i64 + 1;
-        if number < lineno {
-            continue;
+impl PrintedSources {
+    fn text(&mut self, py: &PyToken<'_>, path: &str) -> Option<&str> {
+        if !self.files.contains_key(path) {
+            let read = read_source(py, path);
+            if self.changed.is_none()
+                && matches!(
+                    read,
+                    SourceRead::Differs(_) | SourceRead::DiffersWithoutGrant
+                )
+            {
+                self.changed = Some(path.to_string());
+            }
+            let text = match read {
+                SourceRead::Same {
+                    bytes,
+                    text_is_bytes: true,
+                } => String::from_utf8(bytes).ok(),
+                SourceRead::Same { bytes, .. }
+                | SourceRead::Differs(bytes)
+                | SourceRead::Unknown(bytes) => decode_declared(py, bytes),
+                SourceRead::DiffersWithoutGrant
+                | SourceRead::NotAllowed
+                | SourceRead::Absent
+                | SourceRead::NotRegular
+                | SourceRead::ReadFailed
+                | SourceRead::NoMemory => None,
+            };
+            self.files.insert(path.to_string(), text);
         }
-        if number > last {
-            break;
+        self.files[path].as_deref()
+    }
+
+    /// Hand `text` to a writer of `sys.stderr`, behind the notice of a changed
+    /// file, once in each process. `write` says whether the stream took it. A
+    /// refused text gives the notice back, so the first print that a stream takes
+    /// carries it.
+    pub(crate) fn write_behind_notice(
+        &self,
+        py: &PyToken<'_>,
+        text: &[u8],
+        write: impl FnOnce(&[u8]) -> bool,
+    ) -> bool {
+        let state = &runtime_state(py).exceptions;
+        let Some(path) = self
+            .changed
+            .as_deref()
+            .filter(|_| state.claim_source_notice())
+        else {
+            return write(text);
+        };
+        let mut behind =
+            format!("molt: {path} is not the file that this program was built from\n").into_bytes();
+        behind.extend_from_slice(text);
+        let written = write(&behind);
+        if !written {
+            state.release_source_notice();
         }
-        let Ok(line) = line_result else {
+        written
+    }
+
+    pub(crate) fn line(&mut self, py: &PyToken<'_>, filename: &[u8], lineno: i64) -> Vec<u8> {
+        self.span(py, filename, lineno, lineno)
+    }
+
+    fn span(&mut self, py: &PyToken<'_>, filename: &[u8], lineno: i64, end_lineno: i64) -> Vec<u8> {
+        let Some(first) = lineno
+            .checked_sub(1)
+            .and_then(|index| usize::try_from(index).ok())
+        else {
             return Vec::new();
         };
-        // 3.12 observes the raw linecache line, including its normalized EOF
-        // newline. 3.13+ FrameSummary._set_lines strips each captured source
-        // line before joining the span. Explicitly supplied lines bypass this.
-        source.push_str(if full_span { line.trim_end() } else { &line });
-        source.push('\n');
-        if number == last {
-            break;
+        let Some(text) = std::str::from_utf8(filename)
+            .ok()
+            .and_then(|path| self.text(py, path))
+        else {
+            return Vec::new();
+        };
+        let full_span = runtime_target_at_least(py, 3, 13);
+        let count = if full_span {
+            usize::try_from(end_lineno.saturating_sub(lineno)).unwrap_or(0) + 1
+        } else {
+            1
+        };
+        let mut source = String::new();
+        for line in source_lines(text).skip(first).take(count) {
+            // 3.12 observes the raw linecache line, including its normalized EOF
+            // newline. 3.13+ FrameSummary._set_lines strips each captured source
+            // line before joining the span. Explicitly supplied lines bypass this.
+            source.push_str(if full_span { line.trim_end() } else { line });
+            source.push('\n');
         }
+        source.into_bytes()
     }
-    source.into_bytes()
 }
 
 fn traceback_chars(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
@@ -995,6 +1191,188 @@ mod traceback_format_tests {
     }
 }
 
+#[cfg(test)]
+mod printed_source_tests {
+    use super::{PrintedSources, SourceRead, print_c_traceback, read_source};
+    use crate::builtins::module_table::tests::{
+        TEST_SOURCE, install_test_registry, test_source_path,
+    };
+    use crate::test_support::RuntimeTestTransaction;
+
+    /// The program file of the test registry, until the drop.
+    struct SourceFile;
+
+    impl SourceFile {
+        fn with(text: &[u8]) -> Self {
+            std::fs::write(test_source_path(), text).unwrap();
+            Self
+        }
+    }
+
+    impl Drop for SourceFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(test_source_path());
+        }
+    }
+
+    /// What a print of `text` hands to a stream that takes it or refuses it.
+    fn printed(py: &crate::PyToken<'_>, sources: &PrintedSources, takes: bool) -> String {
+        let mut handed = Vec::new();
+        let written = sources.write_behind_notice(py, b"text", |text| {
+            handed = text.to_vec();
+            takes
+        });
+        assert_eq!(written, takes);
+        String::from_utf8(handed).unwrap()
+    }
+
+    #[test]
+    fn a_line_without_the_grant_needs_the_bytes_of_the_build() {
+        let path = test_source_path();
+        RuntimeTestTransaction::with_explicit_capabilities("", |py| {
+            install_test_registry();
+            assert!(matches!(read_source(py, path), SourceRead::Absent));
+            {
+                let _same = SourceFile::with(TEST_SOURCE);
+                let mut sources = PrintedSources::default();
+                assert_eq!(sources.line(py, path.as_bytes(), 2), b"    fail()\n");
+                assert_eq!(printed(py, &sources, true), "text");
+            }
+            let _changed = SourceFile::with(b"def f():\n    changed()\n");
+            let mut sources = PrintedSources::default();
+            assert_eq!(sources.line(py, path.as_bytes(), 2), b"");
+            // A stream that refuses the text leaves the notice for the next.
+            let noticed =
+                format!("molt: {path} is not the file that this program was built from\ntext");
+            assert_eq!(printed(py, &sources, false), noticed);
+            assert_eq!(printed(py, &sources, true), noticed);
+            assert_eq!(printed(py, &sources, true), "text");
+            // A file that the build did not compile is not even opened.
+            assert!(matches!(
+                read_source(py, &format!("{path}.other")),
+                SourceRead::NotAllowed
+            ));
+        });
+        RuntimeTestTransaction::with_explicit_capabilities("fs.read", |py| {
+            install_test_registry();
+            let _changed = SourceFile::with(b"def f():\n    changed()\n");
+            let mut sources = PrintedSources::default();
+            assert_eq!(sources.line(py, path.as_bytes(), 2), b"    changed()\n");
+            assert!(printed(py, &sources, true).starts_with("molt: "));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_a_regular_file_ends_the_read_at_once() {
+        use std::time::Duration;
+        let directory = std::env::temp_dir();
+        let fifo = directory.join(format!("molt-test-fifo-{}", std::process::id()));
+        let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let answers = [&fifo, &directory].map(|path| {
+            let path = path.to_str().unwrap().to_string();
+            let (send, receive) = std::sync::mpsc::channel();
+            std::thread::spawn(move || send.send(super::read_host_source(&path)));
+            receive.recv_timeout(Duration::from_secs(10))
+        });
+        std::fs::remove_file(&fifo).unwrap();
+        for answer in answers {
+            assert!(matches!(answer, Ok(Err(SourceRead::NotRegular))));
+        }
+    }
+
+    #[test]
+    fn one_of_many_threads_gives_the_notice() {
+        let state = crate::builtins::exceptions::ExceptionsRuntimeState::new();
+        let start = std::sync::Barrier::new(8);
+        let claims = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        state.claim_source_notice()
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .filter(|claimed| *claimed)
+                .count()
+        });
+        assert_eq!(claims, 1);
+    }
+
+    #[test]
+    fn the_c_printer_shows_the_line_of_now_and_leaves_the_notice() {
+        use crate::MoltObject;
+        use crate::builtins::exceptions::ExceptionValue;
+        use crate::builtins::frames;
+        use crate::builtins::io::{StreamClass, call_stream_class};
+        let path = test_source_path();
+        RuntimeTestTransaction::with_explicit_capabilities("fs.read", |py| {
+            install_test_registry();
+            let _changed = SourceFile::with(b"def f():\n    changed()\n");
+            let own = |ptr: *mut u8| {
+                assert!(!ptr.is_null());
+                ExceptionValue::adopt(py, MoltObject::from_ptr(ptr).bits())
+            };
+            let filename = own(crate::alloc_string(py, path.as_bytes()));
+            let name = own(crate::alloc_string(py, b"f"));
+            let table = own(crate::alloc_bytes(py, b"\xe8\x00"));
+            let empty = own(crate::alloc_tuple(py, &[]));
+            let code = own(crate::alloc_code_obj(
+                py,
+                crate::object::layout::CodeScopeKind::Function,
+                filename.bits(),
+                name.bits(),
+                2,
+                table.bits(),
+                empty.bits(),
+                empty.bits(),
+                0,
+                0,
+                0,
+            ));
+            let globals = own(crate::alloc_dict_with_pairs(py, &[]));
+            let builtins = own(crate::alloc_dict_with_pairs(py, &[]));
+            assert!(frames::frame_stack_enter(
+                py,
+                frames::OwnedFrameNamespace::adopt(
+                    py,
+                    [globals.into_bits(), builtins.into_bits(), code.into_bits()]
+                ),
+                frames::FramePlan::default()
+            ));
+            frames::frame_stack_top_entry()
+                .unwrap()
+                .bindings
+                .set_location(frames::locations::LocationId::from_word(0));
+            let payload = frames::frame_stack_trace_payload_bits(py).unwrap();
+            frames::frame_stack_pop(py);
+            let payload = ExceptionValue::adopt(py, payload);
+            let traceback = ExceptionValue::adopt(
+                py,
+                frames::traceback_payload_to_traceback_bits(py, payload.bits()).unwrap(),
+            );
+            let file = ExceptionValue::adopt(py, call_stream_class(py, StreamClass::StringIO, &[]));
+            assert_eq!(print_c_traceback(py, traceback.bits(), file.bits()), Ok(()));
+            let text = ExceptionValue::adopt(
+                py,
+                crate::builtins::io::molt_file_getvalue_attached_body(py, file.bits()),
+            );
+            assert_eq!(
+                crate::string_obj_to_owned(crate::obj_from_bits(text.bits())).unwrap(),
+                format!(
+                    "Traceback (most recent call last):\n  File \"{path}\", line 2, in f\n    changed()\n"
+                )
+            );
+            assert!(crate::runtime_state(py).exceptions.claim_source_notice());
+        });
+    }
+}
+
 /// Where a NameError hint reads the raising frame's namespaces.
 #[derive(Clone, Copy)]
 pub(crate) enum HintFrame {
@@ -1084,77 +1462,87 @@ pub(crate) fn name_error_hint(
     }
 }
 
+/// What CPython 3.15 makes of the text of a ModuleNotFoundError. A library
+/// module that is absent has a text of its own. Any other name gains the note
+/// that `site` did not run, which comes before every suggestion.
+fn module_not_found_text(py: &PyToken<'_>, value_bits: u64, message: Vec<u8>) -> Vec<u8> {
+    if !crate::object::ops_sys::runtime_target_at_least(py, 3, 15)
+        || !crate::builtins::exceptions::exception_matches_kind(
+            py,
+            value_bits,
+            BuiltinExc::ModuleNotFoundError,
+        )
+    {
+        return message;
+    }
+    let field = |id: crate::NameId| {
+        traceback_attribute(py, value_bits, id.bits(py)).unwrap_or_else(|()| {
+            clear_exception(py);
+            None
+        })
+    };
+    if field(crate::NameId::NameFrom).is_some_and(|name| !obj_from_bits(name.bits()).is_none()) {
+        return message;
+    }
+    let name =
+        field(crate::NameId::Name).and_then(|name| string_obj_to_owned(obj_from_bits(name.bits())));
+    if let Some(name) = name
+        && crate::builtins::sys_ext::STDLIB_MODULE_NAMES.contains(&name.as_str())
+    {
+        return format!("Standard library module '{name}' was not found").into_bytes();
+    }
+    let mut message = message;
+    if crate::object::ops_sys::PROGRAM_NO_SITE {
+        message.extend_from_slice(
+            b". Site initialization is disabled, did you forget to add the site-packages \
+              directory to sys.path or to enable your virtual environment?",
+        );
+    }
+    message
+}
+
 /// The last line of a rendered exception. With a frame to read (`hint`), a
 /// NameError gains CPython's hint; `format_exception_only` passes None.
 pub(crate) fn traceback_format_exception_only_line(
     py: &PyToken<'_>,
-    exc_type_bits: u64,
     value_bits: u64,
     hint: Option<HintFrame>,
 ) -> Vec<u8> {
     let value = obj_from_bits(value_bits);
-    let class_bits = if !obj_from_bits(exc_type_bits).is_none() {
-        exc_type_bits
-    } else if !value.is_none() {
-        type_of_bits(py, value_bits)
-    } else {
-        0
+    let mut line = match ExceptionStorage::for_exception(py, value_bits) {
+        Some(storage) => storage.class_name().into_bytes(),
+        // CPython prints "NoneType: None" when there is no exception.
+        None => crate::builtins::classes::class_short_name(type_of_bits(py, value_bits)),
     };
-    let mut line = if let Some(storage) = ExceptionStorage::for_exception(py, value_bits) {
-        storage.class_name().into_bytes()
-    } else {
-        obj_from_bits(class_bits)
-            .as_ptr()
-            .filter(|class| unsafe { object_type_id(*class) } == TYPE_ID_TYPE)
-            .and_then(|class| string_obj_bytes(obj_from_bits(unsafe { class_name_bits(class) })))
-            .unwrap_or_else(|| b"Exception".to_vec())
-    };
-    if !value.is_none() {
-        // The text always exists: a `__str__` that raises anything gives
-        // CPython's placeholder, and the rest of the report is still made.
-        let mut message = Vec::new();
-        crate::builtins::exceptions::with_saved_raised_exception(py, || {
-            message = if let Some(ptr) = value.as_ptr()
-                && exception_is_instance(py, value_bits)
-            {
-                crate::builtins::exceptions::format_exception_message_bytes(py, ptr)
-            } else {
-                format_obj_str_bytes(py, value)
-            };
-            if exception_pending(py) {
-                clear_exception(py);
-                message = b"<exception str() failed>".to_vec();
-            }
-            true
-        });
-        if !message.is_empty() {
-            line.extend_from_slice(b": ");
-            line.extend_from_slice(&message);
-        }
-        if let Some(frame) = hint
-            && let Some(hint) = name_error_hint(py, value_bits, frame)
+    // The text always exists: a `__str__` that raises anything gives
+    // CPython's placeholder, and the rest of the report is still made.
+    let mut message = Vec::new();
+    crate::builtins::exceptions::with_saved_raised_exception(py, || {
+        message = if let Some(ptr) = value.as_ptr()
+            && exception_is_instance(py, value_bits)
         {
-            line.extend_from_slice(format!(". Did you mean: '{hint}'?").as_bytes());
+            crate::builtins::exceptions::format_exception_message_bytes(py, ptr)
+        } else {
+            format_obj_str_bytes(py, value)
+        };
+        if exception_pending(py) {
+            clear_exception(py);
+            message = b"<exception str() failed>".to_vec();
         }
+        true
+    });
+    let message = module_not_found_text(py, value_bits, message);
+    if !message.is_empty() {
+        line.extend_from_slice(b": ");
+        line.extend_from_slice(&message);
+    }
+    if let Some(frame) = hint
+        && let Some(hint) = name_error_hint(py, value_bits, frame)
+    {
+        line.extend_from_slice(format!(". Did you mean: '{hint}'?").as_bytes());
     }
     line.push(b'\n');
     line
-}
-
-pub(crate) fn traceback_exception_type<'a, 'py>(
-    py: &'a PyToken<'py>,
-    value_bits: u64,
-) -> Option<ExceptionValue<'a, 'py>> {
-    if exception_is_instance(py, value_bits) {
-        exception_class(py, value_bits)
-    } else {
-        let bits = if obj_from_bits(value_bits).is_none() {
-            MoltObject::none().bits()
-        } else {
-            type_of_bits(py, value_bits)
-        };
-        Some(ExceptionValue::pin(py, bits))
-    }
 }
 
 pub(crate) fn traceback_exception_trace<'a, 'py>(
@@ -1234,18 +1622,18 @@ pub(crate) fn traceback_exception_chain<'a, 'py>(
 
 pub(crate) fn traceback_append_exception_single_lines(
     _py: &PyToken<'_>,
-    exc_type_bits: u64,
     value_bits: u64,
     tb_bits: u64,
     limit: Option<usize>,
     out: &mut Vec<Vec<u8>>,
+    sources: &mut PrintedSources,
 ) {
     if exception_pending(_py) {
         return;
     }
     if !obj_from_bits(tb_bits).is_none() {
         out.push(TRACEBACK_HEADER.to_vec());
-        let payload = traceback_payload_from_source(_py, tb_bits, limit);
+        let payload = traceback_payload_from_source(_py, tb_bits, limit, sources);
         if exception_pending(_py) {
             return;
         }
@@ -1256,7 +1644,6 @@ pub(crate) fn traceback_append_exception_single_lines(
     }
     out.push(traceback_format_exception_only_line(
         _py,
-        exc_type_bits,
         value_bits,
         (!obj_from_bits(tb_bits).is_none()).then_some(HintFrame::Traceback(tb_bits)),
     ));
@@ -1292,7 +1679,8 @@ pub(crate) fn print_c_traceback(py: &PyToken<'_>, traceback: u64, file: u64) -> 
     } else if exception_pending(py) {
         return Err(());
     }
-    let payload = traceback_payload_from_source(py, traceback, Some(limit));
+    let payload =
+        traceback_payload_from_source(py, traceback, Some(limit), &mut PrintedSources::default());
     if exception_pending(py) {
         return Err(());
     }
@@ -1325,28 +1713,20 @@ pub(crate) fn print_c_traceback(py: &PyToken<'_>, traceback: u64, file: u64) -> 
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn traceback_append_exception_chain_lines(
     _py: &PyToken<'_>,
-    exc_type_bits: u64,
     value_bits: u64,
     tb_bits: u64,
     limit: Option<usize>,
     chain: bool,
     out: &mut Vec<Vec<u8>>,
+    sources: &mut PrintedSources,
 ) {
     if exception_pending(_py) {
         return;
     }
     if !exception_is_instance(_py, value_bits) || !chain {
-        traceback_append_exception_single_lines(
-            _py,
-            exc_type_bits,
-            value_bits,
-            tb_bits,
-            limit,
-            out,
-        );
+        traceback_append_exception_single_lines(_py, value_bits, tb_bits, limit, out, sources);
         return;
     }
     let Some(entries) = traceback_exception_chain(_py, value_bits) else {
@@ -1363,29 +1743,19 @@ pub(crate) fn traceback_append_exception_chain_lines(
             );
         }
         if index == 0 {
-            traceback_append_exception_single_lines(
-                _py,
-                exc_type_bits,
-                value_bits,
-                tb_bits,
-                limit,
-                out,
-            );
+            traceback_append_exception_single_lines(_py, value_bits, tb_bits, limit, out, sources);
         } else {
             let value = entries[index].value.bits();
-            let Some(class) = traceback_exception_type(_py, value) else {
-                return;
-            };
             let Some(traceback) = traceback_exception_trace(_py, value) else {
                 return;
             };
             traceback_append_exception_single_lines(
                 _py,
-                class.bits(),
                 value,
                 traceback.bits(),
                 limit,
                 out,
+                sources,
             );
         }
         if exception_pending(_py) {
@@ -1457,10 +1827,11 @@ pub(crate) fn traceback_payload_from_traceback(
     _py: &PyToken<'_>,
     source_bits: u64,
     limit: Option<usize>,
+    sources: &mut PrintedSources,
 ) -> Vec<TracebackPayloadFrame> {
     let mut out: Vec<TracebackPayloadFrame> = Vec::new();
     for (filename, lineno, name) in traceback_frames(_py, source_bits, limit) {
-        let line = traceback_source_line_native(_py, &filename, lineno);
+        let line = sources.line(_py, &filename, lineno);
         out.push(TracebackPayloadFrame {
             filename,
             lineno,
@@ -1478,6 +1849,7 @@ pub(crate) fn traceback_payload_from_frame_chain(
     py: &PyToken<'_>,
     source_bits: u64,
     limit: Option<usize>,
+    sources: &mut PrintedSources,
 ) -> Vec<TracebackPayloadFrame> {
     let back_name = crate::NameId::FBack.bits(py);
     let mut out = Vec::new();
@@ -1495,7 +1867,7 @@ pub(crate) fn traceback_payload_from_frame_chain(
             Ok(value) => value,
             Err(()) => return Vec::new(),
         };
-        let line = traceback_source_line_native(py, &filename, lineno);
+        let line = sources.line(py, &filename, lineno);
         out.push(TracebackPayloadFrame {
             filename,
             lineno,
@@ -1523,6 +1895,7 @@ pub(crate) fn traceback_payload_from_lazy_chain(
     _py: &PyToken<'_>,
     source_bits: u64,
     limit: Option<usize>,
+    sources: &mut PrintedSources,
 ) -> Vec<TracebackPayloadFrame> {
     let mut out: Vec<TracebackPayloadFrame> = Vec::new();
     let mut current_bits = source_bits;
@@ -1536,7 +1909,12 @@ pub(crate) fn traceback_payload_from_lazy_chain(
         };
         unsafe {
             if object_type_id(payload_ptr) != TYPE_ID_TRACEBACK_PAYLOAD {
-                out.extend(traceback_payload_from_traceback(_py, current_bits, None));
+                out.extend(traceback_payload_from_traceback(
+                    _py,
+                    current_bits,
+                    None,
+                    sources,
+                ));
                 break;
             }
             let code_bits = traceback_payload_code_bits(payload_ptr);
@@ -1557,7 +1935,7 @@ pub(crate) fn traceback_payload_from_lazy_chain(
                     name = value;
                 }
             }
-            let line = traceback_source_line_native(_py, &filename, lineno);
+            let line = sources.line(_py, &filename, lineno);
             let colno = traceback_payload_col(payload_ptr);
             let end_colno = traceback_payload_end_col(payload_ptr);
             out.push(TracebackPayloadFrame {
@@ -1584,6 +1962,7 @@ pub(crate) fn traceback_payload_from_lazy_chain(
 pub(crate) fn traceback_payload_from_entry(
     _py: &PyToken<'_>,
     entry_bits: u64,
+    sources: &mut PrintedSources,
 ) -> Result<Option<TracebackPayloadFrame>, ()> {
     if exception_pending(_py) {
         return Err(());
@@ -1606,7 +1985,7 @@ pub(crate) fn traceback_payload_from_entry(
                     return Ok(None);
                 }
                 if elems.len() == 1 {
-                    return traceback_payload_from_entry(_py, elems[0]);
+                    return traceback_payload_from_entry(_py, elems[0], sources);
                 }
                 if elems.len() >= 7 {
                     let filename = format_obj_str_bytes(_py, obj_from_bits(elems[0]));
@@ -1622,7 +2001,7 @@ pub(crate) fn traceback_payload_from_entry(
                         return Err(());
                     }
                     let line = if obj_from_bits(elems[6]).is_none() {
-                        traceback_source_span_native(_py, &filename, lineno, end_lineno)
+                        sources.span(_py, &filename, lineno, end_lineno)
                     } else {
                         format_obj_str_bytes(_py, obj_from_bits(elems[6]))
                     };
@@ -1677,7 +2056,7 @@ pub(crate) fn traceback_payload_from_entry(
                     if exception_pending(_py) {
                         return Err(());
                     }
-                    let line = traceback_source_line_native(_py, &filename, lineno);
+                    let line = sources.line(_py, &filename, lineno);
                     if exception_pending(_py) {
                         return Err(());
                     }
@@ -1774,9 +2153,7 @@ pub(crate) fn traceback_payload_from_entry(
                 let line = dict_get_in_place(_py, entry_ptr, line_key)?
                     .filter(|bits| !obj_from_bits(*bits).is_none())
                     .map(|bits| format_obj_str_bytes(_py, obj_from_bits(bits)))
-                    .unwrap_or_else(|| {
-                        traceback_source_span_native(_py, &filename, lineno, end_lineno)
-                    });
+                    .unwrap_or_else(|| sources.span(_py, &filename, lineno, end_lineno));
                 if exception_pending(_py) {
                     return Err(());
                 }
@@ -1806,11 +2183,11 @@ pub(crate) fn traceback_payload_from_entry(
         }));
     }
 
-    let mut from_tb = traceback_payload_from_traceback(_py, entry_bits, Some(1));
+    let mut from_tb = traceback_payload_from_traceback(_py, entry_bits, Some(1), sources);
     if let Some(frame) = from_tb.pop() {
         return Ok(Some(frame));
     }
-    let mut from_frame = traceback_payload_from_frame_chain(_py, entry_bits, Some(1));
+    let mut from_frame = traceback_payload_from_frame_chain(_py, entry_bits, Some(1), sources);
     Ok(from_frame.pop())
 }
 
@@ -1818,6 +2195,7 @@ pub(crate) fn traceback_payload_from_entries(
     _py: &PyToken<'_>,
     source_bits: u64,
     limit: Option<usize>,
+    sources: &mut PrintedSources,
 ) -> Vec<TracebackPayloadFrame> {
     let Some(source_ptr) = obj_from_bits(source_bits).as_ptr() else {
         return Vec::new();
@@ -1837,7 +2215,7 @@ pub(crate) fn traceback_payload_from_entries(
     };
     let mut out: Vec<TracebackPayloadFrame> = Vec::new();
     for bits in elems.iter().copied() {
-        let frame = match traceback_payload_from_entry(_py, bits) {
+        let frame = match traceback_payload_from_entry(_py, bits, sources) {
             Ok(frame) => frame,
             Err(()) => return Vec::new(),
         };
@@ -1857,6 +2235,7 @@ pub(crate) fn traceback_payload_from_source(
     _py: &PyToken<'_>,
     source_bits: u64,
     limit: Option<usize>,
+    sources: &mut PrintedSources,
 ) -> Vec<TracebackPayloadFrame> {
     if obj_from_bits(source_bits).is_none() {
         return Vec::new();
@@ -1865,7 +2244,7 @@ pub(crate) fn traceback_payload_from_source(
         .as_ptr()
         .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_TRACEBACK_PAYLOAD })
     {
-        return traceback_payload_from_lazy_chain(_py, source_bits, limit);
+        return traceback_payload_from_lazy_chain(_py, source_bits, limit, sources);
     }
     // Real traceback and frame objects have one protocol walk, including an
     // empty result. Reprobing them through fallback shapes would repeat native
@@ -1874,33 +2253,33 @@ pub(crate) fn traceback_payload_from_source(
     if unsafe {
         crate::object::class_layout::is_real_instance(_py, source_bits, builtins.traceback)
     } {
-        return traceback_payload_from_traceback(_py, source_bits, limit);
+        return traceback_payload_from_traceback(_py, source_bits, limit, sources);
     }
     if unsafe { crate::object::class_layout::is_real_instance(_py, source_bits, builtins.frame) } {
-        return traceback_payload_from_frame_chain(_py, source_bits, limit);
+        return traceback_payload_from_frame_chain(_py, source_bits, limit, sources);
     }
-    let from_entries = traceback_payload_from_entries(_py, source_bits, limit);
+    let from_entries = traceback_payload_from_entries(_py, source_bits, limit, sources);
     if exception_pending(_py) {
         return Vec::new();
     }
     if !from_entries.is_empty() {
         return from_entries;
     }
-    let from_tb = traceback_payload_from_traceback(_py, source_bits, limit);
+    let from_tb = traceback_payload_from_traceback(_py, source_bits, limit, sources);
     if exception_pending(_py) {
         return Vec::new();
     }
     if !from_tb.is_empty() {
         return from_tb;
     }
-    let from_frame = traceback_payload_from_frame_chain(_py, source_bits, limit);
+    let from_frame = traceback_payload_from_frame_chain(_py, source_bits, limit, sources);
     if exception_pending(_py) {
         return Vec::new();
     }
     if !from_frame.is_empty() {
         return from_frame;
     }
-    match traceback_payload_from_entry(_py, source_bits) {
+    match traceback_payload_from_entry(_py, source_bits, sources) {
         Ok(Some(frame)) => vec![frame],
         Ok(None) | Err(()) => Vec::new(),
     }
@@ -2350,6 +2729,7 @@ pub(crate) fn traceback_exception_chain_collect<'a, 'py>(
     nodes: &mut Vec<TracebackExceptionChainNode<'a, 'py>>,
     seen: &mut HashMap<u64, usize>,
     depth: usize,
+    sources: &mut PrintedSources,
 ) -> Result<usize, u64> {
     if let Some(index) = seen.get(&value_bits) {
         return Ok(*index);
@@ -2376,7 +2756,7 @@ pub(crate) fn traceback_exception_chain_collect<'a, 'py>(
     let context = exception_field(py, value.bits(), ExceptionFieldSlot::Context)
         .ok_or_else(|| traceback_payload_failure(py))?;
     let suppress_context = storage.suppress_context();
-    let frames = traceback_payload_from_source(py, traceback.bits(), limit);
+    let frames = traceback_payload_from_source(py, traceback.bits(), limit, sources);
     if exception_pending(py) {
         return Err(MoltObject::none().bits());
     }
@@ -2404,6 +2784,7 @@ pub(crate) fn traceback_exception_chain_collect<'a, 'py>(
             nodes,
             seen,
             depth + 1,
+            sources,
         )?);
     }
     if !suppress_context && !obj_from_bits(context.bits()).is_none() {
@@ -2421,6 +2802,7 @@ pub(crate) fn traceback_exception_chain_collect<'a, 'py>(
             nodes,
             seen,
             depth + 1,
+            sources,
         )?);
     }
     Ok(index)
@@ -2433,7 +2815,8 @@ pub(crate) fn traceback_exception_chain_payload_bits(
 ) -> Result<u64, u64> {
     let mut nodes = Vec::new();
     let mut seen = HashMap::new();
-    traceback_exception_chain_collect(py, value_bits, limit, &mut nodes, &mut seen, 0)?;
+    let sources = &mut PrintedSources::default();
+    traceback_exception_chain_collect(py, value_bits, limit, &mut nodes, &mut seen, 0, sources)?;
     let mut tuples = Vec::with_capacity(nodes.len());
     for node in nodes {
         let frames = ExceptionValue::adopt(py, traceback_payload_to_list(py, &node.frames));

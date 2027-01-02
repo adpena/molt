@@ -1,3 +1,4 @@
+use molt_source_capture::host;
 use std::{io, path::Path};
 
 use super::StdlibArchiveProvenance;
@@ -55,7 +56,7 @@ pub(crate) fn write_shared_stdlib_cache_sidecars(
             let record = StdlibArchiveOrigin::new(
                 ContentIdentity {
                     sha256: archive_digest.clone(),
-                    size: std::fs::metadata(stdlib_path)?.len(),
+                    size: host::metadata(stdlib_path).required(stdlib_path)?.len(),
                 },
                 provenance,
             )?;

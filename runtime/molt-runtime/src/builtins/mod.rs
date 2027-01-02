@@ -1,8 +1,6 @@
 pub(crate) mod abc;
 pub(crate) mod annotations;
 pub(crate) mod array_mod;
-#[cfg(feature = "stdlib_ast")]
-pub(crate) mod ast;
 pub(crate) mod ast_nodes;
 pub(crate) mod atexit;
 pub(crate) mod attr;
@@ -11,6 +9,7 @@ pub(crate) mod binding_guards;
 pub(crate) mod callable;
 pub(crate) mod class_builder;
 pub(crate) mod classes;
+pub(crate) mod codec_registry;
 pub(crate) mod codecs;
 pub(crate) mod codecs_ext;
 pub(crate) mod collections;
@@ -88,6 +87,7 @@ pub(crate) mod sys_ext;
 #[cfg(feature = "stdlib_fs_extra")]
 pub(crate) mod tempfile_mod;
 pub(crate) mod threading_helpers;
+pub(crate) mod type_names;
 pub(crate) mod type_ops;
 pub(crate) mod types;
 pub(crate) mod warnings_ext;
