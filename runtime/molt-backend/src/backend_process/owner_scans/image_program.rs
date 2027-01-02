@@ -1826,11 +1826,10 @@ fn live_requirements(
 ) -> (FunctionSet, AppCallableRequirements) {
     let functions = &document.ir.functions;
     let ids = molt_ir::function_table::function_ids_by_symbol(functions);
-    let roots = document
-        .module_registry
-        .as_ref()
-        .map(|registry| registry.initializer_roots(|symbol| ids.get(symbol).copied()))
-        .unwrap_or_default();
+    // No row of an image names a body for a host.
+    let roots = molt_ir::ir::application_roots(document.module_registry.as_ref(), [], |symbol| {
+        ids.get(symbol).copied()
+    });
     let mut requirements = AppCallableRequirements::default();
     let live = molt_backend::passes::reachable_functions(environment, functions, &roots);
     for id in live.iter() {

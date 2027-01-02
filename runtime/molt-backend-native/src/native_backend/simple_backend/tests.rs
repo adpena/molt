@@ -807,7 +807,7 @@ impl SimpleBackend {
         for tir in bodies {
             let signature = crate::native_backend::codegen_builder::linkage_signature(
                 &backend.module,
-                &linkage[&tir.name],
+                linkage[&tir.name].carriers(),
             );
             let id = crate::native_backend::declare_compiled_execution_function(
                 &mut backend.module,

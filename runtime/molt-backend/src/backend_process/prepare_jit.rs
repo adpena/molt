@@ -52,6 +52,7 @@ pub(crate) fn prepare(
             explicit_stdlib_modules: Some(&modules),
             log_prefix: "MOLT_BACKEND(JIT)",
             module_registry,
+            callables: None,
         },
     )?;
     let registry = options
@@ -75,6 +76,7 @@ pub(crate) fn prepare(
         environment,
         &mut complete,
         options.module_registry.as_ref(),
+        options.app_callable_manifest.as_ref(),
         &options.code_slots,
         true,
     )

@@ -164,7 +164,7 @@ fn prepare_native_application_recording<'a>(
         native_output_kind: request.native_output_kind,
         target_triple: request.target_triple,
         stdlib_split_enabled: request.stdlib_archive_path.is_some(),
-        app_callable_manifest,
+        app_callable_manifest: request.callables.or(app_callable_manifest),
         log_prefix: request.log_prefix,
         module_registry: request.module_registry,
         code_slots: request.code_slots,

@@ -30,14 +30,8 @@ pub(crate) fn prepare_stdlib_partition(
         &mut std::collections::BTreeMap<String, molt_backend::passes::SourceSplitNames>,
     >,
 ) -> io::Result<PreparedStdlibPartition> {
-    let module_registry_roots = request
-        .module_registry
-        .as_ref()
-        .map(|registry| {
-            let ids = molt_ir::function_table::function_ids_by_symbol(&ir.functions);
-            registry.initializer_roots(|symbol| ids.get(symbol).copied())
-        })
-        .unwrap_or_default();
+    let ids = molt_ir::function_table::function_ids_by_symbol(&ir.functions);
+    let roots = request.roots(|symbol| ids.get(symbol).copied());
     let mut cache = molt_backend::tir::cache::CompilationCache::open_backend_namespace(
         request.environment,
         &request.resources.product,
@@ -51,7 +45,7 @@ pub(crate) fn prepare_stdlib_partition(
         },
         request.entry_module,
         request.explicit_stdlib_modules,
-        &module_registry_roots,
+        &roots,
         split_names,
     )
     .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;

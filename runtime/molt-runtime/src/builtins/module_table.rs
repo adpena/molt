@@ -35,8 +35,8 @@ use crate::{
 };
 
 use molt_codegen_abi::module_registry::{
-    AdmittedRegistryRow, GlobalNames, NO_MODULE_ID, RegistryFlag, RegistryImage,
-    RegistryInitializerWord, RegistryKind, RegistryLayout, RegistryLayoutError,
+    AdmittedRegistryRow, ExtensionEntry, GlobalNames, InitializerEntry, NO_MODULE_ID, RegistryFlag,
+    RegistryImage, RegistryInitializerWord, RegistryKind, RegistryLayout, RegistryLayoutError,
     RegistrySourceDigests, RegistryWireHeader, RegistryWireNameLength, RegistryWireSourceDigest,
     RegistryWireSourceDigests, SourceDigestsError, phf_hashes, split_name,
 };
@@ -3673,6 +3673,14 @@ impl CompiledExtension {
     }
 }
 
+/// The entry that a row relocates, or None for a word that holds no address
+/// here. Wasm stores the relocated table index in the low word.
+fn initializer_entry<E: InitializerEntry>(word: RegistryInitializerWord) -> Option<E> {
+    let address = crate::provenance::abi::function_ptr(word.bits())?;
+    // SAFETY: each back end declares the initializer of a row from this type.
+    (!address.is_null()).then(|| unsafe { E::from_address(address) })
+}
+
 fn dispatch_extension(
     py: &PyToken<'_>,
     registry: &ModuleRegistry,
@@ -3687,9 +3695,7 @@ fn dispatch_extension(
         return crate::tir_reference::module_body(py, provider, &[spec, module]);
     }
     let row = registry.row(provider);
-    let Some(target) = crate::provenance::abi::function_ptr(row.initializer.bits())
-        .filter(|target| !target.is_null())
-    else {
+    let Some(init) = initializer_entry::<ExtensionEntry>(row.initializer) else {
         return raise_exception::<u64>(
             py,
             BuiltinExc::ImportError,
@@ -3699,9 +3705,6 @@ fn dispatch_extension(
             ),
         );
     };
-    // The extension row's linkage carries this ABI on both native and Wasm.
-    // Wasm stores the relocated table index in the low word of init_ptr.
-    let init: unsafe extern "C" fn(u64, u64, u64) -> u64 = unsafe { std::mem::transmute(target) };
     let _baseline = crate::call::ExceptionBaselineGuard::enter_at_current_depth(py);
     let _scope = crate::concurrency::execution::CompiledScopeGuard::enter(py);
     unsafe { init(py.attached_context(), spec, module) }
@@ -3745,23 +3748,17 @@ fn dispatch_module_body(
     // entry and retains a temporary initializer owner before the body runs.
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let Some(init_target) = crate::provenance::abi::function_ptr(_initializer.bits()) else {
+        let Some(init) =
+            initializer_entry::<molt_codegen_abi::module_registry::ModuleBodyEntry>(_initializer)
+        else {
             return raise_exception::<()>(
                 _py,
                 BuiltinExc::ImportError,
-                &format!("module '{name}' initializer exceeds the active address space"),
+                &format!("module '{name}' has no valid initializer"),
             );
         };
-        if init_target.is_null() {
-            return raise_exception::<()>(
-                _py,
-                BuiltinExc::ImportError,
-                &format!("module '{name}' has a null initializer"),
-            );
-        }
-        let init: unsafe extern "C" fn(u64) -> u64 = unsafe { std::mem::transmute(init_target) };
         let _scope = crate::concurrency::execution::CompiledScopeGuard::enter(_py);
-        let _ = unsafe { init(_py.attached_context()) };
+        unsafe { init(_py.attached_context()) };
     }
     #[cfg(target_arch = "wasm32")]
     {

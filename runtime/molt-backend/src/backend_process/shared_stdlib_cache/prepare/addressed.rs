@@ -199,11 +199,7 @@ impl Selection {
             .enumerate()
             .map(|(index, row)| (row.symbol(), FunctionId::from_index(index)))
             .collect::<molt_ir::deterministic_hash::HashMap<_, _>>();
-        let roots = request
-            .module_registry
-            .as_ref()
-            .map(|registry| registry.initializer_roots(|symbol| ids.get(symbol).copied()))
-            .unwrap_or_default();
+        let roots = request.roots(|symbol| ids.get(symbol).copied());
         let reached = molt_backend::passes::reachable_with_entries(
             request.environment,
             program.compiled_entries(),

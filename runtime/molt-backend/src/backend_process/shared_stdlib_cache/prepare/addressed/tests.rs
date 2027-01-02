@@ -222,6 +222,7 @@ fn native_request(
         explicit_stdlib_modules: None,
         log_prefix: "test",
         module_registry: None,
+        callables: None,
     }
 }
 
@@ -385,6 +386,46 @@ fn resident_host_entry_seeds_link_and_stdlib_reachability_after_reorder() {
     assert!(!selection.reached.contains(FunctionId(3)));
     let link = molt_backend::passes::project_addressed_link_requirements(&resolved, &[], None);
     assert!(link.runtime_entries.contains(&runtime));
+}
+
+/// A row of the resolver can be the only use of a body. The selection and the
+/// library partition must both keep it.
+#[test]
+fn a_body_that_only_the_resolver_names_stays_in_the_library() {
+    let resources = crate::backend_process::BackendResources::default();
+    for named in [false, true] {
+        let mut document = program(false);
+        document
+            .ir
+            .functions
+            .push(function("host_only", "lib", Vec::new()));
+        let wire = encode_complete_lease(&document).unwrap();
+        let resolved = AddressedProgram::from_msgpack_reader_keeping_wire(&mut wire.as_slice())
+            .unwrap()
+            .resolve(|_, _| unreachable!())
+            .unwrap();
+        let request = NativeStdlibCachePrepare {
+            callables: named.then(|| molt_backend::passes::AppCallableManifest {
+                runtime_callables: Default::default(),
+                compiled_bodies: ["host_only".to_string()].into(),
+            }),
+            ..native_request(&resources)
+        };
+        let selection = Selection::build(&resolved, &request);
+        assert_eq!(selection.reached.contains(FunctionId(3)), named);
+        let partition = super::super::partition::prepare_stdlib_partition(
+            &mut document.ir,
+            &request,
+            &std::env::temp_dir().join("molt-resolver-root-test.a"),
+            None,
+        )
+        .unwrap();
+        let library = partition.stdlib_funcs.iter();
+        assert_eq!(
+            library.filter(|row| row.name == "host_only").count(),
+            usize::from(named)
+        );
+    }
 }
 
 impl RetainedStdlibPartition {
