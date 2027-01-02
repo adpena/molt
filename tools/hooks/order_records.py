@@ -38,6 +38,26 @@ SURFACE_LINES: Mapping[str, int] = {"notes": 24, "refs": 8, "ledger": 4, "tracke
 LINE_WIDTH = 200
 # Claude Code keeps at most 10,000 characters of a hook's context.
 BLOCK_LIMIT = 6000
+# The contract of every order that names a finding. The worker enforces it on
+# the integrator: a rule the integrator must remember failed by being forgotten.
+CONTRACT_MARK = "[contract of this order]"
+CONTRACT = (
+    CONTRACT_MARK,
+    "1. Evidence. Each ruling above names what it stands on: 'measured:' with "
+    "the command and its result, or 'read:' with file and line. A ruling with "
+    "neither is not an order yet. Do not build on it: measure or read it "
+    "yourself first and report what you found.",
+    "2. State. No step asks the host or a path again for a state that an "
+    "earlier step knew. The earlier step gives a value (an open handle, a "
+    "generation, a closed type) and the later step takes that value.",
+    "3. No class named unknown. A table or a type names the missing fact and "
+    "who can supply it.",
+    "4. Proof. A new row lives in a repository test that a cell runs, in the "
+    "same commit. A change to a build record or a cache has a row that builds "
+    "twice and requires the second build to reuse.",
+    "5. Memory. Check the six memory-error classes and the widened reader "
+    "(a shared reader that accepts more than its callers need).",
+)
 
 
 def order_keys(text: str) -> tuple[str, ...]:
@@ -142,9 +162,11 @@ def rewritten(data: Mapping[str, object]) -> dict[str, object] | None:
     root = _common.repo_root(cwd if isinstance(cwd, str) else None)
     notes = note_roots(root, data.get("transcript_path"))
     found = agent_coordination.recall(root, keys, notes=notes, worktrees=False)
-    block = render(keys, found, notes)
-    if not block:
-        return None
+    # The contract goes with every order that names a finding, with or
+    # without records of earlier work.
+    block = "\n\n".join(
+        part for part in (render(keys, found, notes), "\n".join(CONTRACT)) if part
+    )
     return {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
