@@ -16,7 +16,7 @@ the session digest. No Bash hook enforces them.
 | Event | Script | Job |
 |---|---|---|
 | `SessionStart` | `session_digest.py` | digest of live facts injected as context: pointers to AGENTS.md, the coordination context and the v1.0 ledger; the landing queue; the proof queue; live worktrees against `drift_harvest`'s SPRAWL threshold |
-| `PreToolUse` on `Agent` and `SendMessage` | `order_records.py` | an order that names ledger keys (`HF-<n>`) gets the lines `agent_coordination.py recall` finds for them: memory files, handoff notes, unlanded commits, ledger rows, tracked files. The hook appends them to the order (`updatedInput`) and returns them as context for the caller. It gives no permission decision. An order with no key, a call from inside a worker and an order that already has its block stay as they are |
+| `PreToolUse` on `Agent` and `SendMessage` | `order_records.py` | an order that names ledger keys (`HF-<n>`) gets the lines `agent_coordination.py recall` finds for them: memory files, handoff notes, unlanded commits, ledger rows, tracked files. The hook appends them to the order (`updatedInput`) and returns them as context for the caller. After them it appends the contract of the order (`CONTRACT`): each ruling names its evidence, no step asks the host again for a state an earlier step knew, no class is named unknown, a new row lives in a repository test, and the memory-error classes are checked. The worker holds the integrator to it. It gives no permission decision. An order with no key, a call from inside a worker and an order that already has its block stay as they are |
 
 **Why the second hook (owner, 2026-12-31).** A rule "read X before you rule on
 Y" lived in a memory file. Only the memory index loads at session start, so

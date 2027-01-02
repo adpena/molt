@@ -14,7 +14,7 @@ import re
 import shutil
 from collections.abc import Callable, Iterable, Mapping
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, TypedDict
 
 from molt.file_publication import is_link_like, resolve_owned_path
 from molt.exact_json import encode_exact, read_exact, write_exact
@@ -84,20 +84,32 @@ def guarded_command_custody(
     }
 
 
+class GitHubContext(TypedDict):
+    run_id: int
+    run_attempt: int
+    event_name: str
+
+
 def _selection_context(
-    github_context: Mapping[str, Any], *, tier: str, event_tiers: Mapping[str, str]
-) -> dict[str, Any]:
+    github_context: Mapping[str, object], *, tier: str, event_tiers: Mapping[str, str]
+) -> GitHubContext:
     if set(github_context) != {"run_id", "run_attempt", "event_name"}:
         raise ValueError("selection requires exact GitHub run context")
-    for key in ("run_id", "run_attempt"):
-        if type(github_context[key]) is not int or github_context[key] <= 0:
+
+    def positive(key: str) -> int:
+        value = github_context[key]
+        if type(value) is not int or value <= 0:
             raise ValueError(f"selection {key} must be a positive integer")
+        return value
+
+    run_id = positive("run_id")
+    attempt = positive("run_attempt")
     event = github_context["event_name"]
     if not isinstance(event, str) or event not in event_tiers:
         raise ValueError("selection requires a supported GitHub event")
     if not isinstance(tier, str) or not tier or event_tiers[event] != tier:
         raise ValueError("selection tier does not match its GitHub event")
-    return dict(github_context)
+    return GitHubContext(run_id=run_id, run_attempt=attempt, event_name=event)
 
 
 def _selection_material(
@@ -105,7 +117,7 @@ def _selection_material(
     inputs: object,
     *,
     tier: str,
-    github_context: Mapping[str, Any],
+    github_context: GitHubContext,
     full_selection_events: Iterable[str],
     family_outputs: Callable[..., Mapping[str, str]],
 ) -> tuple[dict[str, Any], list[str]]:
@@ -164,7 +176,7 @@ def selection_record(
     tier: str,
     source_identity: Mapping[str, str],
     authority_sha256: str,
-    github_context: Mapping[str, Any],
+    github_context: Mapping[str, object],
     event_tiers: Mapping[str, str],
     full_selection_events: Iterable[str],
     family_outputs: Callable[..., Mapping[str, str]],
@@ -221,7 +233,7 @@ def validate_selection(
     tier: str,
     source_identity: Mapping[str, str],
     authority_sha256: str,
-    github_context: Mapping[str, Any],
+    github_context: Mapping[str, object],
     event_tiers: Mapping[str, str],
     full_selection_events: Iterable[str],
     family_outputs: Callable[..., Mapping[str, str]],

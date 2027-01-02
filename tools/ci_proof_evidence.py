@@ -39,12 +39,20 @@ def _run_identity(run: Mapping[str, Any]) -> tuple[object, ...]:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class Artifact:
+    id: int
+    name: str
+    digest: str
+    inventory: Mapping[str, object]
+
+
 def _selected_artifacts(
     pages: object, run: Mapping[str, Any]
-) -> tuple[dict[str, Any], tuple[dict[str, Any], ...]]:
+) -> tuple[Artifact, tuple[Artifact, ...]]:
     if not isinstance(pages, list) or not pages:
         raise ValueError("artifact inventory is missing")
-    artifacts: list[dict[str, Any]] = []
+    artifacts: list[Artifact] = []
     selection_name = f"proof-selection-{run['attempt']}"
     for page in pages:
         if not isinstance(page, dict) or not isinstance(page.get("artifacts"), list):
@@ -69,19 +77,21 @@ def _selected_artifacts(
                 raise ValueError(f"artifact expired: {artifact['name']}")
             if type(artifact.get("id")) is not int or artifact["id"] <= 0:
                 raise ValueError("artifact ID must be a positive integer")
-            if (
-                re.fullmatch(r"sha256:[0-9a-f]{64}", str(artifact.get("digest")))
-                is None
+            digest = artifact.get("digest")
+            if not isinstance(digest, str) or not re.fullmatch(
+                r"sha256:[0-9a-f]{64}", digest
             ):
                 raise ValueError(
                     f"artifact has no SHA-256 identity: {artifact['name']}"
                 )
-            artifacts.append(artifact)
-    if len({item["id"] for item in artifacts}) != len(artifacts):
+            artifacts.append(
+                Artifact(artifact["id"], artifact["name"], digest, artifact)
+            )
+    if len({item.id for item in artifacts}) != len(artifacts):
         raise ValueError("duplicate artifact IDs")
-    if len({item["name"] for item in artifacts}) != len(artifacts):
+    if len({item.name for item in artifacts}) != len(artifacts):
         raise ValueError("ambiguous artifact names; no latest-artifact inference")
-    selections = [item for item in artifacts if item["name"] == selection_name]
+    selections = [item for item in artifacts if item.name == selection_name]
     if len(selections) != 1:
         raise ValueError(
             f"required artifact {selection_name} is unavailable; this run does not "
@@ -89,7 +99,7 @@ def _selected_artifacts(
             "without a current classifier cannot be verified automatically"
         )
     receipts = tuple(
-        item for item in artifacts if item["name"].startswith("proof-receipt-")
+        item for item in artifacts if item.name.startswith("proof-receipt-")
     )
     return selections[0], receipts
 
@@ -122,7 +132,7 @@ def verify_run(
         ):
             raise ValueError("CI run/attempt identity is missing")
         # Lazy: ordinary failure triage has no proof-plan or archive startup.
-        from tools import proof_plan_cli
+        from tools import proof_plan_cli, proof_receipts
         from tools.release.archive import extract_zip_strict
 
         if proof_api is None:
@@ -171,31 +181,31 @@ def verify_run(
             evidence_dir / "inventory.json",
             {
                 "run": dict(run),
-                "selection": selection,
-                "receipts": receipts,
+                "selection": selection.inventory,
+                "receipts": tuple(item.inventory for item in receipts),
             },
         )
         receipt_root = evidence_dir / "receipts"
         receipt_root.mkdir()
         selection_path: Path | None = None
         plan = proof_api.ProofPlan.load(proof_api.DEFAULT_MANIFEST)
-        context = {
+        context: proof_receipts.GitHubContext = {
             "run_id": run["databaseId"],
             "run_attempt": run["attempt"],
             "event_name": run["event"],
         }
         for artifact in (selection, *receipts):
-            archive = evidence_dir / f"{artifact['id']}.zip"
+            archive = evidence_dir / f"{artifact.id}.zip"
             commands.run(
                 [
                     "gh",
                     "api",
-                    f"repos/{{owner}}/{{repo}}/actions/artifacts/{artifact['id']}/zip",
+                    f"repos/{{owner}}/{{repo}}/actions/artifacts/{artifact.id}/zip",
                 ],
                 cwd=repo_root,
                 capture_output=True,
                 stdout_capture_path=archive,
-                stderr_capture_path=evidence_dir / f"{artifact['id']}.stderr",
+                stderr_capture_path=evidence_dir / f"{artifact.id}.stderr",
                 capture_tail_bytes=64 * 1024,
                 text=False,
                 timeout=300,
@@ -203,12 +213,12 @@ def verify_run(
             )
             destination = (
                 evidence_dir / "selection" if artifact is selection else receipt_root
-            ) / str(artifact["id"])
+            ) / str(artifact.id)
             destination.parent.mkdir(parents=True, exist_ok=True)
             identity = extract_zip_strict(archive, destination)
-            if f"sha256:{identity.sha256}" != artifact["digest"]:
+            if f"sha256:{identity.sha256}" != artifact.digest:
                 raise ValueError(
-                    f"artifact bytes differ from GitHub digest: {artifact['id']}"
+                    f"artifact bytes differ from GitHub digest: {artifact.id}"
                 )
             if artifact is selection:
                 selection_path = destination / "selection.json"
