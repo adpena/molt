@@ -67,8 +67,9 @@ impl From<HostFault> for io::Error {
 }
 
 /// The one rule for an error that says that nothing is there. A parent of the path
-/// can be a regular file (`NotADirectory`), and no file can have a name that the
-/// host refuses as too long (`InvalidFilename`).
+/// can be a regular file (`NotADirectory`). The host can also refuse the path as too
+/// long (`InvalidFilename`): no file has so long a name, and a file below so long a
+/// path is out of reach by that path, for a build as for CPython.
 fn is_absent(error: &io::Error) -> bool {
     matches!(
         error.kind(),

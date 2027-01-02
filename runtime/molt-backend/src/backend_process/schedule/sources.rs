@@ -13,7 +13,8 @@ use molt_source_capture::host::Kind;
 
 use super::config::Settings;
 use super::{
-    BuildNote, BuildRefusal, BuildRequest, Entry, Inputs, Sdk, Source, TargetPython, wire,
+    BuildFault, BuildNote, BuildRefusal, BuildRequest, Entry, InputOwner, Inputs, Sdk, Source,
+    TargetPython, wire,
 };
 
 /// The user's part of the search, and the entry.
@@ -42,7 +43,7 @@ pub(super) fn roots(
         .entry
         .as_ref()
         .zip(cwd.as_deref())
-        .and_then(|(entry, cwd)| start(entry, cwd, inputs));
+        .and_then(|((entry, owner), cwd)| start(entry, owner, cwd, inputs));
     let mut search = Vec::new();
     if let Some((directory, _)) = &entry {
         place(&mut search, Program, directory, inputs);
@@ -102,6 +103,7 @@ pub(super) fn roots(
 /// CPython's `sys.path[0]`, and the entry as the search reads it.
 fn start(
     entry: &Entry,
+    owner: &InputOwner,
     cwd: &Path,
     inputs: &mut Inputs,
 ) -> Option<(PathBuf, wire::ProgramEntrySelector)> {
@@ -110,7 +112,16 @@ fn start(
             // The directory of the file that a link names.
             let Place { physical, kind } = inputs.existing(script)?;
             if kind == Kind::Directory {
-                (inputs.refusals).push(BuildRefusal::Unwired(Source::EntryDirectory));
+                match owner {
+                    InputOwner::Request => {
+                        let fault = BuildFault::EntryDirectory(script.clone());
+                        inputs.faults.push(fault);
+                    }
+                    InputOwner::File(_) => {
+                        let refusal = BuildRefusal::Unwired(Source::EntryDirectory);
+                        inputs.refusals.push(refusal);
+                    }
+                }
                 return None;
             }
             (

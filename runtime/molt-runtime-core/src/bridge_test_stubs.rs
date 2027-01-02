@@ -265,6 +265,7 @@ aborting_bridge_stub!(__molt_math_target_minor__molt_context_5d2e1fc649266208);
 aborting_bridge_stub!(__molt_math_to_bigint);
 aborting_bridge_stub!(__molt_math_to_f64);
 aborting_bridge_stub!(__molt_math_to_i64);
+aborting_bridge_stub!(__molt_math_tuple_snapshot__molt_context_5d2e1fc649266208);
 aborting_bridge_stub!(__molt_math_type_name__molt_context_5d2e1fc649266208);
 aborting_bridge_stub!(__molt_native_reference_complete);
 aborting_bridge_stub!(__molt_path_alloc_bytes__molt_context_5d2e1fc649266208);

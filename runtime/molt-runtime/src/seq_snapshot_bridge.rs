@@ -68,6 +68,40 @@ pub(crate) unsafe fn export(
     }
 }
 
+/// Export the items that a tuple stores. A subclass counts, from Python or from a
+/// C extension, and its `__iter__` does not run (`PyTuple_Check`). The status is
+/// one for a tuple, zero for another object and -1 with a pending exception.
+pub(crate) unsafe fn export_tuple(
+    py: &PyToken<'_>,
+    bits: u64,
+    out_ptr: *mut *const u64,
+    out_len: *mut usize,
+) -> i32 {
+    let Some(tuple) = crate::object::tuple_storage::TupleStorage::from_bits(py, bits) else {
+        return 0;
+    };
+    if let Some(ptr) = tuple.managed() {
+        return match unsafe { export(py, ptr, out_ptr, out_len) } {
+            0 => -1,
+            _ => 1,
+        };
+    }
+    let Some(len) = tuple.len() else { return -1 };
+    let mut items = molt_runtime_core::RuntimeValueCollection::with_capacity(py.core_token(), len);
+    for index in 0..len {
+        let Some(item) = tuple.item(index) else {
+            return -1;
+        };
+        items.push(unsafe {
+            molt_runtime_core::OwnedRuntimeValue::from_owned_bits(py.core_token(), item)
+        });
+    }
+    if unsafe { export_handles(py, items.as_bits_slice(), out_ptr, out_len) } == 0 {
+        return -1;
+    }
+    1
+}
+
 /// Export pinned dictionary key/value pairs in insertion order. An empty
 /// dictionary succeeds; allocation failure leaves a pending exception.
 pub(crate) fn molt_dict_snapshot_attached_body(

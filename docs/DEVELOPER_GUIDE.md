@@ -912,7 +912,7 @@ uv run python3 tools/check_type_coverage_todos.py
 ### Runtime safety and fuzzing
 ```bash
 uv run python3 tools/runtime_safety.py clippy
-uv run python3 tools/runtime_safety.py miri
+uv run python3 tools/runtime_safety.py miri molt-codegen-abi
 uv run python3 tools/runtime_safety.py fuzz --target string_ops --runs 10000
 ```
 

@@ -34,6 +34,7 @@ use molt_discovery::TargetMinor;
 use molt_discovery::flow::solve::{Load, Use};
 use molt_host_process::{current_process_peak_rss_bytes, current_process_rss_bytes};
 use molt_ir::addressed_program::AppCallableRequirements;
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::ir::FunctionIR;
 use molt_ir::ir::registry_catalog::RegistryCatalogPacker;
@@ -278,29 +279,44 @@ fn sdk_modules(root: &Path) -> io::Result<(BTreeSet<String>, [u8; 32])> {
     Ok((names, digest.finish_bytes()))
 }
 
+/// Where the library of a request is, and what names it.
+struct Address {
+    key: [u8; 32],
+    entry: PathBuf,
+    modules: BTreeSet<String>,
+}
+
+impl LibraryRequest<'_> {
+    fn address(&self, environment: &Arc<BackendEnvironment>) -> io::Result<Address> {
+        let (modules, sdk) = sdk_modules(self.sdk)?;
+        let mut key = CompilationCacheKey::new(b"molt-library-v3");
+        key.field(b"origin", &self.origin);
+        key.field(b"settings", environment.codegen_identity().as_bytes());
+        // The settings can say "this processor". This says which one it is.
+        let machine =
+            molt_backend::SimpleBackend::object_codegen_identity(Arc::clone(environment), None);
+        key.field(b"machine", &serde_json::to_vec(&machine)?);
+        key.field(b"sdk", &sdk);
+        let key = key.finish_bytes();
+        let name = format!("{}-{}", self.compiler, bytes_to_lower_hex(&key));
+        Ok(Address {
+            key,
+            entry: self.store.join(name),
+            modules,
+        })
+    }
+}
+
 /// The library of this request, which this process makes unless it is there.
 pub(in crate::backend_process) fn write_library(
     request: LibraryRequest<'_>,
     resources: &mut BackendResources,
 ) -> io::Result<Library> {
-    let (mut names, sdk) = sdk_modules(request.sdk)?;
-    let mut key = CompilationCacheKey::new(b"molt-library-v3");
-    key.field(b"origin", &request.origin);
-    key.field(
-        b"settings",
-        resources.environment.codegen_identity().as_bytes(),
-    );
-    // The settings can say "this processor". This says which one it is.
-    let machine = molt_backend::SimpleBackend::object_codegen_identity(
-        Arc::clone(&resources.environment),
-        None,
-    );
-    key.field(b"machine", &serde_json::to_vec(&machine)?);
-    key.field(b"sdk", &sdk);
-    let key = key.finish_bytes();
-    let entry = request
-        .store
-        .join(format!("{}-{}", request.compiler, bytes_to_lower_hex(&key)));
+    let Address {
+        key,
+        entry,
+        modules: mut names,
+    } = request.address(&resources.environment)?;
     let facts = entry.join(FACTS);
     // A maker can replace the library during this read, so an error here decides
     // nothing. The read below has the lock.
@@ -768,6 +784,23 @@ fn compile(
 }
 
 #[cfg(test)]
+impl Library {
+    /// The library of no module, with the archive that is there.
+    pub(in crate::backend_process) fn of_archive(archive: &Path, key: [u8; 32]) -> Self {
+        Self {
+            key,
+            archive: archive.to_owned(),
+            content: ContentIdentity::of_bytes(&std::fs::read(archive).unwrap()),
+            written: generation(archive),
+            final_path: String::new(),
+            final_digest: [0; 32],
+            modules: Vec::new(),
+            unread: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -777,16 +810,7 @@ mod tests {
         let facts = directory.path().join(FACTS);
         let archive = directory.path().join(ARCHIVE);
         std::fs::write(&archive, b"members").unwrap();
-        let library = Library {
-            key: [1; 32],
-            archive: PathBuf::new(),
-            content: ContentIdentity::of_bytes(b"members"),
-            final_path: String::new(),
-            final_digest: [0; 32],
-            written: generation(&archive),
-            modules: Vec::new(),
-            unread: Vec::new(),
-        };
+        let library = Library::of_archive(&archive, [1; 32]);
         std::fs::write(&facts, rmp_serde::to_vec_named(&library).unwrap()).unwrap();
         let is_there = |key| Library::read(&facts, &[key; 32]).unwrap().is_some();
         assert!(is_there(1));
@@ -803,5 +827,43 @@ mod tests {
         std::fs::remove_file(&facts).unwrap();
         std::fs::create_dir(&facts).unwrap();
         assert!(Library::read(&facts, &[1; 32]).is_err());
+    }
+
+    /// What the host does not read can be a good library, so its next maker stops
+    /// there and does not replace it.
+    #[test]
+    fn a_maker_stops_at_a_library_that_it_cannot_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let [sdk, store] = ["sdk", "store"].map(|name| directory.path().join(name));
+        std::fs::create_dir(&sdk).unwrap();
+        let request = LibraryRequest {
+            revision: wire::ProgramRevisionRequest {
+                operation: 1,
+                revision: 1,
+                previous: None,
+                target_minor: 15,
+                target_sys_platform: None,
+                initializers: None,
+                callables: None,
+                application_entries: None,
+                filesystem: None,
+            },
+            origin: [0; 32],
+            compiler: "compiler",
+            sdk: &sdk,
+            store: &store,
+            version_micro: 0,
+            version_release: "final",
+            version_serial: 0,
+            final_tir: false,
+        };
+        let mut resources = BackendResources::default();
+        let Address { key, entry, .. } = request.address(&resources.environment).unwrap();
+        let facts = entry.join(FACTS);
+        std::fs::create_dir_all(&facts).unwrap();
+        let cause = Library::read(&facts, &key).err().unwrap().to_string();
+        let error = write_library(request, &mut resources).err().unwrap();
+        assert_eq!(error.to_string(), cause);
+        assert!(facts.is_dir());
     }
 }
