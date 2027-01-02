@@ -2004,8 +2004,8 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | HF-1646 | release_apparatus |
 | HF-1647 | release_blocking |
 | HF-1651 | release_blocking |
-| HF-1649 | release_apparatus |
 | HF-1650 | release_blocking |
+| HF-1649 | release_apparatus |
 
 | Row | v0.1 class |
 |---|---|
@@ -2721,8 +2721,8 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | HF-1646 | tier2 |
 | HF-1647 | v0_1_blocking |
 | HF-1651 | tier2 |
-| HF-1649 | tier2 |
 | HF-1650 | tier2 |
+| HF-1649 | tier2 |
 | V1-01 | post_v0_1 |
 | V1-02 | tier2 |
 | V1-03 | post_v0_1 |
