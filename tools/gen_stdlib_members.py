@@ -40,10 +40,13 @@ MEMBER_TABLE = (
 
 
 # What a pinned file outside `Lib` is for, and the paths each use admits. A
-# build reads only `build` files. The other two uses are the files the owner
-# approved by name: a new one needs a new approval and an edit here.
+# build reads only `build` files. `Python/opcode_metadata.h` and the files of the
+# other two uses are those the owner approved by name: a new one needs a new
+# approval and an edit here.
 _SOURCE_PATHS = {
-    "build": r"(?:Include|Modules)(?:/[A-Za-z0-9_.-]+)+\.[ch]",
+    "build": (
+        r"(?:Include|Modules)(?:/[A-Za-z0-9_.-]+)+\.[ch]|Python/opcode_metadata\.h"
+    ),
     "reference": (
         r"Parser/(?:action_helpers|pegen|pegen_errors|string_parser|tokenizer)\.c"
         r"|Parser/(?:pegen|tokenizer)\.h"
@@ -316,7 +319,8 @@ def _member_tables(
                 raise ValueError(f"invalid {release} C module {name}")
             used.update((source, *includes))
             python.append(f'"{name}": CModule("{source}", {includes!r}, {imports!r}),')
-        if used != build:
+        # A release without C modules compiles none of its pins yet.
+        if rows and used != build:
             raise ValueError(
                 f"{release} C sources differ from the files of the C modules: "
                 f"{sorted(used ^ build)}"
