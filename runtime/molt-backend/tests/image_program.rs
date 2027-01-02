@@ -237,10 +237,30 @@ fn a_changed_file_of_molt_itself_is_a_fault() {
 #[cfg(unix)]
 type Change<'a> = &'a dyn Fn(&Path, &mut Value, &mut Value);
 
-/// One `--build` of `program`, or of the module `entry`, with a toolchain of its
-/// own that has no runtime.
+/// A request and its files. An equal request can build again.
+#[cfg(unix)]
+struct Scene {
+    _held: Workspace,
+    request: String,
+}
+
+#[cfg(unix)]
+impl Scene {
+    fn build(&self) -> (Option<i32>, Value) {
+        build(&[], &self.request)
+    }
+}
+
+/// One `--build` of a [`scene`].
 #[cfg(unix)]
 fn run(entry: Value, program: &str, lose: Change<'_>) -> (Option<i32>, Value) {
+    scene(entry, program, lose).build()
+}
+
+/// A build of `program`, or of the module `entry`, with a toolchain of its own
+/// that has no runtime.
+#[cfg(unix)]
+fn scene(entry: Value, program: &str, lose: Change<'_>) -> Scene {
     use sha2::{Digest, Sha256};
     let compiler = backend_child::backend_executable().canonicalize().unwrap();
     let content = fs::read(&compiler).unwrap();
@@ -313,7 +333,44 @@ fn run(entry: Value, program: &str, lose: Change<'_>) -> (Option<i32>, Value) {
     });
     lose(&root, &mut receipt, &mut request);
     fs::write(&toolchain, receipt.to_string()).unwrap();
-    build(&[], &request.to_string())
+    Scene {
+        _held: held,
+        request: request.to_string(),
+    }
+}
+
+/// A runtime with every entry, which no row links.
+#[cfg(unix)]
+fn with_runtime(root: &Path, receipt: &mut Value) {
+    #[path = "support/calling_program.rs"]
+    mod calling_program;
+    use molt_ir::runtime_fn_generated::RuntimeFn;
+    let path = root.join("callables");
+    let names = || RuntimeFn::ALL.iter().map(|entry| entry.symbol());
+    let other = |name: &&str| *name != RuntimeFn::RaiseRecursionError.symbol();
+    let names_written: Vec<_> = names().filter(other).collect();
+    let sha256 = calling_program::write_symbols(&path, &names_written);
+    let least: serde_json::Map<_, _> = names()
+        .map(|name| (name.to_owned(), json!("micro")))
+        .collect();
+    receipt["least_profiles"] = json!(least);
+    let file = |content: Value| json!({"path": root.join("none"), "identity": content});
+    let mut runtime = file(json!({"filename": "none", "size": 0, "sha256": ""}));
+    runtime["runtime_features"] = json!([]);
+    receipt["stdlib_profile"] = json!("micro");
+    receipt["runtime"] = json!({"product": {
+        "callables": {"path": path, "sha256": sha256},
+        "link": {
+            "command": [], "object": "", "executable": "", "reads": null, "tools": [],
+            "sha256": "", "hides_source_lines": false,
+        },
+        "identity": {
+            "target_triple": "", "runtime": runtime,
+            "linker": file(json!({
+                "entrypoint": "", "content_filename": "", "size": 0, "sha256": "",
+            })),
+        },
+    }});
 }
 
 /// The files of one row. The host removes no closed directory, so each one is
@@ -635,19 +692,135 @@ fn what_the_host_or_the_request_lacks_is_a_fault() {
 }
 
 /// CPython has the program's directory first on `sys.path`, so a file there is
-/// the whole of `json`, and no `json.__main__` of the library is below it.
+/// the whole of `json`, and no `json.__main__` or `json.tool` of the library is
+/// below it. A module that is nowhere is the program's own error.
 #[cfg(unix)]
 #[test]
 fn a_module_of_the_program_hides_that_of_the_library() {
-    let end = |entry: &str| {
-        let (status, reply) = run(json!(entry), "", &|root, _, _| {
+    for (entry, status, kind) in [
+        ("json", 0, None),
+        ("json.tool", 1, Some("entry_module")),
+        ("nosuch", 1, Some("entry_module")),
+    ] {
+        let (found, reply) = run(json!(entry), "", &|root, receipt, _| {
+            with_runtime(root, receipt);
             fs::write(root.join("program/json.py"), "x = 1\n").unwrap();
+            fs::create_dir(root.join("Lib/json")).unwrap();
+            for name in ["__init__.py", "__main__.py", "tool.py"] {
+                fs::write(root.join("Lib/json").join(name), "").unwrap();
+            }
         });
-        assert!(reply["image"]["refusals"].is_array(), "{reply}");
-        (status, reply["image"]["refusals"][0]["kind"].clone())
+        assert_eq!(found, Some(status), "{entry}: {reply}");
+        assert_eq!(
+            reply["image"]["refusals"][0]["kind"].as_str(),
+            kind,
+            "{entry}: {reply}"
+        );
+    }
+}
+
+/// One path has one answer in the record of a build, also if two stages ask for
+/// it. Else no record is written, and each build does all its work again.
+#[cfg(unix)]
+#[test]
+fn an_equal_build_does_no_work() {
+    let script: Change<'_> = &|root, receipt, _| with_runtime(root, receipt);
+    let project: Change<'_> = &|root, receipt, request| {
+        with_runtime(root, receipt);
+        let program = root.join("program");
+        fs::write(program.join("pyproject.toml"), "").unwrap();
+        fs::create_dir(program.join("src")).unwrap();
+        fs::write(program.join("src/part.py"), "import helper\n").unwrap();
+        request["project_root"] = json!(program);
     };
-    // No row of this scene has a runtime, so each good program ends there.
-    assert_eq!(end("json"), end("helper"));
+    for (entry, change) in [(Value::Null, script), (json!("part"), project)] {
+        let scene = scene(entry.clone(), "import helper\n", change);
+        let (status, first) = scene.build();
+        assert_eq!(status, Some(0), "{entry}: {first}");
+        assert_eq!(first["kept"], "written", "{entry}: {first}");
+        let (status, second) = scene.build();
+        assert_eq!(status, Some(0), "{entry}: {second}");
+        assert_eq!(second["reuse"], "hit", "{entry}: {second}");
+    }
+}
+
+/// The step of the runtime starts after the build has read the program.
+#[cfg(unix)]
+#[test]
+fn a_file_that_changes_during_its_build_is_a_fault() {
+    let (status, reply) = run(Value::Null, "import helper\n", &|root, receipt, _| {
+        with_runtime(root, receipt);
+        let provided = root.join("provided.json");
+        fs::write(&provided, receipt.to_string()).unwrap();
+        let script = r#"echo 'x = 2' > "$0" && cp "$1" "$5""#;
+        let helper = root.join("program/helper.py");
+        receipt["stdlib_profile"] = json!("auto");
+        receipt["runtime"] = json!({"provide": {
+            "ready": {}, "command": ["/bin/sh", "-c", script, helper, provided],
+        }});
+    });
+    assert_eq!(status, Some(2), "{reply}");
+    assert_eq!(reply["stage"], "image", "{reply}");
+    assert_eq!(reply["image"]["refusals"][0]["kind"], "changed", "{reply}");
+}
+
+/// The step says that it does not take the capabilities. Those in a file of the
+/// program are wrong in themselves, and those of the request are its caller's.
+#[cfg(unix)]
+#[test]
+fn the_owner_of_wrong_capabilities_decides_the_status() {
+    let project = |root: &Path, request: &mut Value, config: &str| {
+        fs::write(root.join("program/pyproject.toml"), config).unwrap();
+        request["project_root"] = json!(root.join("program"));
+    };
+    let rows: &[(&str, Change<'_>, i32, &str)] = &[
+        (
+            "names of the request",
+            &|_, _, request| request["capabilities"] = json!("nosuch"),
+            2,
+            "",
+        ),
+        (
+            "a file that the request names",
+            &|root, _, request| {
+                fs::write(root.join("wrong.toml"), "[").unwrap();
+                request["capabilities"] = json!(root.join("wrong.toml"));
+            },
+            1,
+            "wrong.toml",
+        ),
+        (
+            "a file that is no text",
+            &|root, _, request| {
+                fs::write(root.join("wrong.toml"), [0xff]).unwrap();
+                request["capabilities"] = json!(root.join("wrong.toml"));
+            },
+            1,
+            "wrong.toml",
+        ),
+        (
+            "names of the project",
+            &|root, _, request| {
+                project(root, request, "[tool.molt]\ncapabilities = 'nosuch'\n");
+            },
+            1,
+            "pyproject.toml",
+        ),
+    ];
+    for (row, change, expected, file) in rows {
+        let (status, reply) = run(Value::Null, "", &|root, receipt, request| {
+            receipt["stdlib_profile"] = json!("micro");
+            let step = ["/bin/sh", "-c", "echo not these >&2; exit 3"];
+            receipt["runtime"] = json!({"provide": {"ready": {}, "command": step}});
+            change(root, receipt, request);
+        });
+        assert_eq!(status, Some(*expected), "{row}: {reply}");
+        let causes = if *expected == 1 { "refusals" } else { "faults" };
+        let cause = &reply[causes][0];
+        assert_eq!(cause["kind"], "capabilities", "{row}: {reply}");
+        let text = cause["text"].as_str().unwrap();
+        assert!(text.contains(file), "{row}: {reply}");
+    }
 }
 
 /// The step of the toolchain reads only the status of `--library`.

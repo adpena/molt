@@ -1,12 +1,13 @@
-//! The one place where the builder and discovery ask the host about a path.
+//! The one place where the builder and the build record ask the host about a path.
 //!
 //! Each answer has three values. "The host does not say" is never "nothing is
 //! there": a build that cannot read a directory cannot know the program.
-//! `clippy.toml` of the two crates refuses each other way to ask.
+//! `clippy.toml` of `molt-backend` and of `molt-build-record` refuses each other
+//! way to ask.
 
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,8 +17,7 @@ use std::sync::Arc;
 #[must_use]
 pub enum Host<T> {
     Present(T),
-    /// Nothing has this path: `NotFound`, or `NotADirectory`, by which the host
-    /// says that a parent of the path is a regular file. No other error is this.
+    /// Nothing has this path, by `is_absent`.
     Absent,
     Fault(HostFault),
 }
@@ -41,6 +41,11 @@ impl HostFault {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// The number of the host's own error.
+    pub fn errno(&self) -> Option<i32> {
+        self.error.raw_os_error()
+    }
 }
 
 impl fmt::Display for HostFault {
@@ -61,19 +66,21 @@ impl From<HostFault> for io::Error {
     }
 }
 
+/// The one rule for an error that says that nothing is there. A parent of the path
+/// can be a regular file (`NotADirectory`), and no file can have a name that the
+/// host refuses as too long (`InvalidFilename`).
+fn is_absent(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidFilename
+    )
+}
+
 impl<T> Host<T> {
-    /// The one classification of an error.
     pub fn of(path: &Path, result: io::Result<T>) -> Self {
         match result {
             Ok(value) => Self::Present(value),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                Self::Absent
-            }
+            Err(error) if is_absent(&error) => Self::Absent,
             Err(error) => Self::Fault(HostFault::new(path, error)),
         }
     }
@@ -160,6 +167,15 @@ pub fn open(path: &Path) -> Host<File> {
     Host::of(path, File::open(path))
 }
 
+pub fn open_with(options: &OpenOptions, path: &Path) -> Host<File> {
+    Host::of(path, options.open(path))
+}
+
+/// What a link names, as it says it.
+pub fn link_target(path: &Path) -> Host<PathBuf> {
+    Host::of(path, fs::read_link(path))
+}
+
 /// Each name of a directory, in no order. One name without an answer is a fault
 /// of the whole list.
 pub fn entries(directory: &Path) -> Host<Vec<Entry>> {
@@ -241,6 +257,8 @@ mod tests {
         assert!(matches!(kind(root.path()), Host::Present(Kind::Directory)));
         assert!(matches!(kind(&root.path().join("none")), Host::Absent));
         assert!(matches!(kind(&file.join("below")), Host::Absent));
+        let long = root.path().join("x".repeat(300));
+        assert!(matches!(physical(&long), Host::Absent));
         // An entry that went away is no answer of its directory.
         let gone = Err(io::ErrorKind::NotFound.into());
         assert!(matches!(

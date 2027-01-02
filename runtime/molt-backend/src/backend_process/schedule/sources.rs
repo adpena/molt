@@ -8,6 +8,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use molt_build_record::writer::Place;
 use molt_source_capture::host::Kind;
 
 use super::config::Settings;
@@ -36,7 +37,7 @@ pub(super) fn roots(
     inputs: &mut Inputs,
 ) -> Option<Roots> {
     use wire::ProgramRootKind::{External, Program};
-    let cwd = inputs.existing(&request.cwd);
+    let cwd = inputs.existing(&request.cwd).map(|cwd| cwd.physical);
     let entry = settings
         .entry
         .as_ref()
@@ -48,7 +49,7 @@ pub(super) fn roots(
     }
     for directory in &request.module_roots {
         if let Some(directory) = inputs.existing(directory) {
-            place(&mut search, External, &directory, inputs);
+            place(&mut search, External, &directory.physical, inputs);
         }
     }
     let project = &settings.project;
@@ -61,7 +62,7 @@ pub(super) fn roots(
     }
     for directory in &settings.lib_paths {
         if let Some(directory) = inputs.existing(directory) {
-            place(&mut search, External, &directory, inputs);
+            place(&mut search, External, &directory.physical, inputs);
         }
     }
     let mut environment = Vec::new();
@@ -107,8 +108,8 @@ fn start(
     let (directory, kind, value) = match entry {
         Entry::Script(script) => {
             // The directory of the file that a link names.
-            let physical = inputs.existing(script)?;
-            if inputs.kind(&physical)? == Kind::Directory {
+            let Place { physical, kind } = inputs.existing(script)?;
+            if kind == Kind::Directory {
                 (inputs.refusals).push(BuildRefusal::Unwired(Source::EntryDirectory));
                 return None;
             }
@@ -217,12 +218,13 @@ fn site_directories(
                 continue;
             }
             // CPython leaves a name of nothing out of `sys.path`.
-            let Some(path) = inputs.look(&packages.join(line)) else {
-                continue;
-            };
-            match inputs.kind(&path) {
-                Some(Kind::Directory) => directories.push(path),
-                Some(_) => inputs.refusals.push(BuildRefusal::PathEntry(path)),
+            match inputs.look(&packages.join(line)) {
+                Some(Place { physical, kind }) if kind == Kind::Directory => {
+                    directories.push(physical);
+                }
+                Some(Place { physical, .. }) => {
+                    inputs.refusals.push(BuildRefusal::PathEntry(physical));
+                }
                 None => {}
             }
         }

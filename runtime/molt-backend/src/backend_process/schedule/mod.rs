@@ -25,7 +25,7 @@ use molt_build_record::report;
 use molt_build_record::request::{keyed_environment, record_path};
 use molt_build_record::schema_generated::StatToken;
 use molt_build_record::writer::{
-    Answer, Found, Product, Reads, RecordName, Unanswered, Unrecorded, answer, generation,
+    Answer, Found, Place, Product, Reads, RecordName, Unanswered, Unrecorded, answer, generation,
     path_text,
 };
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
@@ -74,7 +74,7 @@ struct BuildRequest {
     /// Without one, the project's config or else the receipt names it.
     stdlib_profile: Option<StdlibProfile>,
     /// The text that the caller's user gave: names, or the path of a manifest
-    /// from `cwd`. Without one, the project's config or else the receipt has them.
+    /// from `cwd`, which has a separator. Without one, the project's config or else the receipt has them.
     capabilities: Option<String>,
     /// The directory in which a build keeps what a later one can reuse.
     store: PathBuf,
@@ -280,47 +280,70 @@ impl CodeGenerator {
     }
 }
 
-/// What a program may do, as the step of the runtime takes it: the JSON of a
-/// list, of a table, or of the full path of a manifest.
-pub(super) struct Capabilities(String);
+/// What a program may do, as the step of the runtime takes it. The step looks at
+/// no file: this build read the one that the program has.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CapabilityInput {
+    Names(Vec<String>),
+    /// A table of the project's config.
+    Policy(toml::Table),
+    /// The content of a manifest, which is TOML or JSON.
+    File {
+        text: String,
+        json: bool,
+    },
+}
+
+pub(super) struct Capabilities {
+    input: CapabilityInput,
+    /// The file of the program that has them. None: the request has them itself.
+    file: Option<PathBuf>,
+}
 
 impl Capabilities {
-    /// A text names a manifest if a file is there, or if it can only be a path:
-    /// no name of a capability has a separator. The record has the look.
-    fn named(text: &str, base: &Path, inputs: &mut Inputs) -> Self {
+    /// A text with a separator is the path of a manifest, and any other text is
+    /// names: no name of a capability has a separator. `file` has the text, or
+    /// else the request.
+    fn named(text: &str, base: &Path, file: Option<&Path>, inputs: &mut Inputs) -> Option<Self> {
+        if !text.contains(std::path::is_separator) {
+            let names = text.split(|c: char| c == ',' || c.is_whitespace());
+            let names = names.filter(|name| !name.is_empty()).map(str::to_owned);
+            return Some(Self {
+                input: CapabilityInput::Names(names.collect()),
+                file: file.map(Path::to_owned),
+            });
+        }
         let path = base.join(text);
-        // No host has a file with a longer name, and a list of names can be one.
-        let parts = Path::new(text).components();
-        if !text.trim().is_empty() && parts.into_iter().all(|part| part.as_os_str().len() < 256) {
-            let is_path = text.contains(std::path::is_separator);
-            let faults = inputs.faults.len();
-            match inputs.kind(&path) {
-                Some(Kind::File) => {
-                    if let Some(path) = inputs.text(&path) {
-                        return Self(json!(path).to_string());
-                    }
-                }
-                // A directory can have the name of a capability.
-                Some(Kind::Directory) if !is_path => {}
-                Some(Kind::Directory | Kind::Other) => {
-                    let error = io::Error::other("a capabilities file is a regular file");
-                    (inputs.faults).push(BuildFault::Host(HostFault::new(&path, error)));
-                }
-                None if is_path && inputs.faults.len() == faults => {
-                    inputs.faults.push(BuildFault::MissingRoot(path));
-                }
-                None => {}
+        let content = match inputs.reads.read(&path) {
+            Host::Absent => {
+                inputs.faults.push(BuildFault::MissingRoot(path));
+                return None;
+            }
+            content => inputs.answer(content)?,
+        };
+        let json = path
+            .extension()
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case("json"));
+        match String::from_utf8(content) {
+            Ok(text) => Some(Self {
+                input: CapabilityInput::File { text, json },
+                file: Some(path),
+            }),
+            Err(error) => {
+                let refusal = CapabilityRefusal {
+                    file: path,
+                    cause: error.to_string(),
+                };
+                (inputs.refusals).push(BuildRefusal::Capabilities(refusal));
+                None
             }
         }
-        let names = text.split(|c: char| c == ',' || c.is_whitespace());
-        Self(json!(names.filter(|name| !name.is_empty()).collect::<Vec<_>>()).to_string())
     }
 
-    /// The name of the receipts that have these.
-    fn digest(&self) -> String {
-        let mut key = CompilationCacheKey::new(b"molt-capabilities-v1");
-        key.field(b"input", self.0.as_bytes());
-        bytes_to_lower_hex(&key.finish_bytes()[..8])
+    /// As the command of the step takes them.
+    fn argument(&self) -> io::Result<String> {
+        Ok(serde_json::to_string(&self.input)?)
     }
 }
 
@@ -699,7 +722,7 @@ enum BuildRefusal {
     /// A file of an environment that is not UTF-8, or the archive that a
     /// `.pth` file names.
     PathEntry(#[serde(serialize_with = "path_text")] PathBuf),
-    /// The step of the runtime does not take them. It says why.
+    /// The step of the runtime does not take those of this file. It says why.
     Capabilities(CapabilityRefusal),
     Config(config::ConfigRefusal),
     /// The image's own report holds the causes.
@@ -745,32 +768,31 @@ enum BuildFault {
     FixedCapabilities,
     /// Neither the request nor the project's config names an entry.
     NoEntry,
-    /// The toolchain has no Python of the version that the request names.
-    Python(String),
+    /// The toolchain has no Python of the version that the request or the config
+    /// asks for.
+    Python {
+        asked: String,
+        /// Each one that the toolchain has.
+        have: Vec<String>,
+    },
+    /// The step of the runtime does not take the capabilities of the request. It
+    /// says why.
+    Capabilities(String),
     /// The pinned library of this Python release is not installed. The command
     /// `molt setup --install-stdlib-sources RELEASE` installs it.
     PythonSources(String),
 }
 
-/// Why the step of the runtime refuses the names or the file of a program. The
-/// step is Molt's own, and only its status for this gives one.
+/// The status by which the step of the runtime says that the capabilities are the
+/// cause: `REFUSED_CAPABILITIES` in `src/molt/cli/build_toolchain.py`.
+const REFUSED_CAPABILITIES: i32 = 3;
+
+/// A file of the program has capabilities that the runtime does not take.
 #[derive(Serialize)]
-struct CapabilityRefusal(String);
-
-impl CapabilityRefusal {
-    /// The status by which the step says that the capabilities are the cause:
-    /// `REFUSED_CAPABILITIES` in `src/molt/cli/build_toolchain.py`.
-    const STATUS: i32 = 3;
-
-    fn of(result: &ToolOutput) -> Option<Self> {
-        (result.status.code() == Some(Self::STATUS)).then(|| {
-            Self(
-                String::from_utf8_lossy(&result.stderr)
-                    .trim_end()
-                    .to_owned(),
-            )
-        })
-    }
+struct CapabilityRefusal {
+    #[serde(serialize_with = "path_text")]
+    file: PathBuf,
+    cause: String,
 }
 
 /// An input that a build can name and this scheduler does not read yet.
@@ -807,20 +829,15 @@ impl Inputs {
         }
     }
 
-    fn look(&mut self, path: &Path) -> Option<PathBuf> {
+    fn look(&mut self, path: &Path) -> Option<Place> {
         let found = self.reads.look(path);
-        self.answer(found)
-    }
-
-    fn kind(&mut self, path: &Path) -> Option<Kind> {
-        let found = self.reads.kind(path);
         self.answer(found)
     }
 
     /// The physical path, if it is a directory.
     fn directory(&mut self, path: &Path) -> Option<PathBuf> {
-        let found = self.look(path)?;
-        (self.kind(&found)? == Kind::Directory).then_some(found)
+        let Place { physical, kind } = self.look(path)?;
+        (kind == Kind::Directory).then_some(physical)
     }
 
     fn read(&mut self, path: &Path) -> Option<Vec<u8>> {
@@ -839,8 +856,8 @@ impl Inputs {
         }
     }
 
-    /// The physical path of an input that the request or its project names.
-    fn existing(&mut self, path: &Path) -> Option<PathBuf> {
+    /// An input that the request or its project names.
+    fn existing(&mut self, path: &Path) -> Option<Place> {
         match self.reads.look(path) {
             Host::Absent => {
                 self.faults.push(BuildFault::MissingRoot(path.to_owned()));
@@ -882,6 +899,18 @@ impl BuildReply {
             faults: Vec::new(),
             refusals: Vec::new(),
             image: None,
+        }
+    }
+
+    /// No runtime, so no image.
+    fn unprovided(error: StepError) -> Self {
+        match error {
+            StepError::Refused(refusal) => Self::refused(vec![BuildRefusal::Capabilities(refusal)]),
+            StepError::Request(cause) => {
+                let fault = BuildFault::Capabilities(cause);
+                Self::stopped(Stage::Toolchain, vec![fault], Vec::new())
+            }
+            StepError::Fault(error) => Self::failed(Stage::Toolchain, error),
         }
     }
 
@@ -1151,12 +1180,7 @@ fn build(
     *stage = Stage::Toolchain;
     let provided = toolchain
         .bind(&settings, resources)
-        .map_err(|error| match error {
-            StepError::Capabilities(cause) => {
-                BuildReply::refused(vec![BuildRefusal::Capabilities(cause)])
-            }
-            StepError::Fault(error) => BuildReply::failed(Stage::Toolchain, error),
-        })?;
+        .map_err(BuildReply::unprovided)?;
     // The source form holds each body before TIR, and the library has none of
     // those. The final form is of the program that a build without rows makes.
     let library = match request.output.rows {
@@ -1178,19 +1202,16 @@ fn build(
     let store = (BackendEnv::MOLT_CACHE, image.store.clone());
     resources.environment = Arc::new(resources.environment.with([store]));
     let mut chosen = None;
-    let mut refused = None;
+    let mut unprovided = None;
     let mut choose = |reached: &BTreeSet<RuntimeFn>| {
         let profile = least_profile(&toolchain.least_profiles, reached);
         let RuntimeStep::Provide(step) = &toolchain.runtime else {
             return Err(io::Error::other("the toolchain receipt has one runtime"));
         };
         let receipt = toolchain.provide(step, profile, settings.capabilities.as_ref());
-        let receipt = receipt.map_err(|error| match error {
-            StepError::Capabilities(cause) => {
-                refused = Some(cause);
-                io::Error::other("the runtime step refuses the capabilities")
-            }
-            StepError::Fault(error) => error,
+        let receipt = receipt.map_err(|error| {
+            unprovided = Some(error);
+            io::Error::other("the runtime step gave no runtime")
         })?;
         let callables = &receipt.product().callables;
         let runtime = ChosenRuntime {
@@ -1209,8 +1230,8 @@ fn build(
     };
     *stage = Stage::Image;
     let image = compile_image(image, resources, runtime, library.as_ref(), &mut reads);
-    if let Some(cause) = refused {
-        return Err(BuildReply::refused(vec![BuildRefusal::Capabilities(cause)]));
+    if let Some(error) = unprovided {
+        return Err(BuildReply::unprovided(error));
     }
     let mut image = image?;
     let provided = provided.or(chosen).expect("an image has its runtime");
@@ -1502,8 +1523,11 @@ impl Toolchain {
         let name = name.as_str().expect("a profile is a name");
         let mut receipt = self.receipt.clone().into_os_string();
         receipt.push(format!(".{name}"));
-        if let Some(capabilities) = capabilities {
-            receipt.push(format!(".{}", capabilities.digest()));
+        let argument = capabilities.map(Capabilities::argument).transpose()?;
+        if let Some(argument) = &argument {
+            let mut key = CompilationCacheKey::new(b"molt-capabilities-v2");
+            key.field(b"input", argument.as_bytes());
+            receipt.push(format!(".{}", bytes_to_lower_hex(&key.finish_bytes()[..8])));
         }
         receipt.push(".json");
         let (program, arguments) = command
@@ -1514,12 +1538,20 @@ impl Toolchain {
             .args(arguments)
             .args(["--stdlib-profile", name, "--output"])
             .arg(&receipt);
-        if let Some(Capabilities(input)) = capabilities {
-            step.arg("--capability-input").arg(input);
+        if let Some(argument) = argument {
+            step.arg("--capability-input").arg(argument);
         }
         let result = step.stdin(Stdio::null()).output()?;
-        if let Some(cause) = CapabilityRefusal::of(&result) {
-            return Err(StepError::Capabilities(cause));
+        if let Some(Capabilities { file, .. }) = capabilities
+            && result.status.code() == Some(REFUSED_CAPABILITIES)
+        {
+            let cause = String::from_utf8_lossy(&result.stderr)
+                .trim_end()
+                .to_owned();
+            return Err(match file.clone() {
+                Some(file) => StepError::Refused(CapabilityRefusal { file, cause }),
+                None => StepError::Request(cause),
+            });
         }
         finished("the runtime step", &result)?;
         let provided = Self::read(receipt.as_ref())?;
@@ -1537,7 +1569,9 @@ impl Toolchain {
 
 /// Why the step gave no runtime.
 enum StepError {
-    Capabilities(CapabilityRefusal),
+    Refused(CapabilityRefusal),
+    /// It does not take the capabilities of the request.
+    Request(String),
     Fault(io::Error),
 }
 
@@ -1607,7 +1641,7 @@ fn program_place(
         // that one is an input.
         match host::kind(&named) {
             Host::Present(Kind::Directory) => {
-                inputs.reads.lookup(&named, false, Found::Directory);
+                (inputs.reads).lookup(&named, false, Found::of(Kind::Directory));
             }
             Host::Present(_) | Host::Absent => return Some(named),
             Host::Fault(fault) => {

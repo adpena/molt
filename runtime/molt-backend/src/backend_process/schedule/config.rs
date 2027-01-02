@@ -16,13 +16,13 @@ use toml::{Table, Value};
 use crate::backend_process::cause_text::as_text;
 
 use super::{
-    BuildFault, BuildProfile, BuildRefusal, BuildRequest, Capabilities, Entry, Inputs, Project,
-    StdlibProfile, TargetPython,
+    BuildFault, BuildProfile, BuildRefusal, BuildRequest, Capabilities, CapabilityInput, Entry,
+    Inputs, Project, StdlibProfile, TargetPython,
 };
 
 /// The request and its project's config as one.
 pub(super) struct Settings<'a> {
-    /// The Python of the program. None: a refusal says why.
+    /// The Python of the program. None: a cause says why.
     pub(super) python: Option<&'a TargetPython>,
     pub(super) entry: Option<Entry>,
     /// The physical directory of the project.
@@ -64,8 +64,6 @@ enum ConfigCause {
     Value,
     /// The table answers one question twice.
     Repeated,
-    /// The project takes no Python of this toolchain, which has these.
-    Python(Vec<String>),
     /// This file is no source of the build. The key belongs in
     /// `pyproject.toml`, in the table of this name.
     Moved(&'static str),
@@ -96,11 +94,6 @@ impl std::fmt::Display for ConfigCause {
             Self::Unwired => f.write_str("the compiler has no code for this value yet"),
             Self::Value => f.write_str("the key cannot have this value"),
             Self::Repeated => f.write_str("the table answers one question twice"),
-            Self::Python(have) => write!(
-                f,
-                "the project takes no Python of this toolchain, which has {}",
-                have.join(", ")
-            ),
             Self::Moved(table) => {
                 write!(
                     f,
@@ -211,10 +204,14 @@ impl<'a> Settings<'a> {
             output: None,
             out_dir: None,
             capabilities: (request.capabilities.as_ref())
-                .map(|text| Capabilities::named(text, &request.cwd, inputs)),
+                .and_then(|text| Capabilities::named(text, &request.cwd, None, inputs)),
+        };
+        let lacks = |asked: &str| BuildFault::Python {
+            asked: asked.to_owned(),
+            have: pythons.iter().map(TargetPython::version).collect(),
         };
         if let (Some(name), None) = (&request.python_version, settings.python) {
-            inputs.faults.push(BuildFault::Python(name.clone()));
+            inputs.faults.push(lacks(name));
         }
         if let Some(project) = settings.project.clone() {
             Reader {
@@ -233,30 +230,35 @@ impl<'a> Settings<'a> {
                 .map(|molt| reader.build(&project, molt))
                 .unwrap_or_default();
             if request.python_version.is_none() {
-                let other =
-                    || ConfigCause::Python(pythons.iter().map(TargetPython::version).collect());
                 if let Some(name) = &build.python_version {
                     settings.python = named(name);
+                    let is_version = || Clause::read(name).is_some_and(|read| !read.family);
                     if settings.python.is_none() {
-                        reader.refuse("python-version", other());
+                        if is_version() {
+                            reader.inputs.faults.push(lacks(name));
+                        } else {
+                            reader.refuse("python-version", ConfigCause::Value);
+                        }
                     }
                 } else if let Some(requires) = reader
                     .section(&table, "project")
                     .and_then(|project| project.get("requires-python"))
                 {
                     // The first that the project admits.
-                    let admitted = (requires.as_str())
-                        .filter(|text| !text.trim().is_empty())
-                        .and_then(|text| {
-                            let answers = pythons.iter().map(|python| python.is_admitted(text));
-                            answers.collect::<Option<Vec<_>>>()
-                        });
+                    let text = requires.as_str().unwrap_or_default();
+                    let admitted =
+                        Some(text)
+                            .filter(|text| !text.trim().is_empty())
+                            .and_then(|text| {
+                                let answers = pythons.iter().map(|python| python.is_admitted(text));
+                                answers.collect::<Option<Vec<_>>>()
+                            });
                     let first = |admitted: &Vec<bool>| admitted.iter().position(|admits| *admits);
                     settings.python = admitted.as_ref().and_then(first).map(|at| &pythons[at]);
                     if admitted.is_none() {
                         reader.refuse("requires-python", ConfigCause::Value);
                     } else if settings.python.is_none() {
-                        reader.refuse("requires-python", other());
+                        reader.inputs.faults.push(lacks(text));
                     }
                 }
             }
@@ -288,14 +290,14 @@ impl<'a> Settings<'a> {
 fn project(request: &BuildRequest, inputs: &mut Inputs) -> Option<PathBuf> {
     match &request.project_root {
         Project::None => return None,
-        Project::At(root) => return inputs.existing(root),
+        Project::At(root) => return inputs.existing(root).map(|root| root.physical),
         Project::OfEntry => {}
     }
-    let cwd = inputs.look(&request.cwd);
+    let cwd = inputs.look(&request.cwd).map(|cwd| cwd.physical);
     let own = match &request.entry {
         Some(Entry::Script(script)) => inputs
             .look(script)
-            .and_then(|script| Some(script.parent()?.to_owned())),
+            .and_then(|script| Some(script.physical.parent()?.to_owned())),
         Some(Entry::Module(_)) | None => None,
     };
     let starts: Vec<_> = own.into_iter().chain(cwd).collect();
@@ -359,8 +361,8 @@ impl Reader<'_> {
         let common = "capabilities";
         if let Some(value) = molt.get(common) {
             match self.capabilities(project, value) {
-                Some(held) => build.capabilities = build.capabilities.or(Some(held)),
-                None => self.refuse(common, ConfigCause::Value),
+                Ok(held) => build.capabilities = build.capabilities.or(held),
+                Err(cause) => self.refuse(common, cause),
             }
         }
         for name in unassigned(molt).filter(|name| *name != common) {
@@ -369,15 +371,24 @@ impl Reader<'_> {
         build
     }
 
-    /// The step of the runtime reads the names. Here is only the form.
-    fn capabilities(&mut self, project: &Path, value: &Value) -> Option<Capabilities> {
-        match value {
-            Value::String(text) => Some(Capabilities::named(text, project, self.inputs)),
-            Value::Array(_) | Value::Table(_) => {
-                serde_json::to_string(value).ok().map(Capabilities)
+    /// The step of the runtime reads the names. Here is only the form. None: the
+    /// value names a file, and a cause of this build says why it has none.
+    fn capabilities(
+        &mut self,
+        project: &Path,
+        value: &Value,
+    ) -> Result<Option<Capabilities>, ConfigCause> {
+        let input = match value {
+            Value::String(text) => {
+                let file = Some(self.file.as_path());
+                return Ok(Capabilities::named(text, project, file, self.inputs));
             }
-            _ => None,
-        }
+            Value::Array(_) => CapabilityInput::Names(parse(value).ok_or(ConfigCause::Value)?),
+            Value::Table(policy) => CapabilityInput::Policy(policy.clone()),
+            _ => return Err(ConfigCause::Value),
+        };
+        let file = Some(self.file.clone());
+        Ok(Some(Capabilities { input, file }))
     }
 
     /// `molt.toml` had the build keys in `[build]`, in `[tool.molt.build]`, or
@@ -436,10 +447,9 @@ impl Reader<'_> {
             | Key::BuildDiagnosticsFile
             | Key::DiagnosticsVerbosity
             | Key::BuildDiagnosticsVerbosity => Err(ConfigCause::Caller),
-            Key::Capabilities => {
-                let capabilities = self.capabilities(project, value);
-                store(&mut build.capabilities, capabilities)
-            }
+            Key::Capabilities => self
+                .capabilities(project, value)
+                .map(|capabilities| build.capabilities = capabilities),
             Key::Trusted | Key::Sysroot | Key::SysrootPath => Err(ConfigCause::Toolchain),
             Key::IncludeModules
             | Key::LinkedOutput

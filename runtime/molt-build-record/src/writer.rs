@@ -93,14 +93,56 @@ pub fn path_text<S: Serializer>(path: &Path, encoder: S) -> Result<S::Ok, S::Err
     encoder.serialize_str(&path.to_string_lossy())
 }
 
-/// What a lookup of a path gave.
+/// What a lookup of a path gave. One path has one answer, with each fact that a
+/// reader took from it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {
     Absent,
-    File,
-    Directory,
-    /// The physical path.
-    At(PathBuf),
+    Present {
+        kind: Kind,
+        /// The path without a link in it. None: no reader asked for it.
+        physical: Option<PathBuf>,
+    },
+}
+
+impl Found {
+    pub fn of(kind: Kind) -> Self {
+        Self::Present {
+            kind,
+            physical: None,
+        }
+    }
+
+    /// Both answers as one. None: one of them is not true now.
+    fn joined(self, other: Self) -> Option<Self> {
+        match (self, other) {
+            (Self::Absent, Self::Absent) => Some(Self::Absent),
+            (
+                Self::Present { kind, physical },
+                Self::Present {
+                    kind: other,
+                    physical: again,
+                },
+            ) => {
+                let is_same = kind == other
+                    && (physical.as_ref())
+                        .zip(again.as_ref())
+                        .is_none_or(|(held, found)| held == found);
+                is_same.then(|| Self::Present {
+                    kind,
+                    physical: physical.or(again),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A file or a directory that is there.
+pub struct Place {
+    /// The path without a link in it.
+    pub physical: PathBuf,
+    pub kind: Kind,
 }
 
 /// A content that changed this short a time before the build began can change
@@ -233,10 +275,27 @@ impl Reads {
             .is_some_and(|limit| i128::from(token.ctime_ns) < limit.as_nanos() as i128)
     }
 
+    /// What is no file and no directory is no input, and a record cannot hold it.
     pub fn lookup(&mut self, path: &Path, exact: bool, found: Found) {
+        if matches!(
+            found,
+            Found::Present {
+                kind: Kind::Other,
+                ..
+            }
+        ) {
+            return self.unreadable(path, &"it is no file and no directory");
+        }
         let key = (path.to_owned(), exact);
-        if *self.lookups.entry(key).or_insert_with(|| found.clone()) != found {
-            self.changed(path);
+        let found = match self.lookups.remove(&key) {
+            Some(held) => held.joined(found),
+            None => Some(found),
+        };
+        match found {
+            Some(found) => {
+                self.lookups.insert(key, found);
+            }
+            None => self.changed(path),
         }
     }
 
@@ -262,33 +321,40 @@ impl Reads {
     /// The content of a file.
     pub fn read(&mut self, path: &Path) -> Host<Vec<u8>> {
         let read = Host::of(path, SourceCapture::read(path));
-        self.noted(path, &read, |_| None);
+        match &read {
+            Host::Present(_) => {}
+            Host::Absent => self.lookup(path, false, Found::Absent),
+            Host::Fault(fault) => self.unreadable(path, fault),
+        }
         read.map(|(capture, bytes)| {
             self.file(&capture);
             bytes
         })
     }
 
-    /// The physical path of a file or a directory.
-    pub fn look(&mut self, path: &Path) -> Host<PathBuf> {
-        let physical = host::physical(path);
-        self.noted(path, &physical, |at| Some(Found::At(at.clone())));
-        physical
-    }
-
-    /// If a path names a file or a directory. Anything else is no input, and a
-    /// record cannot hold it.
-    pub fn kind(&mut self, path: &Path) -> Host<Kind> {
-        let kind = host::kind(path);
-        if matches!(kind, Host::Present(Kind::Other)) {
-            self.unreadable(path, &"it is no file and no directory");
+    /// What a path names, and where that is.
+    pub fn look(&mut self, path: &Path) -> Host<Place> {
+        let place = match host::physical(path) {
+            Host::Present(physical) => host::kind(&physical).map(|kind| Place { physical, kind }),
+            Host::Absent => Host::Absent,
+            Host::Fault(fault) => Host::Fault(fault),
+        };
+        match &place {
+            Host::Present(Place { physical, kind }) => {
+                let physical = Some(physical.clone());
+                self.lookup(
+                    path,
+                    false,
+                    Found::Present {
+                        kind: *kind,
+                        physical,
+                    },
+                );
+            }
+            Host::Absent => self.lookup(path, false, Found::Absent),
+            Host::Fault(fault) => self.unreadable(path, fault),
         }
-        self.noted(path, &kind, |kind| match kind {
-            Kind::File => Some(Found::File),
-            Kind::Directory => Some(Found::Directory),
-            Kind::Other => None,
-        });
-        kind
+        place
     }
 
     /// The names in a directory. Its token is from before the read, so a later
@@ -304,20 +370,6 @@ impl Reads {
             None => self.unreadable(directory, &"it has no generation"),
         }
         host::entries(directory).map(|all| all.into_iter().map(|entry| entry.name).collect())
-    }
-
-    /// Keep an answer of the host: what `found` says of a present path, that
-    /// nothing is there, or that no record can hold this build.
-    fn noted<T>(&mut self, path: &Path, answer: &Host<T>, found: impl Fn(&T) -> Option<Found>) {
-        match answer {
-            Host::Present(value) => {
-                if let Some(found) = found(value) {
-                    self.lookup(path, false, found);
-                }
-            }
-            Host::Absent => self.lookup(path, false, Found::Absent),
-            Host::Fault(fault) => self.unreadable(path, fault),
-        }
     }
 }
 
@@ -615,10 +667,18 @@ mod encoding {
                     (Found::Absent, Some(_)) => {
                         *exact && names.contains(node.parent, path) == Some(false)
                     }
-                    (Found::File, Some((_, kind))) => kind & FILE_TYPE == REGULAR,
-                    (Found::Directory, Some((_, kind))) => kind & FILE_TYPE == DIRECTORY,
-                    (Found::At(physical), Some((now, _))) => physical.as_os_str().as_bytes() == now,
-                    (_, None) => false,
+                    (Found::Present { kind, physical }, Some((now, file_type))) => {
+                        let file_type = file_type & FILE_TYPE;
+                        let is_kind = match kind {
+                            Kind::File => file_type == REGULAR,
+                            Kind::Directory => file_type == DIRECTORY,
+                            Kind::Other => false,
+                        };
+                        let is_there = (physical.as_ref())
+                            .is_none_or(|physical| physical.as_os_str().as_bytes() == now);
+                        is_kind && is_there
+                    }
+                    (Found::Present { .. }, None) => false,
                 };
                 if !holds {
                     return Err(Unrecorded::Changed(path.clone()));

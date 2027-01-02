@@ -140,7 +140,7 @@ enum Unsealed {
         module: String,
         source: wire::SourceKey,
     },
-    /// The program needs more memory than this build may use.
+    /// The solve needs more memory than this build may use.
     Memory(Exhausted),
     /// The compiler broke its own rule for a solve.
     Fault(String),
@@ -223,7 +223,7 @@ enum Refusal {
     /// The program imports its first file by the name of the search. CPython
     /// runs that body again as a second module; no row here is that module.
     EntryImported(String),
-    /// A file name or a portion is not text.
+    /// A link gives a file or a portion a real path that is not text.
     Path(#[serde(serialize_with = "path_text")] PathBuf),
     /// The names of the program do not fit one registry image.
     RegistryLimit(RegistryLimit),
@@ -418,10 +418,11 @@ impl Refusal {
             | Self::Startup(_)
             | Self::Disagreement(_)
             | Self::Changed(_)
-            | Self::Unsealed(Unsealed::Fault(_) | Unsealed::MissingStartup(_)) => true,
-            Self::Unsealed(
-                Unsealed::MissingRoot { .. } | Unsealed::NoResult { .. } | Unsealed::Memory(_),
-            )
+            | Self::Path(_)
+            | Self::Unsealed(
+                Unsealed::Fault(_) | Unsealed::MissingStartup(_) | Unsealed::Memory(_),
+            ) => true,
+            Self::Unsealed(Unsealed::MissingRoot { .. } | Unsealed::NoResult { .. })
             | Self::CompiledExtension(_)
             | Self::UnadmittedPackage(_)
             | Self::Entry(_)
@@ -430,7 +431,6 @@ impl Refusal {
             | Self::Undiagnosed(_)
             | Self::Source(_)
             | Self::EntryImported(_)
-            | Self::Path(_)
             | Self::RegistryLimit(_)
             | Self::RuntimeMissing(_) => false,
         }

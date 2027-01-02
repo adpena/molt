@@ -14,6 +14,7 @@ use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::filesystem::LookupError;
 use molt_discovery::flow::solve::{Access, Load, Loaded, SourceId, Sources, Use};
 use molt_discovery::pinned_class::PinnedClass;
+use molt_source_capture::host::Kind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -126,8 +127,6 @@ pub(crate) enum ProviderRefusal {
     NativeSupport,
     /// The runtime or a native artifact provides the module.
     NoSource,
-    /// The path of the source is not text.
-    PathNotText(#[serde(serialize_with = "path_text")] PathBuf),
 }
 
 /// The build could not do its work. No change of the program is the repair, and
@@ -139,6 +138,9 @@ pub(crate) enum ProviderFault {
     Missing(String),
     /// A file or a directory cannot be read, or it is not the admitted one.
     Unread { owner: RootOwner, error: String },
+    /// A link gives the source a real path that is not text, and each stage names
+    /// a file as text.
+    NotText(#[serde(serialize_with = "path_text")] PathBuf),
     /// The search broke its own rule.
     Internal(SearchFault),
 }
@@ -185,9 +187,6 @@ impl ProviderRefusal {
                 format!("{module} supports a native artifact, which an image cannot hold")
             }
             Self::NoSource => format!("{module} has no Python source"),
-            Self::PathNotText(path) => {
-                format!("the path of {module} is not text: {}", path.display())
-            }
         }
     }
 }
@@ -202,6 +201,9 @@ impl ProviderFault {
                     RootOwner::Program => "the program",
                 };
                 format!("{owner} gave no source of {module}: {error}")
+            }
+            Self::NotText(path) => {
+                format!("the path of {module} is not text: {}", path.display())
             }
             Self::Internal(fault) => format!("the search failed on {module}: {fault:?}"),
         }
@@ -344,8 +346,8 @@ where
         for (path, check, kind) in lookups.into_paths() {
             let found = match kind {
                 ProviderPathKind::Absent => Found::Absent,
-                ProviderPathKind::File => Found::File,
-                ProviderPathKind::Directory => Found::Directory,
+                ProviderPathKind::File => Found::of(Kind::File),
+                ProviderPathKind::Directory => Found::of(Kind::Directory),
                 ProviderPathKind::Unlisted => {
                     reads.unreadable(&path, &"it cannot be listed");
                     continue;
@@ -444,7 +446,7 @@ impl From<ProviderFailure> for ProviderGap {
             | ProviderFailure::Lookup {
                 error: LookupError::NonUtf8Path(path),
                 ..
-            } => return ProviderRefusal::PathNotText(path).into(),
+            } => ProviderFault::NotText(path),
             ProviderFailure::Missing(path)
             | ProviderFailure::Lookup {
                 error: LookupError::MissingFrozenSource { path, .. },

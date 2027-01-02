@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from molt.capability_policy import (
     missing_package_capabilities,
     parse_capability_input,
     parse_capability_policy,
+    received_capability_input,
     resolve_capability_policy,
 )
 from molt._host_capabilities_generated import (
@@ -115,29 +117,38 @@ def test_absent_effect_policy_stays_unconstrained_across_manifest_and_cli(
     }
 
 
-def test_the_toolchain_step_refuses_only_the_content_of_a_capabilities_file(
-    tmp_path: Path,
+def test_the_toolchain_step_reads_what_the_compiler_sends_and_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The compiler ends with 1 for the first error and with 2 for the second."""
+    """The compiler sends the content, so the step cannot see another one."""
     from molt.cli.build_toolchain import _capability_policy, _CapabilityInputError
 
-    content = tmp_path / "capabilities.toml"
-    for text in (b"[", b"\xff"):
-        content.write_bytes(text)
+    def policy(**sent: object) -> object:
+        return _capability_policy(received_capability_input(json.dumps(sent)))
+
+    toml = '[capabilities]\nallow = ["fs"]\n'
+    held = [
+        policy(names=["fs"]),
+        policy(policy={"allow": ["fs"]}),
+        policy(file={"text": toml, "json": False}),
+        policy(file={"text": '{"allow": ["fs"]}', "json": True}),
+    ]
+    assert all(one == held[0] for one in held)
+    # A file with the name of a capability is not one that the step reads.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "fs").write_text("[")
+    assert policy(names=["fs"]) == held[0]
+    nested = "[" * 100_000 + "]" * 100_000
+    for wrong in (
+        {"names": ["nosuch"]},
+        {"names": [str(tmp_path / "fs")]},
+        {"file": {"text": "[", "json": False}},
+        {"file": {"text": nested, "json": True}},
+    ):
         with pytest.raises(_CapabilityInputError):
-            _capability_policy(str(content))
-    # The recursion limit of the interpreter bounds each of the two readers.
-    nested = tmp_path / "nested.json"
-    nested.write_text("[" * 100_000 + "]" * 100_000)
-    with pytest.raises(_CapabilityInputError):
-        _capability_policy(str(nested))
-    # A directory exists, and no host gives its bytes.
-    with pytest.raises(OSError):
-        _capability_policy(str(tmp_path))
-    looped = tmp_path / "looped.toml"
-    looped.symlink_to(looped)
-    with pytest.raises(OSError):
-        _capability_policy(str(looped))
+            policy(**wrong)
+    with pytest.raises(ValueError, match="sent no capability input"):
+        policy(path="fs")
 
 
 def test_a_directory_with_the_name_of_a_capability_hides_no_capability(

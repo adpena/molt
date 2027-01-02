@@ -50,7 +50,8 @@ pub(crate) fn refresh_cache_entry_recency(directory: &Path) {
                 .access_mode(FILE_WRITE_ATTRIBUTES)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
         }
-        options.open(directory)?.set_modified(now)
+        let opened = host::open_with(&options, directory).required(directory)?;
+        opened.set_modified(now)
     };
     let _ = refresh();
 }

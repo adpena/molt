@@ -169,6 +169,12 @@ impl Link {
         let mut command = Command::new(linker);
         let result = command.args(arguments).stdin(Stdio::null()).output()?;
         finished("the linker", &result)?;
+        // The linker opened the archive by its path, and a maker can replace it.
+        if let Some(library) = library
+            && !library.has_its_archive()?
+        {
+            return Err(io::Error::other("the library changed before its link"));
+        }
         for tool in &self.tools {
             reads.tool_file(tool, None);
         }

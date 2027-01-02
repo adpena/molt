@@ -26,6 +26,31 @@ CAPABILITY_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 CapabilityInput: TypeAlias = str | list[str] | dict[str, Any]
 
 
+@dataclass(frozen=True, slots=True)
+class CapabilityFile:
+    """The content of a capabilities file that the caller read."""
+
+    text: str
+    json: bool
+
+    def policy(self) -> object:
+        """Each parser raises a ValueError. The recursion limit of this interpreter
+        bounds the depth of a text."""
+        return json.loads(self.text) if self.json else tomllib.loads(self.text)
+
+
+def received_capability_input(text: str) -> CapabilityInput | CapabilityFile:
+    """The `CapabilityInput` that the compiler sends. It names no path."""
+    match json.loads(text):
+        case {"names": list(names)}:
+            return names
+        case {"policy": dict(policy)}:
+            return policy
+        case {"file": {"text": str(content), "json": bool(is_json)}}:
+            return CapabilityFile(content, is_json)
+    raise ValueError("the compiler sent no capability input")
+
+
 @dataclass(frozen=True)
 class CapabilityInputResolution:
     """One immutable parse-and-resolution result for a CLI policy input."""
@@ -656,7 +681,7 @@ def _is_capability_file(path: Path, tokens: list[str]) -> bool:
 
 
 def parse_capability_input(
-    value: CapabilityInput | None,
+    value: CapabilityInput | CapabilityFile | None,
 ) -> CapabilityInputResolution:
     """Load and resolve one CLI capability input through this authority."""
 
@@ -671,6 +696,14 @@ def parse_capability_input(
     elif isinstance(value, list):
         source = "config"
         policy_data = {"allow": value}
+    elif isinstance(value, CapabilityFile):
+        source = "file"
+        try:
+            policy_data = value.policy()
+        except (ValueError, RecursionError) as error:
+            return CapabilityInputResolution(
+                None, (), source, (f"{type(error).__name__}: {error}",), None, None
+            )
     elif not value.strip():
         source = "inline"
         policy_data = {"allow": []}
@@ -692,14 +725,9 @@ def parse_capability_input(
         if names_a_file:
             source = str(path)
             try:
-                text = path.read_text(encoding="utf-8")
-                policy_data = (
-                    json.loads(text)
-                    if path.suffix.casefold() == ".json"
-                    else tomllib.loads(text)
-                )
-            # Each parser, and the decoder of the text, raises a ValueError. The
-            # recursion limit of this interpreter bounds the depth of a text.
+                policy_data = CapabilityFile(
+                    path.read_text(encoding="utf-8"), path.suffix.casefold() == ".json"
+                ).policy()
             except (OSError, ValueError, RecursionError) as error:
                 return CapabilityInputResolution(
                     None,

@@ -45,7 +45,11 @@ from molt.capability_manifest import (
     ResolvedRuntimePolicy,
     resolve_runtime_policy_from_env,
 )
-from molt.capability_policy import CapabilityInput, parse_capability_input
+from molt.capability_policy import (
+    CapabilityFile,
+    CapabilityInput,
+    parse_capability_input,
+)
 from molt.cli import backend_compile as _backend_compile
 from molt.cli.build_request import BuildProfile
 from molt.cli.build_inputs import (
@@ -112,7 +116,9 @@ class _CapabilityInputError(ValueError):
     pass
 
 
-def _capability_policy(capabilities: CapabilityInput | None) -> ResolvedRuntimePolicy:
+def _capability_policy(
+    capabilities: CapabilityInput | CapabilityFile | None,
+) -> ResolvedRuntimePolicy:
     # An empty text is a set that names nothing. An empty list allows nothing.
     if capabilities is None or capabilities == "":
         return resolve_runtime_policy_from_env(os.environ)
@@ -283,7 +289,7 @@ def write_build_toolchain(
     outputs: Sequence[Path],
     build_profile: BuildProfile,
     stdlib_profile: StdlibProfile,
-    capabilities: Sequence[CapabilityInput] | None,
+    capabilities: Sequence[CapabilityInput | CapabilityFile] | None,
     main_stub: Path | None,
     hides_source_lines: bool,
     recording: CommandRecording | None = None,

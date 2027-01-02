@@ -14,9 +14,11 @@ impl Display for BuildRefusal {
                 "a file of the environment is not UTF-8, or a .pth file names an archive: {}",
                 path.display()
             ),
-            Self::Capabilities(CapabilityRefusal(cause)) => {
-                write!(f, "the runtime does not take these capabilities: {cause}")
-            }
+            Self::Capabilities(CapabilityRefusal { file, cause }) => write!(
+                f,
+                "{}: the runtime does not take these capabilities: {cause}",
+                file.display()
+            ),
             Self::Config(refusal) => refusal.fmt(f),
             Self::Image => {
                 f.write_str("the program has no image, for the causes of its own report")
@@ -64,7 +66,14 @@ impl Display for BuildFault {
             Self::NoEntry => {
                 f.write_str("neither the command nor the project's config names an entry")
             }
-            Self::Python(version) => write!(f, "the toolchain has no Python {version}"),
+            Self::Python { asked, have } => write!(
+                f,
+                "the toolchain has no Python {asked}: it has {}",
+                have.join(", ")
+            ),
+            Self::Capabilities(cause) => {
+                write!(f, "the runtime does not take these capabilities: {cause}")
+            }
             Self::PythonSources(release) => write!(
                 f,
                 "the library of Python {release} is not installed: \

@@ -6,6 +6,7 @@ use std::os::fd::AsRawFd;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 
+use molt_source_capture::host;
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LockFileEx, UnlockFileEx};
 #[cfg(windows)]
@@ -38,12 +39,9 @@ fn open_lock_file(lock_path: PathBuf) -> io::Result<(PathBuf, File)> {
     if let Some(parent) = lock_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let file = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)?;
+    let mut options = File::options();
+    options.read(true).write(true).create(true).truncate(false);
+    let file = host::open_with(&options, &lock_path).required(&lock_path)?;
     Ok((lock_path, file))
 }
 
