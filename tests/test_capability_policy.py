@@ -136,7 +136,7 @@ def test_the_toolchain_step_reads_what_the_compiler_sends_and_no_file(
     assert all(one == held[0] for one in held)
     # A file with the name of a capability is not one that the step reads.
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "fs").write_text("[")
+    (tmp_path / "fs").write_text("[", encoding="utf-8")
     assert policy(names=["fs"]) == held[0]
     nested = "[" * 100_000 + "]" * 100_000
     for wrong in (
