@@ -1424,10 +1424,10 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
     fn withdraw(&mut self, word: Object, end: CreditEnd) -> Result<(), String> {
         self.validate(word)?;
         if word.1 != Source::Stable {
-            let credit = self
-                .credits
-                .get_mut(&word.0)
-                .ok_or("transfer of a borrowed binding without a retain")?;
+            let credit = self.credits.get_mut(&word.0).ok_or_else(|| {
+                let kind = word.1.kind();
+                format!("transfer of a borrowed {kind} without a retain")
+            })?;
             credit.count -= 1;
             if credit.count == 0 {
                 // Cleanup pops the first acquisition itself on the last release.
