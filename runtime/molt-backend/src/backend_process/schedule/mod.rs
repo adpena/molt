@@ -671,12 +671,6 @@ enum BuildRefusal {
     MissingRoot(#[serde(serialize_with = "path_text")] PathBuf),
     /// Each path of a request is absolute.
     RelativePath(PathBuf),
-    /// The host does not let this build read the path.
-    Unreadable {
-        #[serde(serialize_with = "path_text")]
-        path: PathBuf,
-        error: String,
-    },
     /// The stages after this one name each path as text, and this is none.
     NotText(#[serde(serialize_with = "path_text")] PathBuf),
     /// A file of an environment that is not UTF-8, or the archive that a
@@ -739,6 +733,8 @@ enum Source {
 struct Inputs {
     reads: Reads,
     refusals: Vec<BuildRefusal>,
+    /// The host did not let this build read these. No refusal tells of a read.
+    faults: Vec<String>,
     notes: Vec<BuildNote>,
 }
 
@@ -746,10 +742,10 @@ impl Inputs {
     fn unread<T>(&mut self, path: &Path, result: io::Result<T>) -> Option<T> {
         result
             .map_err(|error| {
-                self.refusals.push(BuildRefusal::Unreadable {
-                    path: path.to_owned(),
-                    error: error.to_string(),
-                });
+                let path = path.display();
+                self.faults.push(format!(
+                    "the host does not let the build read {path}: {error}"
+                ));
             })
             .ok()
     }
@@ -1010,8 +1006,12 @@ fn build(
     let Inputs {
         mut reads,
         refusals,
+        faults,
         ..
     } = inputs;
+    if !faults.is_empty() {
+        return Err(BuildReply::failed(Stage::Sources, faults.join("\n")));
+    }
     if !refusals.is_empty() {
         return Err(BuildReply::refused(refusals));
     }
@@ -1512,7 +1512,7 @@ impl Staged {
         };
         // A refused request makes no directory.
         let is_absent = |output: &PathBuf| !output.parent().is_some_and(Path::is_dir);
-        let refused = !inputs.refusals.is_empty();
+        let refused = !(inputs.refusals.is_empty() && inputs.faults.is_empty());
         let Some(output) = output.filter(|output| !(refused && is_absent(output))) else {
             return Ok(None);
         };

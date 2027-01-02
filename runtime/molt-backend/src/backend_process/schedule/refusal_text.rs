@@ -17,10 +17,6 @@ impl Display for BuildRefusal {
                     path.display()
                 )
             }
-            Self::Unreadable { path, error } => {
-                let path = path.display();
-                write!(f, "the host does not let the build read {path}: {error}")
-            }
             Self::NotText(path) => write!(f, "a path is not UTF-8: {}", path.display()),
             Self::PathEntry(path) => write!(
                 f,

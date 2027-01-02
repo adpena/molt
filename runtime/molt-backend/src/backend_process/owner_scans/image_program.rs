@@ -43,6 +43,7 @@ use molt_codegen_abi::{
 use molt_discovery::catalog_generated::BUILTINS_MODULE_NAME;
 use molt_discovery::closed_world::program::{ExitStatement, ProgramSource, SourceWarningKind};
 use molt_discovery::closed_world::program_texts::TextCaller;
+use molt_discovery::filesystem::RootOwner;
 use molt_discovery::flow::room::Exhausted;
 use molt_discovery::flow::solve::image::{
     Image, ImageRefusal, ImportCause, ImportSites, ProvidersOnly, RootRefusal,
@@ -73,7 +74,7 @@ use serde::{Deserialize, Serialize};
 use self::codegen::CodegenCause;
 use super::super::memory_guard::solve_memory_budget;
 use super::program::{
-    Admission, EntryGap, EntryGapCause, ImageProvider, ImageSearch, ProviderGap, SearchFault,
+    Admission, EntryGap, EntryGapCause, ImageProvider, ImageSearch, ProviderGap, ProviderRefusal,
 };
 use super::source_bodies::lowering_sites;
 use super::{
@@ -261,8 +262,12 @@ enum Uncompiled {
         module: Option<String>,
         message: String,
     },
-    /// The search has no answer for a module of the library.
-    Unanswered { module: String, gap: ProviderGap },
+    /// An image cannot hold a module of the library. A fault of the search makes
+    /// no library, so none is here.
+    Unanswered {
+        module: String,
+        gap: ProviderRefusal,
+    },
     /// The compiler wrote no body from what the front end lowered.
     Initializer {
         module: String,
@@ -322,8 +327,7 @@ impl Uncompiled {
             | Self::Codegen { .. }
             | Self::Symbols(_)
             | Self::PinnedSource(_) => true,
-            Self::Unanswered { gap, .. } => gap.is_fault(),
-            Self::Lowering { .. } => false,
+            Self::Unanswered { .. } | Self::Lowering { .. } => false,
         }
     }
 }
@@ -405,18 +409,18 @@ impl Refusal {
     fn is_fault(&self) -> bool {
         match self {
             Self::Module(cause) => cause.is_fault(),
-            Self::Unsealed(Unsealed::Source { gap, .. }) => gap.is_fault(),
+            Self::Unsealed(Unsealed::Source { gap, .. }) => matches!(gap, ProviderGap::Fault(_)),
             Self::Registry(_)
             | Self::Program(_)
             | Self::Codegen(_)
             | Self::RuntimeEntries(_)
             | Self::Startup(_)
             | Self::Disagreement(_)
+            | Self::Changed(_)
             | Self::Unsealed(Unsealed::Fault(_) | Unsealed::MissingStartup(_)) => true,
             Self::Unsealed(
                 Unsealed::MissingRoot { .. } | Unsealed::NoResult { .. } | Unsealed::Memory(_),
             )
-            | Self::Changed(_)
             | Self::CompiledExtension(_)
             | Self::UnadmittedPackage(_)
             | Self::Entry(_)
@@ -869,8 +873,8 @@ struct Plan<'a> {
 fn unread(search: &dyn ImageSearch, name: &str) -> Refusal {
     match search.provider(name) {
         Some(ImageProvider::Extension) => Refusal::CompiledExtension(name.to_owned()),
-        Some(ImageProvider::Invalid { source, stdlib }) => match source {
-            Ok(source) if stdlib => Uncompiled::PinnedSource(source).into(),
+        Some(ImageProvider::Invalid { source, owner }) => match source {
+            Ok(source) if owner == RootOwner::Toolchain => Uncompiled::PinnedSource(source).into(),
             Ok(source) => Refusal::Source(source),
             Err(path) => Refusal::Path(path.display().to_string()),
         },
@@ -2170,7 +2174,14 @@ pub(in crate::backend_process) fn compile_request(
     let outcome = match outcome {
         Admission::Held(outcome) => outcome,
         Admission::NoEntry(gap) => Err(report.reject(vec![Refusal::EntryModule(gap)])),
-        Admission::Rejected(source) => {
+        Admission::Unprovided { module, gap } => {
+            let cause = Unsealed::Source { module, gap };
+            Err(report.reject(vec![Refusal::Unsealed(cause)]))
+        }
+        Admission::Rejected(source, RootOwner::Toolchain) => {
+            Err(report.reject(vec![Uncompiled::PinnedSource(source).into()]))
+        }
+        Admission::Rejected(source, RootOwner::Program) => {
             use wire::SyntaxRefusalKind::{ModuleScopeNonlocal, Parse, SymbolTable};
             let own = source.codegen_refusal.as_ref().is_some_and(|refusal| {
                 matches!(refusal.kind, Parse | SymbolTable | ModuleScopeNonlocal)
@@ -2348,8 +2359,12 @@ mod tests {
         }
 
         fn provider(&self, name: &str) -> Option<ImageProvider<'_>> {
-            let stdlib = name == "pinned";
-            if stdlib || name == "own" {
+            let owner = match name {
+                "pinned" => Some(RootOwner::Toolchain),
+                "own" => Some(RootOwner::Program),
+                _ => None,
+            };
+            if let Some(owner) = owner {
                 let source = wire::ProgramRefusedSource {
                     module: name.to_owned(),
                     path: format!("{name}.py"),
@@ -2359,7 +2374,7 @@ mod tests {
                 };
                 return Some(ImageProvider::Invalid {
                     source: Ok(Box::new(source)),
-                    stdlib,
+                    owner,
                 });
             }
             (name == "app").then_some(ImageProvider::Source {

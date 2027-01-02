@@ -1,9 +1,9 @@
 //! The image solver borrows the product's source search one request at a time.
 use super::wire;
 use super::{
-    AdmissionFacts, CapturedSource, DiscoveryStage, Input, ModuleId, Observed, ProgramBinding,
-    ProgramLeafKind, ProviderCheck, ProviderFailure, ProviderLookups, ProviderPathKind,
-    ProviderUse, SourceAdmission, SourceAnalysis, SourceBinding, SourceDemand, SourceInputError,
+    AdmissionFacts, CapturedSource, Input, ModuleId, Observed, ProgramBinding, ProgramLeafKind,
+    ProviderCheck, ProviderFailure, ProviderLookups, ProviderPathKind, ProviderUse, RootOwner,
+    SourceAdmission, SourceAnalysis, SourceBinding, SourceDemand, SourceInputError,
     SourceRevisions, SourceSearch, SourceView,
 };
 use crate::backend_process::owner_scans::image_program::SourceFile;
@@ -100,7 +100,7 @@ pub(crate) enum ImageProvider<'a> {
     /// The parser refuses the source. The path is there when it is not text.
     Invalid {
         source: Result<Box<wire::ProgramRefusedSource>, &'a Path>,
-        stdlib: bool,
+        owner: RootOwner,
     },
     Excluded,
     /// The source is third-party code that neither the entry imports nor the
@@ -110,28 +110,40 @@ pub(crate) enum ImageProvider<'a> {
 
 /// Why the search has no answer for one module, so that the image has none.
 /// A guest import error is not one of these: it is an answer.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case", tag = "gap", content = "detail")]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(untagged)]
 pub(crate) enum ProviderGap {
-    /// The selected CPython release promises this file.
-    MissingPinnedSource { release: String, path: String },
-    /// The file is there, and it is not the one that the release pins.
-    UnreadPinnedSource { release: String, error: String },
-    /// As `UnreadPinnedSource`, for a file of Molt itself.
-    UnreadSdkSource(String),
+    Refused(ProviderRefusal),
+    Fault(ProviderFault),
+}
+
+/// The program needs what an image cannot hold. No file or directory that the
+/// build could not read gives one of these.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", tag = "gap", content = "detail")]
+pub(crate) enum ProviderRefusal {
     /// The module supports a native artifact, which an image cannot hold.
     NativeSupport,
     /// The runtime or a native artifact provides the module.
     NoSource,
     /// The path of the source is not text.
     PathNotText(String),
-    /// The search itself failed.
-    Search(String),
+}
+
+/// The build could not do its work. No change of the program is the repair, and
+/// nothing keeps the cause for a later build.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case", tag = "gap", content = "detail")]
+pub(crate) enum ProviderFault {
+    /// The selected release or Molt promises a source, and this place has none.
+    Missing(String),
+    /// A file or a directory cannot be read, or it is not the admitted one.
+    Unread { owner: RootOwner, error: String },
     /// The search broke its own rule.
     Internal(SearchFault),
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SearchFault {
     /// The admission of a provider says which rule.
@@ -144,36 +156,51 @@ pub(crate) enum SearchFault {
     NoSourceId,
 }
 
-impl ProviderGap {
-    /// The compiler or its toolchain failed, and not the program.
-    pub(crate) fn is_fault(&self) -> bool {
-        match self {
-            Self::MissingPinnedSource { .. }
-            | Self::UnreadPinnedSource { .. }
-            | Self::UnreadSdkSource(_)
-            | Self::Internal(_) => true,
-            Self::NativeSupport | Self::NoSource | Self::PathNotText(_) | Self::Search(_) => false,
-        }
+impl From<ProviderRefusal> for ProviderGap {
+    fn from(refusal: ProviderRefusal) -> Self {
+        Self::Refused(refusal)
     }
+}
 
+impl From<ProviderFault> for ProviderGap {
+    fn from(fault: ProviderFault) -> Self {
+        Self::Fault(fault)
+    }
+}
+
+impl ProviderGap {
     /// What a user reads. The gap does not name its module.
     pub(crate) fn text(&self, module: &str) -> String {
         match self {
-            Self::MissingPinnedSource { release, path } => {
-                format!("the pinned CPython {release} has no source of {module}: {path}")
-            }
-            Self::UnreadPinnedSource { release, error } => {
-                format!("the pinned CPython {release} gave no source of {module}: {error}")
-            }
-            Self::UnreadSdkSource(error) => {
-                format!("the library of Molt gave no source of {module}: {error}")
-            }
+            Self::Refused(refusal) => refusal.text(module),
+            Self::Fault(fault) => fault.text(module),
+        }
+    }
+}
+
+impl ProviderRefusal {
+    pub(crate) fn text(&self, module: &str) -> String {
+        match self {
             Self::NativeSupport => {
                 format!("{module} supports a native artifact, which an image cannot hold")
             }
             Self::NoSource => format!("{module} has no Python source"),
             Self::PathNotText(path) => format!("the path of {module} is not text: {path}"),
-            Self::Search(error) => format!("the search for {module} failed: {error}"),
+        }
+    }
+}
+
+impl ProviderFault {
+    pub(crate) fn text(&self, module: &str) -> String {
+        match self {
+            Self::Missing(path) => format!("the toolchain has no source of {module}: {path}"),
+            Self::Unread { owner, error } => {
+                let owner = match owner {
+                    RootOwner::Toolchain => "the toolchain",
+                    RootOwner::Program => "the program",
+                };
+                format!("{owner} gave no source of {module}: {error}")
+            }
             Self::Internal(fault) => format!("the search failed on {module}: {fault:?}"),
         }
     }
@@ -266,7 +293,7 @@ where
                             Box::new(row)
                         })
                         .map_err(|_| path),
-                    stdlib: is_stdlib(path),
+                    owner: refused.owner,
                 }
             }
             SourceAdmission::Leaf(_, ProgramLeafKind::Namespace) => {
@@ -334,8 +361,6 @@ where
 {
     fn answer(&mut self, name: &str, usage: Use) -> Result<Load, ProviderGap> {
         let stage = &mut self.stage;
-        (stage.admission.native.require_image_source(name))
-            .map_err(|_| ProviderGap::NativeSupport)?;
         // File selectors and package entry points have already been
         // resolved. Never search again by the display name of that entry.
         // The solver records its own edges. Do not build the provider
@@ -343,23 +368,21 @@ where
         let selection = if let Some(source) = stage.sources.get(name) {
             SourceAdmission::Admitted(source.input.id)
         } else {
-            stage
-                .resolve_provider(
-                    self.session,
-                    &self.search,
-                    self.target,
-                    &mut self.source_policy,
-                    name,
-                    // Only live code asks, so an import of the entry is a reached one.
-                    match usage {
-                        Use::Import(id) => ProviderUse::Import {
-                            importer: ModuleId(id.0 as usize),
-                            reached: true,
-                        },
-                        _ => ProviderUse::Support,
+            stage.resolve_provider(
+                self.session,
+                &self.search,
+                self.target,
+                &mut self.source_policy,
+                name,
+                // Only live code asks, so an import of the entry is a reached one.
+                match usage {
+                    Use::Import(id) => ProviderUse::Import {
+                        importer: ModuleId(id.0 as usize),
+                        reached: true,
                     },
-                )
-                .map_err(|failure| gap(stage, failure))?
+                    _ => ProviderUse::Support,
+                },
+            )?
         };
         Ok(match selection {
             SourceAdmission::Admitted(id) => {
@@ -367,7 +390,7 @@ where
                     .sources
                     .get(name)
                     .filter(|source| source.input.id == id)
-                    .ok_or(ProviderGap::Internal(SearchFault::LostSource))?
+                    .ok_or(ProviderFault::Internal(SearchFault::LostSource))?
                     .input;
                 Load::Source(Loaded {
                     runtime_imports: stage.upstream_runtime_imports(name),
@@ -379,20 +402,10 @@ where
             SourceAdmission::PolicyExcluded => Load::Excluded,
             SourceAdmission::ObservedAbsent
             | SourceAdmission::Leaf(_, ProgramLeafKind::Namespace) => {
-                // A missing file promised by the selected release or by Molt is
-                // a provisioning failure, also when its directory is there. An
-                // ordinary absent module remains a catchable import at run time.
-                if let Some(upstream) = &stage.admission.upstream
-                    && let Some(member) = upstream.member(name)
-                {
-                    return Err(ProviderGap::MissingPinnedSource {
-                        release: upstream.release.to_string(),
-                        path: upstream.lib.join(member.relative).display().to_string(),
-                    });
-                }
-                if let Some(file) = stage.sdk_sources.lost(name) {
-                    let error = format!("the file is missing: {}", file.display());
-                    return Err(ProviderGap::UnreadSdkSource(error));
+                // A namespace has the name of a lost package when its directory
+                // is there.
+                if let Some(path) = stage.missing(&self.search, name) {
+                    return Err(ProviderFailure::Missing(path).into());
                 }
                 if matches!(selection, SourceAdmission::Leaf(..)) {
                     return Ok(Load::Namespace);
@@ -409,54 +422,56 @@ where
             }
             SourceAdmission::RuntimeOnly
             | SourceAdmission::Leaf(_, ProgramLeafKind::NativeArtifact) => {
-                return Err(ProviderGap::NoSource);
+                return Err(ProviderRefusal::NoSource.into());
             }
             SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource) => Load::Invalid,
             SourceAdmission::RequiresResolver => {
-                return Err(ProviderGap::Internal(SearchFault::UnresolvedProvider));
+                return Err(ProviderFault::Internal(SearchFault::UnresolvedProvider).into());
             }
         })
     }
 }
 
-/// The side that a failure of the search is on. A file of the pinned library or of
-/// Molt is the build's, and any other file is the program's.
-fn gap(stage: &DiscoveryStage<'_, ImageInput>, failure: ProviderFailure) -> ProviderGap {
-    let text = failure.to_string();
-    let upstream = stage.admission.upstream.as_ref();
-    let pinned = |file: &Path| upstream.filter(|upstream| file.starts_with(&upstream.lib));
-    let owner = |file: &Path, error: String| match pinned(file) {
-        Some(upstream) => ProviderGap::UnreadPinnedSource {
-            release: upstream.release.to_string(),
-            error,
-        },
-        None if (stage.sdk_sources.source_root()).is_some_and(|root| file.starts_with(root)) => {
-            ProviderGap::UnreadSdkSource(error)
-        }
-        None => ProviderGap::Search(error),
-    };
-    match failure {
-        ProviderFailure::Source { file, .. } => owner(&file, text),
-        ProviderFailure::SdkDirectory(_) => ProviderGap::UnreadSdkSource(text),
-        ProviderFailure::Rule(_) => ProviderGap::Internal(SearchFault::Rule(text)),
-        ProviderFailure::Lookup { error, .. } => match error {
-            // Only the pinned release has frozen modules.
-            LookupError::MissingFrozenSource { path, .. } => match pinned(&path) {
-                Some(upstream) => ProviderGap::MissingPinnedSource {
-                    release: upstream.release.to_string(),
-                    path: path.display().to_string(),
+impl From<ProviderFailure> for ProviderGap {
+    /// No error of a read, a directory or a search gives a [`ProviderRefusal`].
+    fn from(failure: ProviderFailure) -> Self {
+        let error = failure.to_string();
+        Self::Fault(match failure {
+            ProviderFailure::NativeSupport(_) => return ProviderRefusal::NativeSupport.into(),
+            ProviderFailure::PathNotText(path)
+            | ProviderFailure::Lookup {
+                error: LookupError::NonUtf8Path(path),
+                ..
+            } => return ProviderRefusal::PathNotText(path.display().to_string()).into(),
+            ProviderFailure::Missing(path)
+            | ProviderFailure::Lookup {
+                error: LookupError::MissingFrozenSource { path, .. },
+                ..
+            } => ProviderFault::Missing(path.display().to_string()),
+            ProviderFailure::Unread { owner, .. } => ProviderFault::Unread { owner, error },
+            ProviderFailure::Rule(_) => ProviderFault::Internal(SearchFault::Rule(error)),
+            ProviderFailure::Lookup { error: cause, .. } => match cause {
+                LookupError::NoDirectory(root) => ProviderFault::Unread {
+                    owner: root.owner,
+                    error,
                 },
-                None => ProviderGap::UnreadSdkSource(text),
+                LookupError::Unlisted(_) => ProviderFault::Unread {
+                    owner: RootOwner::Toolchain,
+                    error,
+                },
+                LookupError::EntryFile { .. } => ProviderFault::Unread {
+                    owner: RootOwner::Program,
+                    error,
+                },
+                // The request and the plan refuse each of these before a search.
+                LookupError::SearchPaths(_)
+                | LookupError::InvalidPackageRule(_)
+                | LookupError::InvalidPackageAlias(_)
+                | LookupError::FrozenConflict(_)
+                | LookupError::MissingFrozenSource { .. }
+                | LookupError::NonUtf8Path(_) => ProviderFault::Internal(SearchFault::Rule(error)),
             },
-            LookupError::NonUtf8Path(path) => owner(&path, text),
-            // A root that the program's own settings name.
-            LookupError::SearchPaths(_) => ProviderGap::Search(text),
-            // The request and the plan refuse each of these before a search.
-            LookupError::InvalidPackageRule(_)
-            | LookupError::InvalidPackageAlias(_)
-            | LookupError::FrozenConflict(_)
-            | LookupError::EntryFile { .. } => ProviderGap::Internal(SearchFault::Rule(text)),
-        },
+        })
     }
 }
 
@@ -483,5 +498,5 @@ fn source_id(slot: ModuleId) -> Result<SourceId, ProviderGap> {
     slot.0
         .try_into()
         .map(SourceId)
-        .map_err(|_| ProviderGap::Internal(SearchFault::NoSourceId))
+        .map_err(|_| ProviderFault::Internal(SearchFault::NoSourceId).into())
 }

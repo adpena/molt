@@ -48,7 +48,7 @@ use serde::{Deserialize, Serialize};
 use super::codegen::{self, CodegenCause};
 use super::{
     BodyStep, BoundModule, ImageProvider, ImageSearch, LostSites, OwnerSession, ProviderGap,
-    SearchFault, Target, Uncompiled, Unit, catalogue, is_builtin, isolated, live_requirements,
+    ProviderRefusal, Target, Uncompiled, Unit, catalogue, is_builtin, isolated, live_requirements,
     lower, source_row, wire,
 };
 use crate::backend_process::BackendResources;
@@ -341,10 +341,6 @@ pub(in crate::backend_process) fn write_library(
     let admitted = session.with_image_sources(&request.revision, |search, _| {
         names.extend(search.pinned_names());
         let mut unread = Vec::new();
-        let unanswered = |name: &String, gap| Uncompiled::Unanswered {
-            module: name.clone(),
-            gap,
-        };
         let mut ids = Vec::with_capacity(names.len());
         for name in &names {
             match search.select(name, Use::Root) {
@@ -354,31 +350,20 @@ pub(in crate::backend_process) fn write_library(
                     Some(ImageProvider::Invalid {
                         source: Ok(source), ..
                     }) => unread.push(Uncompiled::PinnedSource(source)),
-                    Some(ImageProvider::Invalid {
-                        source: Err(path), ..
-                    }) => {
-                        let path = path.display().to_string();
-                        unread.push(unanswered(name, ProviderGap::PathNotText(path)));
-                    }
-                    Some(ImageProvider::Extension) => {
-                        unread.push(unanswered(name, ProviderGap::NoSource));
-                    }
-                    _ => unread.push(unanswered(
-                        name,
-                        ProviderGap::Internal(SearchFault::LostSource),
-                    )),
+                    Some(ImageProvider::Extension) => unread.push(Uncompiled::Unanswered {
+                        module: name.clone(),
+                        gap: ProviderRefusal::NoSource,
+                    }),
+                    _ => return Err(format!("the search lost the file of {name}")),
                 },
                 // This target has no such module, or it has no code.
                 Ok(Load::Absent | Load::Excluded | Load::Namespace) => {}
-                Ok(Load::Failed(cause)) => {
-                    unread.push(unanswered(name, ProviderGap::Search(cause.into())));
-                }
-                Err(
-                    gap @ (ProviderGap::MissingPinnedSource { .. }
-                    | ProviderGap::UnreadPinnedSource { .. }
-                    | ProviderGap::UnreadSdkSource(_)),
-                ) => return Err(format!("{name}: {gap:?}")),
-                Err(gap) => unread.push(unanswered(name, gap)),
+                Ok(Load::Failed(cause)) => return Err(format!("{name}: {cause}")),
+                Err(ProviderGap::Refused(gap)) => unread.push(Uncompiled::Unanswered {
+                    module: name.clone(),
+                    gap,
+                }),
+                Err(ProviderGap::Fault(fault)) => return Err(fault.text(name)),
             }
         }
         let search: &dyn ImageSearch = search;

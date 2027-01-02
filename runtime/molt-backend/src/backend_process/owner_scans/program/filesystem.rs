@@ -25,7 +25,8 @@ use molt_discovery::closed_world::program::{
 };
 use molt_discovery::filesystem::{
     FileEntry, FilesystemProvider, FilesystemResolver, LookupError, ModuleEntry, ModuleName,
-    PlannedSearch, ProviderCheck, ProviderLookups, ProviderPathKind, SearchExtent, SearchPlan,
+    PlannedSearch, ProviderCheck, ProviderLookups, ProviderPathKind, RootOwner, SearchExtent,
+    SearchPlan, SearchRoot,
 };
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::deterministic_hash::HashSet;
@@ -374,30 +375,38 @@ impl<I: SourceDemand> Observed<'_, I> {
                         is_package: was_package,
                         ..
                     },
-                    FilesystemProvider::Source { file, is_package },
+                    FilesystemProvider::Source {
+                        file, is_package, ..
+                    },
                 ) => *selected == file && *was_package == is_package,
                 (
                     ProviderSelection::Catalog(SourceAdmission::Leaf(
                         _,
                         ProgramLeafKind::Namespace,
                     )),
-                    FilesystemProvider::Namespace(paths),
+                    FilesystemProvider::Namespace(roots),
                 ) => self
                     .namespaces
                     .get(name.as_ref())
-                    .is_some_and(|(_, before)| *before == paths),
+                    .is_some_and(|(_, before)| {
+                        before.iter().eq(roots.iter().map(|root| &root.path))
+                    }),
                 (
                     ProviderSelection::Catalog(SourceAdmission::Leaf(
                         _,
                         ProgramLeafKind::RefusedSource,
                     )),
-                    FilesystemProvider::Source { file, is_package },
+                    FilesystemProvider::Source {
+                        file, is_package, ..
+                    },
                 ) => self.refused.get(name.as_ref()).is_some_and(|provider| {
                     provider.is_package == is_package && provider.capture.path() == file
                 }),
                 (
                     ProviderSelection::Catalog(SourceAdmission::Admitted(_)),
-                    FilesystemProvider::Source { file, is_package },
+                    FilesystemProvider::Source {
+                        file, is_package, ..
+                    },
                 ) => self.sources.get(name.as_ref()).is_some_and(|source| {
                     source.input.facts().package == is_package && source.capture.path() == file
                 }),
@@ -591,6 +600,7 @@ struct SourceAcquisition {
 #[derive(Clone)]
 struct RefusedProvider {
     id: ModuleId,
+    owner: RootOwner,
     is_package: bool,
     capture: Arc<SourceCapture>,
     view: SourceAcquisition,
@@ -642,15 +652,19 @@ impl ToolchainPaths<'_> {
 }
 
 /// Why a name has no provider. Each variant says what failed, so a reader can
-/// tell a fault of the build from a fault of the program.
+/// tell a refusal of the program from a fault of the build.
 #[derive(Debug)]
 enum ProviderFailure {
     /// The search for the name.
     Lookup { name: String, error: LookupError },
-    /// The use of the file that the search found.
-    Source { file: PathBuf, error: String },
-    /// A directory of the SDK that is not the one of its manifest.
-    SdkDirectory(String),
+    /// An image cannot hold the native artifact that the module supports.
+    NativeSupport(String),
+    /// The path of the file that the search found is not text.
+    PathNotText(PathBuf),
+    /// The toolchain promises a source of the name, and this place has none.
+    Missing(PathBuf),
+    /// What the search found cannot be read, or it is not what was admitted.
+    Unread { owner: RootOwner, error: String },
     /// The admission broke a rule of its own.
     Rule(String),
 }
@@ -659,7 +673,9 @@ impl std::fmt::Display for ProviderFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Lookup { name, error } => write!(f, "filesystem provider {name}: {error}"),
-            Self::Source { error, .. } | Self::SdkDirectory(error) | Self::Rule(error) => {
+            Self::PathNotText(path) => write!(f, "non-UTF-8 source path {}", path.display()),
+            Self::Missing(path) => write!(f, "no source at {}", path.display()),
+            Self::NativeSupport(error) | Self::Unread { error, .. } | Self::Rule(error) => {
                 f.write_str(error)
             }
         }
@@ -686,6 +702,7 @@ pub(super) struct SourceBinding {
 struct SelectedSource {
     name: String,
     path: PathBuf,
+    owner: RootOwner,
     is_package: bool,
 }
 
@@ -728,13 +745,16 @@ impl SdkSources<'_> {
             .ok_or_else(|| format!("unlisted SDK source: {}", path.display()))
     }
 
-    /// The file that the manifest promises for a module, if it is not there.
-    /// The build can withhold a file that is there.
-    fn lost(&self, name: &str) -> Option<PathBuf> {
+    /// The file that the manifest promises for a module, if it is not there. An
+    /// alias can place the module. The build can withhold a file that is there.
+    fn lost(&self, name: &str, alias: Option<PathBuf>) -> Option<PathBuf> {
         let Self::Installed { root, members } = self else {
             return None;
         };
-        let module = PathBuf::from_iter(name.split('.'));
+        let module = match &alias {
+            Some(place) => place.strip_prefix(root).ok()?.to_owned(),
+            None => PathBuf::from_iter(name.split('.')),
+        };
         [module.with_extension("py"), module.join("__init__.py")]
             .into_iter()
             .filter(|file| members.contains_key(file))
@@ -838,6 +858,7 @@ enum ProviderSelection {
     ExcludedSource {
         file: PathBuf,
         is_package: bool,
+        owner: RootOwner,
         external: bool,
     },
     /// The search found only this compiled module. No source is admitted.
@@ -900,16 +921,19 @@ impl UpstreamStdlib {
         let mut ordered: Vec<_> = search
             .default_roots()
             .iter()
-            .take_while(|root| Some(root.as_path()) != sdk)
+            .take_while(|root| Some(root.path.as_path()) != sdk)
             .cloned()
             .collect();
-        ordered.push(lib.to_owned());
+        ordered.push(SearchRoot::toolchain(lib));
         let exact = |name| (name, SearchExtent::Module);
         let frozen = search
             .install_frozen_sources(target, lib)
             .map_err(|error| error.to_string())?;
         search
-            .restrict_packages(startup.into_iter().map(exact), vec![lib.to_owned()])
+            .restrict_packages(
+                startup.into_iter().map(exact),
+                vec![SearchRoot::toolchain(lib)],
+            )
             .and_then(|()| search.restrict_packages(ordinary.into_iter().map(exact), ordered))
             .map_err(|error| error.to_string())?;
         Ok(Self {
@@ -1202,6 +1226,34 @@ impl DiscoveryStage<'_> {
 }
 
 impl<I: SourceDemand> DiscoveryStage<'_, I> {
+    /// An image holds no native artifact, so it has no use for a source that
+    /// supports one. That file need not be there.
+    fn admit_image_source(&self, name: &str) -> Result<(), ProviderFailure> {
+        if I::SETTLE_GRAPH {
+            return Ok(());
+        }
+        (self.admission.native.require_image_source(name)).map_err(ProviderFailure::NativeSupport)
+    }
+
+    /// Where the selected release or Molt must have a source of `name`, when the
+    /// search finds none. Any other absent module is an import that fails at run
+    /// time.
+    fn missing(&self, search: &PlannedSearch<'_>, name: &str) -> Option<PathBuf> {
+        (search.promised(name).map(Path::to_path_buf))
+            .or_else(|| self.sdk_sources.lost(name, search.alias_location(name)))
+    }
+
+    /// The entry has no source. An image says so only if the toolchain is whole.
+    fn no_entry(&self, search: &PlannedSearch<'_>, gap: EntryGap) -> DiscoveryError {
+        if !I::SETTLE_GRAPH
+            && matches!(gap.cause, EntryGapCause::Absent)
+            && let Some(path) = self.missing(search, &gap.module)
+        {
+            return DiscoveryError::entry::<I>(&gap.module, ProviderFailure::Missing(path));
+        }
+        DiscoveryError::NoEntry(gap)
+    }
+
     fn allocate_slot(next_slot: &mut usize) -> Result<ModuleId, ProviderFailure> {
         let slot = *next_slot;
         *next_slot = slot
@@ -1220,6 +1272,7 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
         let SelectedSource {
             name,
             path,
+            owner,
             is_package,
         } = selected;
         let package = if is_package {
@@ -1227,13 +1280,10 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
         } else {
             name.rsplit_once('.').map(|(package, _)| package)
         };
-        let unread = |error: String| ProviderFailure::Source {
-            file: path.clone(),
-            error,
-        };
+        let unread = |error: String| ProviderFailure::Unread { owner, error };
         let path_text = path
             .to_str()
-            .ok_or_else(|| unread(format!("non-UTF-8 source path {}", path.display())))?;
+            .ok_or_else(|| ProviderFailure::PathNotText(path.clone()))?;
         let policy = ProgramBinding {
             identity: SourceIdentity::Module(&name),
             package,
@@ -1495,6 +1545,7 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
             name,
             RefusedProvider {
                 id,
+                owner,
                 is_package,
                 view,
                 capture: Arc::new(capture),
@@ -1510,7 +1561,10 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
         paths: Vec<PathBuf>,
     ) -> Result<ModuleId, ProviderFailure> {
         for path in &paths {
-            (self.sdk_sources.admit_namespace(path)).map_err(ProviderFailure::SdkDirectory)?;
+            (self.sdk_sources.admit_namespace(path)).map_err(|error| ProviderFailure::Unread {
+                owner: RootOwner::Toolchain,
+                error,
+            })?;
         }
         if let Some((id, old)) = self.namespaces.get(name)
             && *old == paths
@@ -1599,6 +1653,7 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
         name: &str,
         usage: ProviderUse,
     ) -> Result<SourceAdmission, ProviderFailure> {
+        self.admit_image_source(name)?;
         self.provider_requests += 1;
         // The filesystem search has one immutable ordered context for this
         // stage. A later direct entry import can admit a source already
@@ -1641,8 +1696,15 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
         } else {
             let provider = match previous {
                 Some(ProviderSelection::ExcludedSource {
-                    file, is_package, ..
-                }) => FilesystemProvider::Source { file, is_package },
+                    file,
+                    is_package,
+                    owner,
+                    ..
+                }) => FilesystemProvider::Source {
+                    file,
+                    is_package,
+                    owner,
+                },
                 _ => search
                     .resolve(name)
                     .map_err(|error| ProviderFailure::Lookup {
@@ -1655,13 +1717,18 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
                     ProviderSelection::Catalog(SourceAdmission::ObservedAbsent)
                 }
                 FilesystemProvider::Extension(file) => ProviderSelection::Extension(file),
-                FilesystemProvider::Namespace(paths) => {
+                FilesystemProvider::Namespace(roots) => {
+                    let paths = roots.into_iter().map(|root| root.path).collect();
                     ProviderSelection::Catalog(SourceAdmission::Leaf(
                         self.admit_namespace(name, paths)?,
                         ProgramLeafKind::Namespace,
                     ))
                 }
-                FilesystemProvider::Source { file, is_package } => {
+                FilesystemProvider::Source {
+                    file,
+                    is_package,
+                    owner,
+                } => {
                     if !may_admit_external
                         && self
                             .admission
@@ -1670,19 +1737,16 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
                         ProviderSelection::ExcludedSource {
                             file,
                             is_package,
+                            owner,
                             external: true,
                         }
-                    } else if let Some(binding) =
-                        source_policy(name, &file, is_package).map_err(|error| {
-                            ProviderFailure::Source {
-                                file: file.clone(),
-                                error,
-                            }
-                        })?
+                    } else if let Some(binding) = source_policy(name, &file, is_package)
+                        .map_err(|error| ProviderFailure::Unread { owner, error })?
                     {
                         let selected = SelectedSource {
                             name: name.to_owned(),
                             path: file,
+                            owner,
                             is_package,
                         };
                         ProviderSelection::Catalog(
@@ -1697,6 +1761,7 @@ impl<I: SourceDemand> DiscoveryStage<'_, I> {
                         ProviderSelection::ExcludedSource {
                             file,
                             is_package,
+                            owner,
                             external: false,
                         }
                     }
@@ -2258,7 +2323,14 @@ impl<'a> FilesystemOutputFence<'a> {
 pub(in crate::backend_process::owner_scans) enum Admission<T> {
     Held(T),
     Providers(Box<wire::ProgramFilesystemResult>),
-    Rejected(Box<wire::ProgramRefusedSource>),
+    /// With the owner of the file.
+    Rejected(Box<wire::ProgramRefusedSource>, RootOwner),
+    /// The search of an image has no answer for the entry or for a package
+    /// above it.
+    Unprovided {
+        module: String,
+        gap: image::ProviderGap,
+    },
     NeedsAssessment(Vec<wire::ProgramUndiagnosedSource>),
     NoEntry(EntryGap),
 }
@@ -2495,14 +2567,26 @@ impl RootTable {
             .ok_or_else(|| format!("unknown filesystem root {index}"))
     }
 
-    fn path(&self, index: u32) -> Result<&Path, String> {
-        self.root(index).map(|(_, path)| path.as_path())
+    /// The one place that says whose each kind of root is. An alias has the owner
+    /// of the directory that it names.
+    fn search_root(&self, index: u32) -> Result<SearchRoot, String> {
+        use wire::ProgramRootKind::{Alias, External, Program, Search, Stdlib, Upstream};
+        let (kind, path) = self.root(index)?;
+        let owner = match kind {
+            Stdlib | Upstream => RootOwner::Toolchain,
+            Alias if self.stdlib() == Some(path) => RootOwner::Toolchain,
+            Alias | External | Program | Search => RootOwner::Program,
+        };
+        Ok(SearchRoot {
+            path: path.clone(),
+            owner,
+        })
     }
 
-    fn paths(&self, indexes: &[u32]) -> Result<Vec<PathBuf>, String> {
+    fn search_roots(&self, indexes: &[u32]) -> Result<Vec<SearchRoot>, String> {
         indexes
             .iter()
-            .map(|&index| self.path(index).map(Path::to_path_buf))
+            .map(|&index| self.search_root(index))
             .collect()
     }
 
@@ -2653,7 +2737,7 @@ fn apply_sdk_search(
     // supplies unrelated packages. Neither grants the compiler's children.
     let subtree = |name| (name, SearchExtent::Subtree);
     let mut program_first = plan.default_roots().to_vec();
-    program_first.retain(|root| root != sources);
+    program_first.retain(|root| root.path != sources);
     match roots
         .index_of(sources)
         .map(|index| roots.root(index))
@@ -2664,14 +2748,14 @@ fn apply_sdk_search(
             .map_err(|error| error.to_string())?,
         _ => plan.remove_default_root(sources),
     }
-    let mut sdk_first = vec![sdk.to_path_buf()];
+    let mut sdk_first = vec![SearchRoot::toolchain(sdk)];
     sdk_first.extend(
         plan.default_roots()
             .iter()
-            .filter(|root| *root != sdk)
+            .filter(|root| root.path != sdk)
             .cloned(),
     );
-    program_first.push(sources.to_path_buf());
+    program_first.push(SearchRoot::toolchain(sources));
     let allowed = std::iter::once((toolchain.clone(), SearchExtent::Module)).chain(
         module_names(&policy.guest_sources)?
             .into_iter()
@@ -2680,10 +2764,10 @@ fn apply_sdk_search(
     let without_sdk: Vec<_> = plan
         .default_roots()
         .iter()
-        .filter(|root| *root != sdk)
+        .filter(|root| root.path != sdk)
         .cloned()
         .collect();
-    plan.restrict_packages(sealed.map(subtree), vec![sdk.to_path_buf()])
+    plan.restrict_packages(sealed.map(subtree), vec![SearchRoot::toolchain(sdk)])
         .and_then(|()| plan.restrict_packages(preferred.into_iter().map(subtree), sdk_first))
         .and_then(|()| plan.restrict_packages(allowed, program_first))
         .and_then(|()| plan.restrict_packages(absent.into_iter().map(subtree), without_sdk))
@@ -2857,21 +2941,46 @@ pub(super) enum DiscoveryError {
     RejectedEntry {
         name: String,
         filename: PathBuf,
+        owner: RootOwner,
         diagnostic: Arc<SourceDiagnostic>,
         capture: Arc<SourceCapture>,
     },
     NoEntry(EntryGap),
+    /// As [`Admission::Unprovided`].
+    Unprovided {
+        module: String,
+        gap: image::ProviderGap,
+    },
+}
+
+impl DiscoveryError {
+    /// The entry, or a package above it, has no provider. An image gives the
+    /// cause that an import of the same module has.
+    fn entry<I: SourceDemand>(module: &str, failure: ProviderFailure) -> Self {
+        if I::SETTLE_GRAPH {
+            return Self::Input(failure.into());
+        }
+        Self::Unprovided {
+            module: module.to_owned(),
+            gap: failure.into(),
+        }
+    }
+
+    fn entry_lookup<I: SourceDemand>(name: &str, error: LookupError) -> Self {
+        if I::SETTLE_GRAPH {
+            return Self::Input(error.to_string());
+        }
+        let failure = ProviderFailure::Lookup {
+            name: name.to_owned(),
+            error,
+        };
+        Self::entry::<I>(name, failure)
+    }
 }
 
 impl From<String> for DiscoveryError {
     fn from(message: String) -> Self {
         Self::Input(message)
-    }
-}
-
-impl From<ProviderFailure> for DiscoveryError {
-    fn from(failure: ProviderFailure) -> Self {
-        Self::Input(failure.into())
     }
 }
 
@@ -2886,6 +2995,7 @@ impl std::fmt::Display for DiscoveryError {
         match self {
             Self::Input(message) => f.write_str(message),
             Self::NoEntry(gap) => gap.fmt(f),
+            Self::Unprovided { module, gap } => f.write_str(&gap.text(module)),
             Self::RejectedEntry {
                 name,
                 filename,
@@ -2942,7 +3052,7 @@ impl<I> DiscoveryStage<'_, I> {
                 let search = resolver.search_plan(plan);
                 validate_module_entries(&search, entries)?;
                 let current = search.resolve(&name).map_err(|error| error.to_string())?;
-                if !matches!(current, FilesystemProvider::Source { file, is_package }
+                if !matches!(current, FilesystemProvider::Source { file, is_package, .. }
                     if file == rejected.capture.path() && is_package == rejected.is_package)
                 {
                     return Err(format!(
@@ -2977,6 +3087,7 @@ impl<I> DiscoveryStage<'_, I> {
                 .as_deref()
                 .unwrap_or_else(|| rejected.capture.path())
                 .to_path_buf(),
+            owner: rejected.owner,
             diagnostic: Arc::clone(&rejected.diagnostic),
             capture: Arc::clone(&rejected.capture),
         }
@@ -3116,10 +3227,10 @@ where
             package.as_bytes(),
         );
         for root in roots {
-            let root = root
-                .to_str()
-                .ok_or_else(|| format!("non-UTF-8 resolver root {}", root.display()))?;
-            key.field(b"root", root.as_bytes());
+            let path = (root.path.to_str())
+                .ok_or_else(|| format!("non-UTF-8 resolver root {}", root.path.display()))?;
+            key.field(b"root", path.as_bytes());
+            key.field(b"owner", &[root.owner as u8]);
         }
     }
     // The same path can be an ordinary alias or a required frozen
@@ -3128,11 +3239,11 @@ where
         key.field(b"upstream-release", upstream.release.as_bytes());
     }
     for (name, root) in plan.package_aliases() {
-        let root = root
-            .to_str()
-            .ok_or_else(|| format!("non-UTF-8 resolver alias root {}", root.display()))?;
+        let path = (root.path.to_str())
+            .ok_or_else(|| format!("non-UTF-8 resolver alias root {}", root.path.display()))?;
         key.field(b"alias-name", name.as_str().as_bytes());
-        key.field(b"alias-root", root.as_bytes());
+        key.field(b"alias-root", path.as_bytes());
+        key.field(b"alias-owner", &[root.owner as u8]);
     }
     for name in plan.withheld_packages() {
         key.field(b"withheld", name.as_str().as_bytes());
@@ -3185,9 +3296,17 @@ where
             DiscoveryEntry::File(selector) => {
                 let selected = plan
                     .file_entry(&cwd, &selector, stage.sdk_sources.source_root(), None)
-                    .map_err(|error| error.to_string())?;
-                let Some(binding) =
-                    source_policy(&selected.name, &selected.file, selected.is_package)?
+                    .map_err(|error| {
+                        let name = selector.display().to_string();
+                        DiscoveryError::entry_lookup::<I>(&name, error)
+                    })?;
+                let name = selected.name.as_str();
+                let unprovided = |failure| DiscoveryError::entry::<I>(name, failure);
+                stage.admit_image_source(name).map_err(unprovided)?;
+                // The caller named this file, so it is the program's.
+                let owner = RootOwner::Program;
+                let Some(binding) = source_policy(name, &selected.file, selected.is_package)
+                    .map_err(|error| unprovided(ProviderFailure::Unread { owner, error }))?
                 else {
                     return Err(format!(
                         "Entry file {} is excluded by the source policy",
@@ -3198,6 +3317,7 @@ where
                 let source = SelectedSource {
                     name: selected.name.clone(),
                     path: selected.file.clone(),
+                    owner,
                     is_package: selected.is_package,
                 };
                 entry_files.push((selector, selected));
@@ -3206,14 +3326,16 @@ where
             }
             DiscoveryEntry::Module(request) => {
                 for parent in import_ancestors(request.as_str()) {
-                    let answer = stage.resolve_provider(
-                        session,
-                        &search,
-                        target,
-                        &mut source_policy,
-                        parent,
-                        ProviderUse::Entry,
-                    )?;
+                    let answer = stage
+                        .resolve_provider(
+                            session,
+                            &search,
+                            target,
+                            &mut source_policy,
+                            parent,
+                            ProviderUse::Entry,
+                        )
+                        .map_err(|failure| DiscoveryError::entry::<I>(parent, failure))?;
                     match answer {
                         SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource) => {
                             return Err(stage.rejected_entry(
@@ -3225,31 +3347,40 @@ where
                             ));
                         }
                         SourceAdmission::ObservedAbsent | SourceAdmission::PolicyExcluded => {
-                            return Err(DiscoveryError::NoEntry(EntryGap::unprovided(
-                                &request, parent, answer,
-                            )));
+                            let gap = EntryGap::unprovided(&request, parent, answer);
+                            return Err(stage.no_entry(&search, gap));
                         }
                         _ => parents.push((parent.to_owned(), answer)),
                     }
                 }
                 let admitted = search
                     .module_entry(&request)
-                    .map_err(|error| error.to_string())?
+                    .map_err(|error| DiscoveryError::entry_lookup::<I>(request.as_str(), error))?
                     .ok_or_else(|| {
                         let cause = EntryGapCause::Absent;
-                        DiscoveryError::NoEntry(EntryGap::new(&request, &request, cause))
+                        stage.no_entry(&search, EntryGap::new(&request, &request, cause))
                     })?;
+                let main = format!("{request}.__main__");
+                if !I::SETTLE_GRAPH
+                    && admitted.name == request
+                    && let Some(path) = stage.missing(&search, &main)
+                {
+                    let missing = ProviderFailure::Missing(path);
+                    return Err(DiscoveryError::entry::<I>(&main, missing));
+                }
                 let name = admitted.name.as_str();
                 if name != request.as_str() {
                     let parent = request.as_str();
-                    let answer = stage.resolve_provider(
-                        session,
-                        &search,
-                        target,
-                        &mut source_policy,
-                        parent,
-                        ProviderUse::Entry,
-                    )?;
+                    let answer = stage
+                        .resolve_provider(
+                            session,
+                            &search,
+                            target,
+                            &mut source_policy,
+                            parent,
+                            ProviderUse::Entry,
+                        )
+                        .map_err(|failure| DiscoveryError::entry::<I>(parent, failure))?;
                     match answer {
                         SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource) => {
                             return Err(stage.rejected_entry(
@@ -3261,14 +3392,17 @@ where
                             ));
                         }
                         SourceAdmission::ObservedAbsent | SourceAdmission::PolicyExcluded => {
-                            return Err(DiscoveryError::NoEntry(EntryGap::unprovided(
-                                &request, parent, answer,
-                            )));
+                            let gap = EntryGap::unprovided(&request, parent, answer);
+                            return Err(stage.no_entry(&search, gap));
                         }
                         _ => parents.push((parent.to_owned(), answer)),
                     }
                 }
-                let Some(binding) = source_policy(name, &admitted.file, admitted.is_package)?
+                let owner = admitted.owner;
+                let unprovided = |failure| DiscoveryError::entry::<I>(name, failure);
+                stage.admit_image_source(name).map_err(unprovided)?;
+                let Some(binding) = source_policy(name, &admitted.file, admitted.is_package)
+                    .map_err(|error| unprovided(ProviderFailure::Unread { owner, error }))?
                 else {
                     let cause = EntryGapCause::Excluded;
                     return Err(DiscoveryError::NoEntry(EntryGap::new(
@@ -3278,6 +3412,7 @@ where
                 let source = SelectedSource {
                     name: name.to_owned(),
                     path: admitted.file.clone(),
+                    owner,
                     is_package: admitted.is_package,
                 };
                 entry_modules.push((request, admitted));
@@ -3290,7 +3425,9 @@ where
             }
         };
         let name = source.name.clone();
-        let SourceAdmission::Admitted(id) = stage.admit_source(session, target, source, policy)?
+        let SourceAdmission::Admitted(id) = stage
+            .admit_source(session, target, source, policy)
+            .map_err(|failure| DiscoveryError::entry::<I>(&name, failure))?
         else {
             return Err(stage.rejected_entry(name, &cwd, target, plan, selection));
         };

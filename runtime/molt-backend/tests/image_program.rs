@@ -105,25 +105,27 @@ fn startup_needs_pinned_lib_and_runtime_admission() {
     }
 }
 
+/// The exit status and the reply of one `--build`.
+fn build(arguments: &[&str], request: &str) -> (Option<i32>, Value) {
+    let mut child = backend_child::backend_command(backend_child::backend_executable())
+        .arg("--build")
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A child that refuses its arguments does not read the request.
+    let _ = child.stdin.take().unwrap().write_all(request.as_bytes());
+    let output = child.wait_with_output().unwrap();
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    (output.status.code(), reply)
+}
+
 /// A caller of `--build` reads the status before the reply. Status 1 is a
 /// refusal of the program, so no fault can have it.
 #[test]
 fn each_build_fault_has_a_reply_and_its_own_status() {
-    let build = |arguments: &[&str], request: &str| {
-        let mut child = backend_child::backend_command(backend_child::backend_executable())
-            .arg("--build")
-            .args(arguments)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        // A child that refuses its arguments does not read the request.
-        let _ = child.stdin.take().unwrap().write_all(request.as_bytes());
-        let output = child.wait_with_output().unwrap();
-        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
-        (output.status.code(), reply)
-    };
     let root = tempfile::tempdir().unwrap();
     let cwd = root.path();
     let request = |toolchain: &Path| {
@@ -180,7 +182,7 @@ fn a_source_that_gives_no_code_is_named_with_its_place() {
     req["output"] = json!({"rows": {"source": cwd.join("hello.rows")}});
     let lost = refuse(&req);
     let message = String::from_utf8_lossy(&lost.stderr);
-    assert!(message.contains("has no source of colorsys"), "{message}");
+    assert!(message.contains("no source of colorsys"), "{message}");
 }
 
 /// The manifest of an installed Molt pins each of its files, and the pinned Lib
@@ -208,17 +210,14 @@ fn a_changed_file_of_molt_itself_is_a_fault() {
         String::from_utf8_lossy(&refuse(req).stderr).into_owned()
     };
     for (program, expected) in [
-        (
-            "import gone\n",
-            "the library of Molt gave no source of gone",
-        ),
+        ("import gone\n", "the toolchain has no source of gone"),
         (
             "import unlisted\n",
-            "the library of Molt gave no source of unlisted",
+            "the toolchain gave no source of unlisted",
         ),
         (
             "import _frozen_importlib\n",
-            "the pinned CPython 3.15.2 has no source of _frozen_importlib",
+            "the toolchain has no source of _frozen_importlib",
         ),
     ] {
         let message = fault(&req, program);
@@ -229,9 +228,177 @@ fn a_changed_file_of_molt_itself_is_a_fault() {
     }
     let message = fault(&req, "print('hello')\n");
     assert!(
-        message.contains("the library of Molt gave no source of"),
+        message.contains("the toolchain gave no source of"),
         "{message}"
     );
+}
+
+/// The owner of a search root decides the status. What the toolchain lost and
+/// each file that the build cannot read is a fault, for an import as for an
+/// entry. Only the content of a program is refused.
+#[cfg(unix)]
+#[test]
+fn a_build_refuses_only_the_content_of_the_program() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+    let compiler = backend_child::backend_executable().canonicalize().unwrap();
+    let content = fs::read(&compiler).unwrap();
+    let sha256: String = (Sha256::digest(&content).iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let run = |entry: Value, program: &str, lose: &dyn Fn(&Path)| {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let [cwd, lib, molt] = ["program", "Lib", "toolchain/molt"].map(|name| root.join(name));
+        let sdk = molt.join("stdlib");
+        for directory in [&cwd, &lib, &sdk] {
+            fs::create_dir_all(directory).unwrap();
+        }
+        for (name, text) in [
+            ("__init__.py", ""),
+            ("_io.py", "import sys\n"),
+            ("builtins.py", "import sys\n"),
+            ("sys.py", "import builtins\n"),
+        ] {
+            fs::write(sdk.join(name), text).unwrap();
+        }
+        fs::write(molt.join("__init__.py"), "").unwrap();
+        fs::write(cwd.join("app.py"), program).unwrap();
+        fs::write(cwd.join("helper.py"), "x = 1\n").unwrap();
+        fs::write(cwd.join("broken.py"), "if x\n").unwrap();
+        let member = |name: &str, content: &[u8]| {
+            let digest: [u8; 32] = Sha256::digest(content).into();
+            json!({"relative_path": name, "sha256": digest.to_vec()})
+        };
+        let mut members: Vec<_> = ["__init__.py", "_io.py", "builtins.py", "sys.py"]
+            .map(|name| member(name, &fs::read(sdk.join(name)).unwrap()))
+            .into();
+        // The installed Molt lost this file.
+        members.push(member("gone.py", b""));
+        let receipt = json!({
+            "stdlib_profile": "auto", "library_store": null, "least_profiles": {},
+            "compiler_generation": null, "record": null,
+            "runtime": {"provide": {"ready": {}, "command": []}},
+            "sdk": {"stdlib": sdk, "alias": "molt.stdlib", "members": members},
+            "pythons": [{
+                "minor": 15, "micro": 2, "release": "final", "serial": 0,
+                "sys_platform": "linux", "upstream": lib,
+                "search": {
+                    "stdlib_modules": ["_io", "builtins", "sys"],
+                    "extension_modules": [], "extension_suffixes": [],
+                    "toolchain_package": "molt", "guest_sources": [],
+                    "regression_package": "test", "regression_data": "test.tokenizedata",
+                    "use_checkout_tests": false,
+                },
+            }],
+            "identity": {
+                "selected_profiles": {
+                    "backend": "native", "target": "host", "guest_profile": "dev",
+                    "compiler_profile": "dev", "runtime_profile": "dev",
+                },
+                "compiler": {"path": compiler, "identity": {
+                    "entrypoint": compiler, "content_filename": compiler.file_name().unwrap().to_str(),
+                    "size": content.len(), "sha256": sha256,
+                }},
+            },
+        });
+        let toolchain = root.join("toolchain.json");
+        fs::write(&toolchain, receipt.to_string()).unwrap();
+        lose(&root);
+        let entry = match entry {
+            Value::Null => json!({"script": cwd.join("app.py")}),
+            module => json!({"module": module}),
+        };
+        let request = json!({
+            "toolchain": toolchain, "cwd": cwd, "store": root.join("store"), "entry": entry,
+            "project_root": null, "output": {"rows": {"source": root.join("rows")}},
+        });
+        build(&[], &request.to_string())
+    };
+    let keep = |_: &Path| {};
+    let remove =
+        |name: &'static str| move |root: &Path| fs::remove_dir_all(root.join(name)).unwrap();
+    let close = |name: &'static str| {
+        move |root: &Path| {
+            let path = root.join(name);
+            fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+            assert!(fs::read(&path).is_err(), "this user reads each file");
+        }
+    };
+    let unread = |owner: &str| json!({"gap": "unread", "detail": {"owner": owner}});
+    let missing = json!({"gap": "missing"});
+    let script = Value::Null;
+    for (row, entry, program, lose, module, gap) in [
+        (
+            "a lost pinned Lib",
+            &script,
+            "import colorsys\n",
+            &remove("Lib") as &dyn Fn(&Path),
+            Some("colorsys"),
+            unread("toolchain"),
+        ),
+        (
+            "a lost library of Molt",
+            &script,
+            "",
+            &remove("toolchain/molt/stdlib"),
+            None,
+            unread("toolchain"),
+        ),
+        (
+            "an unreadable file of Molt",
+            &script,
+            "import molt\n",
+            &close("toolchain/molt/__init__.py"),
+            Some("molt"),
+            unread("toolchain"),
+        ),
+        (
+            "a lost file under the alias",
+            &script,
+            "import molt.stdlib.gone\n",
+            &keep,
+            Some("molt.stdlib.gone"),
+            missing,
+        ),
+        (
+            "an unreadable import",
+            &script,
+            "import helper\n",
+            &close("program/helper.py"),
+            Some("helper"),
+            unread("program"),
+        ),
+        (
+            "an unreadable entry",
+            &json!("helper"),
+            "",
+            &close("program/helper.py"),
+            Some("helper"),
+            unread("program"),
+        ),
+    ] {
+        let (status, reply) = run(entry.clone(), program, lose);
+        assert_eq!(status, Some(2), "{row}: {reply}");
+        assert_eq!(reply["stage"], "image", "{row}: {reply}");
+        let refusals = reply["image"]["refusals"].as_array().unwrap();
+        assert_eq!(refusals.len(), 1, "{row}: {reply}");
+        assert_eq!(refusals[0]["kind"], "unsealed", "{row}: {reply}");
+        let cause = &refusals[0]["detail"];
+        assert_eq!(cause["cause"], "source", "{row}: {reply}");
+        let found = &cause["detail"];
+        if let Some(module) = module {
+            assert_eq!(found["module"], module, "{row}: {reply}");
+        }
+        assert_eq!(found["gap"]["gap"], gap["gap"], "{row}: {reply}");
+        assert_eq!(
+            found["gap"]["detail"]["owner"], gap["detail"]["owner"],
+            "{row}: {reply}"
+        );
+    }
+    let (status, reply) = run(script, "import broken\n", &keep);
+    assert_eq!(status, Some(1), "{reply}");
+    assert_eq!(reply["image"]["refusals"][0]["kind"], "source", "{reply}");
 }
 
 #[test]
@@ -260,8 +427,8 @@ fn image_admits_only_dormant_native_support() {
         req["output"] = output;
         assert_eq!(report(&req)["refusals"][0]["kind"], "runtime_entries");
     }
-    let check = |expected: &str| {
-        let output = refuse(&req);
+    let check = |req: &Value, expected: &str| {
+        let output = refuse(req);
         let reply = format!(
             "{} {}",
             String::from_utf8_lossy(&output.stdout),
@@ -270,17 +437,23 @@ fn image_admits_only_dormant_native_support() {
         assert!(reply.contains(expected), "{reply}");
     };
     fs::write(cwd.join("app.py"), "import native_ext\n").unwrap();
-    check(r#"{"module":"native_ext","gap":{"gap":"no_source"}}"#);
+    check(&req, r#"{"module":"native_ext","gap":{"gap":"no_source"}}"#);
     fs::write(cwd.join("app.py"), "import helper\n").unwrap();
-    check(r#"{"module":"helper","gap":{"gap":"native_support"}}"#);
+    check(
+        &req,
+        r#"{"module":"helper","gap":{"gap":"native_support"}}"#,
+    );
     fs::create_dir(cwd.join("helper")).unwrap();
-    check(r#"{"module":"helper","gap":{"gap":"native_support"}}"#);
+    check(
+        &req,
+        r#"{"module":"helper","gap":{"gap":"native_support"}}"#,
+    );
     fs::write(&support, "value = 1\n").unwrap();
     req["filesystem"]["selectors"] = json!([{"kind":"file","value":"helper.py"}]);
-    let output = refuse(&req);
-    assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("image does not support native support source helper")
+    // One cause has one form, for an import and for an entry.
+    check(
+        &req,
+        r#"{"module":"helper","gap":{"gap":"native_support"}}"#,
     );
 }
 
