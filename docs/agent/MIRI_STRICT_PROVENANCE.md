@@ -143,7 +143,8 @@ words in `molt-codegen-abi` judge arithmetic, so Miri runs 200 words of each swe
 the native test run keeps all 20,000. On the ARM host that took the crate from 486 s to
 354 s, in a cell of 442 s with a limit of 600 s. One test owned
 264 s of the rest: it searched the whole table of size classes for each size. It now
-walks the table once and checks the same sizes.
+walks the table once and checks the same sizes. At 418378b403 on the same host the crate
+takes 85 s and the cell 187 s.
 
 The weekly hosted job still runs `molt-lang-obj-model` permissive. Delete that job when
 step 2 lands.

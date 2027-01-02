@@ -4,8 +4,15 @@
 
 import importlib.resources as resources
 
+for errors in ("strict", "replace"):
+    try:
+        text = resources.read_text("res_parent.res_pkg", "latin.txt", encoding="utf-8", errors=errors)
+        print(errors, ascii(text))
+    except UnicodeDecodeError as exc:
+        print(errors, exc)
+
+# CPython 3.12 refuses a path as a resource name. Later versions read the file.
 try:
-    resources.read_text("res_parent", "res_pkg/data.txt", encoding="utf-8", errors="strict")
-    print("ok")
-except Exception as exc:
-    print(type(exc).__name__)
+    print(resources.read_text("res_parent", "res_pkg/data.txt", encoding="utf-8", errors="strict"))
+except ValueError as exc:
+    print(type(exc).__name__, exc)
