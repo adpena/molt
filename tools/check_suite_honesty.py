@@ -228,7 +228,7 @@ def _has_inline_expect_fail(path: str) -> bool:
     This is the second by-design/tracked channel; a test in the honesty manifest
     must not also use it.
     """
-    return test_policy.parse_metadata(ROOT / path).expect_molt_fail
+    return test_policy.parse_metadata(ROOT / path).expected_failure is not None
 
 
 def _normalize(path: str) -> str:

@@ -1539,7 +1539,7 @@ PermissionError: missing 'net.connect' capability. Grant MOLT_CAPABILITIES=net.c
   - `python3 tools/check_differential_suite_layout.py`
   - `python3 tools/gen_diff_lanes.py --write`
 - Expected-failure governance for dynamic semantics:
-  - Declare each intentional dynamic gap (for example `exec`/`eval`) on its test with `# MOLT_META: verified_subset_scope=dynamic_execution_policy expect_fail=molt expect_fail_reason=too_dynamic_policy`.
+  - Declare each intentional dynamic gap (for example `exec`/`eval`) on its test with `# MOLT_META: verified_subset_scope=dynamic_execution_policy expect_fail=molt expect_fail_reason=too_dynamic_policy expect_molt_returncode=<n> expect_molt_stdout_sha256=<digest> expect_molt_error=<percent-encoded stderr, or none>`. A mark without an ending does not load.
   - Keep `tests/test_molt_diff_expected_failures.py` and `tests/test_check_dynamic_policy.py` green so canonical scope projection and `XFAIL`/`XPASS` behavior stay enforced.
 - Run the core-lane lowering gate with the current manifest path:
   - `python3 tools/check_core_lane_lowering.py --manifest tests/differential/basic/CORE_TESTS.txt`

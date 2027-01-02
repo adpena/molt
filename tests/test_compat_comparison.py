@@ -264,3 +264,68 @@ def test_pyperformance_mode_applies_in_compare_outputs() -> None:
     assert c.outputs_equivalent(ref, cand, mode="pyperformance") is True
     # But NOT equal under exact.
     assert c.outputs_equivalent(ref, cand, mode="exact") is False
+
+
+def _raised(error: str, *frames: str) -> str:
+    """A traceback whose frames are ``path:function``, the innermost last."""
+    rows = ["Traceback (most recent call last):"]
+    for line, frame in enumerate(frames or ("/r/a.py:<module>",), 7):
+        path, _, name = frame.rpartition(":")
+        rows += [f'  File "{path}", line {line}, in {name}', "    f()", "    ~^^"]
+    return "\n".join([*rows, error, ""])
+
+
+_LATE = "Exception ignored in: <finalizer>\n" + _raised("ValueError: a")
+_ERRORS = {
+    "": None,
+    _raised("ValueError: a"): "at <module> in a.py\nValueError: a",
+    # Two endings that end in one line.
+    "panicked: a\n" + _raised("ValueError: a"): (
+        "panicked: a\nat <module> in a.py\nValueError: a"
+    ),
+    _raised("ValueError: a\nb"): "at <module> in a.py\nValueError: a\nb",
+    _raised("ValueError: a\nc"): "at <module> in a.py\nValueError: a\nc",
+    _raised("TypeError: b") + _LATE: (
+        "at <module> in a.py\nTypeError: b\n"
+        "Exception ignored in: <finalizer>\nat <module> in a.py\nValueError: a"
+    ),
+    _raised("KeyError: b") + _LATE: (
+        "at <module> in a.py\nKeyError: b\n"
+        "Exception ignored in: <finalizer>\nat <module> in a.py\nValueError: a"
+    ),
+    # The innermost frame, by its function and the name of its file.
+    _raised("ValueError: a", "/r/a.py:<module>", "/lib/b.py:f"): (
+        "at f in b.py\nValueError: a"
+    ),
+    _raised("ValueError: a", "/r/a.py:<module>", "/lib/b.py:g"): (
+        "at g in b.py\nValueError: a"
+    ),
+    _raised("OSError: '/r/x/y'"): "at <module> in a.py\nOSError: 'x/y'",
+    (
+        "  + Exception Group Traceback (most recent call last):\n"
+        '  |   File "/r/a.py", line 1, in <module>\n'
+        "  | ExceptionGroup: eg (1 sub-exception)\n"
+        "  +-+---------------- 1 ----------------\n"
+        "    | Traceback (most recent call last):\n"
+        '    |   File "/r/a.py", line 2, in f\n'
+        "    | ValueError: inner\n"
+        "    +------------------------------------\n"
+    ): (
+        "  | at <module> in a.py\n"
+        "  | ExceptionGroup: eg (1 sub-exception)\n"
+        "  +-+---------------- 1 ----------------\n"
+        "    | at f in a.py\n"
+        "    | ValueError: inner\n"
+        "    +------------------------------------"
+    ),
+    "note\nmolt fatal: abort\n": "note\nmolt fatal: abort",
+}
+
+
+@pytest.mark.parametrize("stderr", _ERRORS)
+def test_the_error_text_tells_two_endings_apart(stderr: str) -> None:
+    text = _ERRORS[stderr]
+    assert c.error_text(stderr, root="/r") == text
+    # Another checkout and other line numbers give the same text.
+    moved = stderr.replace("/r/", "/other/").replace(", line ", ", line 9")
+    assert c.error_text(moved, root="/other") == text

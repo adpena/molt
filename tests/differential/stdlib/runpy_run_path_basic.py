@@ -1,4 +1,4 @@
-# MOLT_META: include_modules=runpy_compiled_fixture,runpy_compiled_package.__main__ expect_fail=molt expect_fail_reason=open_finding finding=HF-1546 expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+# MOLT_META: include_modules=runpy_compiled_fixture,runpy_compiled_package.__main__ expect_fail=molt expect_fail_reason=open_finding finding=HF-1546 expect_molt_returncode=1 expect_molt_stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 expect_molt_error=at%20_run_code%20in%20runpy.py%0ANotImplementedError:%20MOLT_COMPAT_ERROR:%20exec()%20is%20unsupported%20in%20compiled%20Molt%20binaries%3B%20dynamic%20code%20execution%20is%20outside%20the%20verified%20subset.%20The%20source%20is%20not%20an%20exact%20str.%20Use%20static%20modules%20or%20pre-generated%20code%20paths%20instead.
 """Purpose: runpy.run_path executes a compiler-admitted source path transactionally."""
 
 import os
