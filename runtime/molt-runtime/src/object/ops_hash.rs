@@ -254,10 +254,11 @@ fn hash_bytes_with_secret(bytes: &[u8], secret: &HashSecret) -> i64 {
     fix_hash(hasher.finish() as i64)
 }
 
-fn hash_bytes(_py: &PyToken<'_>, bytes: &[u8]) -> i64 {
+pub(crate) fn hash_bytes(_py: &PyToken<'_>, bytes: &[u8]) -> i64 {
     hash_bytes_with_secret(bytes, hash_secret(_py))
 }
 
+/// The hash of a `str` with this storage. Content that is no text has `hash_bytes`.
 pub(crate) fn hash_string_bytes(_py: &PyToken<'_>, bytes: &[u8]) -> i64 {
     if bytes.is_empty() {
         return 0;
