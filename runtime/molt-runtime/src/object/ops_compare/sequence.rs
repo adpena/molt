@@ -123,7 +123,7 @@ impl<'a, 'py> SequenceCompareContext for ManagedSequence<'a, 'py> {
             if matches!(self.kind, SequenceKind::Tuple) {
                 return with_immutable_tuple_slice(self.left, |left| {
                     with_immutable_tuple_slice(self.right, |right| {
-                        simd_find_first_mismatch(left, right)
+                        first_handle_mismatch(left, right)
                     })
                 })
                 .flatten()

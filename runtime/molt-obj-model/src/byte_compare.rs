@@ -10,170 +10,138 @@ pub fn compare_bytes(left: &[u8], right: &[u8]) -> Ordering {
     if common < 32 {
         return left.cmp(right);
     }
-    let diff = unsafe { simd_find_first_byte_diff(left.as_ptr(), right.as_ptr(), common) };
-    if diff == common {
+    let at = first_difference(&left[..common], &right[..common]);
+    if at == common {
         left.len().cmp(&right.len())
     } else {
-        left[diff].cmp(&right[diff])
+        left[at].cmp(&right[at])
     }
 }
-/// Find the first byte index where `a` and `b` differ, within `len` bytes.
-/// Returns `len` if the prefixes are identical.
+
+/// The first index at which two spans of one length differ, or that length. Each
+/// kernel names its processor feature, and rustc then refuses an intrinsic above
+/// it.
 #[inline]
-unsafe fn simd_find_first_byte_diff(a: *const u8, b: *const u8, len: usize) -> usize {
+pub fn first_difference(a: &[u8], b: &[u8]) -> usize {
     #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("avx2") {
-            unsafe { simd_find_first_byte_diff_avx2(a, b, len) }
-        } else {
-            unsafe { simd_find_first_byte_diff_sse2(a, b, len) }
-        }
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the processor has AVX2.
+        return unsafe { first_difference_avx2(a, b) };
     }
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: the x86-64 baseline has SSE2.
+    return unsafe { first_difference_sse2(a, b) };
     #[cfg(target_arch = "aarch64")]
-    {
-        unsafe { simd_find_first_byte_diff_neon(a, b, len) }
-    }
+    // SAFETY: the aarch64 baseline has NEON.
+    return unsafe { first_difference_neon(a, b) };
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    {
-        unsafe { simd_find_first_byte_diff_wasm(a, b, len) }
-    }
+    return first_difference_simd128(a, b);
     #[cfg(not(any(
         target_arch = "x86_64",
         target_arch = "aarch64",
         all(target_arch = "wasm32", target_feature = "simd128")
     )))]
-    {
-        for i in 0..len {
-            if unsafe { *a.add(i) != *b.add(i) } {
-                return i;
-            }
-        }
-        len
-    }
+    first_difference_scalar(a, b)
 }
 
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-#[inline]
-unsafe fn simd_find_first_byte_diff_wasm(a: *const u8, b: *const u8, len: usize) -> usize {
-    use std::arch::wasm32::*;
-    let mut i = 0usize;
-    while i + 16 <= len {
-        let va = unsafe { v128_load(a.add(i) as *const v128) };
-        let vb = unsafe { v128_load(b.add(i) as *const v128) };
-        let eq = u8x16_eq(va, vb);
-        let mask = u8x16_bitmask(eq) as u32;
-        if mask != 0xFFFF {
-            // Not all equal — find first differing byte
-            return i + (!mask).trailing_zeros() as usize;
-        }
-        i += 16;
-    }
-    // Scalar tail
-    while i < len {
-        if unsafe { *a.add(i) != *b.add(i) } {
-            return i;
-        }
-        i += 1;
-    }
-    len
+fn first_difference_scalar(a: &[u8], b: &[u8]) -> usize {
+    a.iter().zip(b).position(|(a, b)| a != b).unwrap_or(a.len())
 }
 
 #[cfg(target_arch = "x86_64")]
-#[inline]
-unsafe fn simd_find_first_byte_diff_sse2(a: *const u8, b: *const u8, len: usize) -> usize {
-    unsafe {
-        use std::arch::x86_64::*;
-        let mut i = 0usize;
-        while i + 16 <= len {
-            let va = _mm_loadu_si128(a.add(i) as *const __m128i);
-            let vb = _mm_loadu_si128(b.add(i) as *const __m128i);
-            let cmp = _mm_cmpeq_epi8(va, vb);
-            let mask = _mm_movemask_epi8(cmp) as u32;
-            if mask != 0xFFFF {
-                // Find first differing byte via trailing zeros of negated mask
-                return i + (!mask).trailing_zeros() as usize;
-            }
-            i += 16;
+#[target_feature(enable = "avx2")]
+fn first_difference_avx2(a: &[u8], b: &[u8]) -> usize {
+    use std::arch::x86_64::*;
+    let (a_blocks, a_tail) = a.as_chunks::<32>();
+    let (b_blocks, b_tail) = b.as_chunks::<32>();
+    for (index, (a, b)) in a_blocks.iter().zip(b_blocks).enumerate() {
+        // SAFETY: each load reads the 32 bytes of its block.
+        let (a, b) = unsafe {
+            (
+                _mm256_loadu_si256(a.as_ptr().cast()),
+                _mm256_loadu_si256(b.as_ptr().cast()),
+            )
+        };
+        let equal = _mm256_movemask_epi8(_mm256_cmpeq_epi8(a, b)) as u32;
+        if equal != u32::MAX {
+            return index * 32 + equal.trailing_ones() as usize;
         }
-        for j in i..len {
-            if *a.add(j) != *b.add(j) {
-                return j;
-            }
-        }
-        len
     }
+    a.len() - a_tail.len() + first_difference_sse2(a_tail, b_tail)
 }
 
 #[cfg(target_arch = "x86_64")]
-#[inline]
-unsafe fn simd_find_first_byte_diff_avx2(a: *const u8, b: *const u8, len: usize) -> usize {
-    unsafe {
-        use std::arch::x86_64::*;
-        let mut i = 0usize;
-        while i + 32 <= len {
-            let va = _mm256_loadu_si256(a.add(i) as *const __m256i);
-            let vb = _mm256_loadu_si256(b.add(i) as *const __m256i);
-            let cmp = _mm256_cmpeq_epi8(va, vb);
-            let mask = _mm256_movemask_epi8(cmp) as u32;
-            if mask != 0xFFFFFFFF {
-                return i + (!mask).trailing_zeros() as usize;
-            }
-            i += 32;
+#[target_feature(enable = "sse2")]
+fn first_difference_sse2(a: &[u8], b: &[u8]) -> usize {
+    use std::arch::x86_64::*;
+    let (a_blocks, a_tail) = a.as_chunks::<16>();
+    let (b_blocks, b_tail) = b.as_chunks::<16>();
+    for (index, (a, b)) in a_blocks.iter().zip(b_blocks).enumerate() {
+        // SAFETY: each load reads the 16 bytes of its block.
+        let (a, b) = unsafe {
+            (
+                _mm_loadu_si128(a.as_ptr().cast()),
+                _mm_loadu_si128(b.as_ptr().cast()),
+            )
+        };
+        let equal = _mm_movemask_epi8(_mm_cmpeq_epi8(a, b)) as u32;
+        if equal != 0xFFFF {
+            return index * 16 + equal.trailing_ones() as usize;
         }
-        // SSE2 tail
-        if i + 16 <= len {
-            let va = _mm_loadu_si128(a.add(i) as *const __m128i);
-            let vb = _mm_loadu_si128(b.add(i) as *const __m128i);
-            let cmp = _mm_cmpeq_epi8(va, vb);
-            let mask = _mm_movemask_epi8(cmp) as u32;
-            if mask != 0xFFFF {
-                return i + (!mask).trailing_zeros() as usize;
-            }
-            i += 16;
-        }
-        for j in i..len {
-            if *a.add(j) != *b.add(j) {
-                return j;
-            }
-        }
-        len
     }
+    a.len() - a_tail.len() + first_difference_scalar(a_tail, b_tail)
 }
 
 #[cfg(target_arch = "aarch64")]
-#[inline]
-unsafe fn simd_find_first_byte_diff_neon(a: *const u8, b: *const u8, len: usize) -> usize {
-    unsafe {
-        use std::arch::aarch64::*;
-        let mut i = 0usize;
-        while i + 16 <= len {
-            let va = vld1q_u8(a.add(i));
-            let vb = vld1q_u8(b.add(i));
-            let cmp = vceqq_u8(va, vb);
-            if vminvq_u8(cmp) != 0xFF {
-                // Find the exact byte — check 8-byte halves first
-                let low = vget_low_u8(cmp);
-                let _high = vget_high_u8(cmp);
-                if vminv_u8(low) != 0xFF {
-                    for j in 0..8 {
-                        if *a.add(i + j) != *b.add(i + j) {
-                            return i + j;
-                        }
-                    }
-                }
-                for j in 8..16 {
-                    if *a.add(i + j) != *b.add(i + j) {
-                        return i + j;
-                    }
-                }
-            }
-            i += 16;
+#[target_feature(enable = "neon")]
+fn first_difference_neon(a: &[u8], b: &[u8]) -> usize {
+    use std::arch::aarch64::*;
+    let (a_blocks, a_tail) = a.as_chunks::<16>();
+    let (b_blocks, b_tail) = b.as_chunks::<16>();
+    for (index, (a, b)) in a_blocks.iter().zip(b_blocks).enumerate() {
+        // SAFETY: each load reads the 16 bytes of its block.
+        let equal = unsafe { vceqq_u8(vld1q_u8(a.as_ptr()), vld1q_u8(b.as_ptr())) };
+        // Four bits for each byte: NEON has no byte mask instruction.
+        let equal = vshrn_n_u16::<4>(vreinterpretq_u16_u8(equal));
+        let equal = vget_lane_u64::<0>(vreinterpret_u64_u8(equal));
+        if equal != u64::MAX {
+            return index * 16 + equal.trailing_ones() as usize / 4;
         }
-        for j in i..len {
-            if *a.add(j) != *b.add(j) {
-                return j;
-            }
+    }
+    a.len() - a_tail.len() + first_difference_scalar(a_tail, b_tail)
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+fn first_difference_simd128(a: &[u8], b: &[u8]) -> usize {
+    use std::arch::wasm32::*;
+    let (a_blocks, a_tail) = a.as_chunks::<16>();
+    let (b_blocks, b_tail) = b.as_chunks::<16>();
+    for (index, (a, b)) in a_blocks.iter().zip(b_blocks).enumerate() {
+        // SAFETY: each load reads the 16 bytes of its block.
+        let (a, b) = unsafe { (v128_load(a.as_ptr().cast()), v128_load(b.as_ptr().cast())) };
+        let equal = u8x16_bitmask(u8x16_eq(a, b));
+        if equal != 0xFFFF {
+            return index * 16 + equal.trailing_ones() as usize;
         }
-        len
+    }
+    a.len() - a_tail.len() + first_difference_scalar(a_tail, b_tail)
+}
+
+#[cfg(test)]
+mod kernel_tests {
+    use super::*;
+
+    #[test]
+    fn each_compare_kernel_matches_its_scalar_twin() {
+        crate::kernel_cases::for_each_case(&[0x00, 0x7f, 0x80, 0xff], |a, b| {
+            let expected = first_difference_scalar(a, b);
+            assert_eq!(first_difference(a, b), expected, "{a:x?} {b:x?}");
+            // The dispatch above takes AVX2 where the processor has it.
+            #[cfg(target_arch = "x86_64")]
+            // SAFETY: the x86-64 baseline has SSE2.
+            let sse2 = unsafe { first_difference_sse2(a, b) };
+            #[cfg(target_arch = "x86_64")]
+            assert_eq!(sse2, expected, "{a:x?} {b:x?}");
+        });
     }
 }

@@ -7628,3 +7628,27 @@ env = { MOLT_DIFF_MEM_PER_JOB_GB = "8", MOLT_DIFF_TIMEOUT = "300", MOLT_DIFF_BUI
 # deadline stopped admission at 2100 s with 13 unstarted (design 25).
 argv = ["python", "tests/molt_diff.py", "--compiler-profile", "dev", "--tir-reference", "--tir-sample", "--tir-scope", "final", "--jobs", "10", "--target", "native", "--build-profile", "dev", "--deadline-s", "8400", "--json-output", "proof-receipts/evidence/tir-sample.json", "--files-from", "tests/differential/tir_suites.txt"]
 toolchains = ["python", "uv", "rustc", "cargo", "clang"]
+
+# Miri with strict provenance (HF-1649). A crate joins when its lib tests pass;
+# docs/agent/MIRI_STRICT_PROVENANCE.md gives the order. The planted canary in
+# molt-codegen-abi must fail first (HF-1163).
+[[scheduled_family]]
+name = "miri_strict"
+executor = "farm"
+description = "Run the lib tests of each admitted runtime crate under Miri with strict provenance."
+tiers = ["scheduled"]
+timeout_minutes = 70
+resource_class = "compiler-build-resource"
+
+[[command]]
+id = "rust.miri.strict-provenance"
+family = "miri_strict"
+cell = "linux-aarch64-py312-native-dev"
+tiers = ["scheduled"]
+resource_class = "compiler-build-resource"
+timeout_budget = "integration"
+cache_domain = "cargo-workspace"
+dependencies = []
+evidence_outputs = ["proof-receipts/evidence/miri"]
+argv = ["python", "tools/runtime_safety.py", "--log-dir", "proof-receipts/evidence/miri", "miri", "molt-scalar", "molt-python-text", "molt-python-codec", "molt-python-identity", "molt-runtime-constants", "molt-runtime-diagnostics", "molt-runtime-audit", "molt-runtime-protobuf", "molt-runtime-vfs", "molt-codegen-abi", "molt-runtime-stringprep", "molt-text-storage"]
+toolchains = ["python", "uv", "rustc", "cargo"]
