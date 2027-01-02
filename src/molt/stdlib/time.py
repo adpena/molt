@@ -32,14 +32,7 @@ _MOLT_TIME_ASCTIME = _require_intrinsic("molt_time_asctime")
 _MOLT_TIME_MKTIME = _require_intrinsic("molt_time_mktime")
 _MOLT_TIME_GET_CLOCK_INFO = _require_intrinsic("molt_time_get_clock_info")
 
-_CAP_HAS = None
-
-
-def _ensure_capabilities() -> None:
-    global _CAP_HAS
-    if _CAP_HAS is not None:
-        return
-    _CAP_HAS = _require_intrinsic("molt_capabilities_has")
+_REQUIRE_OPERATION = _require_intrinsic("molt_capabilities_require_operation")
 
 
 __all__ = [
@@ -241,7 +234,7 @@ def _wrap_clock_info(info: _Any, name: str) -> _ClockInfo:
 def get_clock_info(name: str, /) -> _ClockInfo:
     name = str(name)
     if name == "time":
-        _require_time_wall()
+        _REQUIRE_OPERATION("time.get_clock_info")
     info = _MOLT_TIME_GET_CLOCK_INFO(name)
     return _wrap_clock_info(info, name)
 
@@ -252,21 +245,6 @@ get_clock_info.__qualname__ = 'get_clock_info'
 get_clock_info.__module__ = 'time'
 _require_intrinsic('molt_function_set_builtin')(get_clock_info)
 # END PUBLIC OBJECT molt_time_get_clock_info
-
-
-def _has_time_wall() -> bool:
-    _ensure_capabilities()
-    if _CAP_HAS is None:
-        return False
-    try:
-        return bool(_CAP_HAS("time.wall"))
-    except Exception:
-        return False
-
-
-def _require_time_wall() -> None:
-    if not _has_time_wall():
-        raise PermissionError("Missing capability")
 
 
 # BEGIN PUBLIC OBJECT molt_time_monotonic
@@ -306,7 +284,7 @@ process_time_ns = _require_intrinsic('molt_time_process_time_ns')
 
 
 def time() -> float:
-    _require_time_wall()
+    _REQUIRE_OPERATION("time.time")
     return float(_MOLT_TIME_TIME())
 
 # BEGIN PUBLIC OBJECT molt_time_time
@@ -319,7 +297,7 @@ _require_intrinsic('molt_function_set_builtin')(time)
 
 
 def time_ns() -> int:
-    _require_time_wall()
+    _REQUIRE_OPERATION("time.time_ns")
     return int(_MOLT_TIME_TIME_NS())
 
 # BEGIN PUBLIC OBJECT molt_time_time_ns
@@ -345,7 +323,7 @@ _require_intrinsic('molt_function_set_builtin')(sleep)
 
 def localtime(secs: float | None = None, /) -> struct_time:
     if secs is None:
-        _require_time_wall()
+        _REQUIRE_OPERATION("time.localtime")
     parts = _MOLT_TIME_LOCALTIME(secs)
     return _struct_sequence_new(_STRUCT_TIME, parts)
 
@@ -360,7 +338,7 @@ _require_intrinsic('molt_function_set_builtin')(localtime)
 
 def gmtime(secs: float | None = None, /) -> struct_time:
     if secs is None:
-        _require_time_wall()
+        _REQUIRE_OPERATION("time.gmtime")
     parts = _MOLT_TIME_GMTIME(secs)
     return _struct_sequence_new(_STRUCT_TIME, parts)
 
