@@ -838,8 +838,6 @@ def _prepare_import_plan(
     for lookup in selection.lookups:
         if lookup.kind == "absent":
             input_report.report_absent(lookup.path, exact=lookup.exact)
-        elif lookup.kind == "unlisted":
-            input_report.refuse(f"incomplete provider listing: {lookup.path}")
         else:
             observed = input_report.report_probe(lookup.path, exact=lookup.exact)
             expected = stat.S_IFREG if lookup.kind == "file" else stat.S_IFDIR
