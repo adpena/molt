@@ -521,7 +521,9 @@ place.
 `build`, `reference` or `test_input`. One path rule for each use admits a
 row (`_SOURCE_PATHS`, `gen_stdlib_members.py`); any other row is one typed
 refusal, `SourcePinRefusal`, which names the release, the row and the
-allowed uses. `build` is `Include` and `Modules`. `reference` and
+allowed uses. `build` is `Include` and `Modules`, and `Python/opcode_metadata.h`,
+which has the stack effects of 3.12 and which the owner admitted by name on
+2027-01-01 (HF-1634). `reference` and
 `test_input` are the files the owner approved by name on 2026-12-24 for the
 syntax work (HF-1416): CPython's parser helpers, tokenizer and
 `c_generator.py`, and five files of `Lib/test`. `Parser/parser.c` is not
