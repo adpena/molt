@@ -41,7 +41,8 @@ impl SimpleBackend {
                 let name = table.symbol(id);
                 let abi = functions.linkage(id, self.module_context.as_ref());
                 rows.insert(name.to_owned(), abi.clone());
-                let signature = super::super::codegen_builder::linkage_signature(&self.module, abi);
+                let signature =
+                    super::super::codegen_builder::linkage_signature(&self.module, abi.carriers());
                 let linkage = if abi.certified_program_entry() {
                     if definition {
                         Linkage::Hidden
@@ -588,20 +589,13 @@ impl SimpleBackend {
             .module_context
             .take()
             .ok_or("missing JIT linkage context")?;
-        let roots = {
-            let ids =
-                molt_ir::function_table::function_ids_by_symbol(&final_functions.ir().functions);
-            let mut roots = registry.initializer_roots(|symbol| ids.get(symbol).copied());
-            for id in program
-                .app_callable_manifest
-                .compiled_bodies
-                .iter()
-                .filter_map(|symbol| ids.get(symbol.as_str()))
-            {
-                roots.insert(*id);
-            }
-            roots
-        };
+        let ids = molt_ir::function_table::function_ids_by_symbol(&final_functions.ir().functions);
+        let roots = molt_ir::ir::application_roots(
+            Some(&registry),
+            &program.app_callable_manifest.compiled_bodies,
+            |symbol| ids.get(symbol).copied(),
+        );
+        drop(ids);
         final_functions.retain_reachable(&self.environment, &roots);
         final_functions.validate_extern_calls()?;
         final_functions.into_jit_artifact(registry, linkage, program.app_callable_manifest)
@@ -632,6 +626,13 @@ impl SimpleBackend {
             "program-slot definitions require the application metadata owner"
         );
         let functions = &prepared.final_functions;
+        let bodies = &prepared.app_callable_manifest.compiled_bodies;
+        let addressed = emit_resolver_here.then_some(bodies);
+        functions.admit_providers(
+            self.module_context.as_ref(),
+            addressed.into_iter().flatten().map(String::as_str),
+            self.module_registry.as_ref(),
+        )?;
         let declarations = &functions.ir().functions;
         validate_extern_function_signatures(declarations);
         functions

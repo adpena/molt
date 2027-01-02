@@ -49,13 +49,10 @@ pub(super) fn emit_native_target(
             explicit_stdlib_modules: explicit_stdlib_modules.as_ref(),
             log_prefix: "MOLT_BACKEND",
             module_registry,
+            callables,
             code_slots,
         },
     )?;
     compile_options.final_program = final_program;
-    if callables.is_some() {
-        compile_options.app_callable_manifest = callables;
-    }
-
     compile_native_application_artifact_to_path(ir, Path::new(output_file), compile_options)
 }

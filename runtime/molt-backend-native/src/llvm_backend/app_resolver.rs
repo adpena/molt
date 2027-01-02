@@ -76,14 +76,18 @@ impl<'ctx> LlvmBackend<'ctx> {
             names_blob.extend_from_slice(bytes);
 
             // Address-take the callable. A runtime entry is declared by its
-            // typed identity; a compiled body keeps a placeholder signature,
-            // which opaque pointers make irrelevant for address use.
+            // typed identity; a compiled body has the ABI that its provider
+            // gave (`NativeFinalFunctions::admit_providers`).
             let callable_fn = match kind {
                 AppCallableKind::RuntimeCallable(function) => {
                     crate::llvm_backend::runtime_imports::runtime_function(ctx, module, function)
                 }
                 AppCallableKind::CompiledBody => {
-                    crate::llvm_backend::lowering::linked_compiled_function(self, name)
+                    crate::llvm_backend::lowering::linked_compiled_function(
+                        self,
+                        name,
+                        self.function_linkage_abis[name].carriers(),
+                    )
                 }
             };
             let func_addr = callable_fn.as_global_value().as_pointer_value();

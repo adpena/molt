@@ -7,6 +7,7 @@ use super::{
     BodyRefusal, Emitter, Lowered, NO_FRAME_FAILURE, Operand, SOURCE_FAILURE, SourceOp,
     StatementExit,
 };
+use molt_codegen_abi::module_registry::{InitializerEntry, ModuleBodyEntry};
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::closed_world::scope::CodeNameLayout;
 use molt_discovery::pinned_class::PinnedClass;
@@ -609,6 +610,14 @@ fn lower_initializer(
     emit.current_line = None;
     emit.push(OpIR::new(OpKind::TraceExit), None);
     emit.push(OpIR::new(OpKind::RetVoid), None);
+    // The runtime calls this body through `ModuleBodyEntry`. The body reads no
+    // operand and gives no result, so an entry of another shape must not compile.
+    const {
+        assert!(
+            <ModuleBodyEntry as InitializerEntry>::OPERANDS == 0
+                && !<ModuleBodyEntry as InitializerEntry>::RESULT
+        )
+    };
     emit.module_failure(&input, SOURCE_FAILURE, true, is_main);
     emit.module_failure(&input, NO_FRAME_FAILURE, false, is_main);
 

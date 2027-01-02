@@ -40,7 +40,7 @@ pub(crate) struct NativeCodegen<'a, 'b> {
 /// declaration boundary adds the attached execution context exactly once.
 pub(super) fn linkage_signature(
     module: &dyn Module,
-    abi: &molt_ir::linkage_abi::NativeFunctionLinkageAbi,
+    entry: molt_ir::linkage_abi::EntryCarriers<'_>,
 ) -> cranelift_codegen::ir::Signature {
     let machine = |ty: &crate::tir::types::TirType| {
         NativeCodegen::machine_type(crate::codegen_ssa::control::carrier_kind(
@@ -48,10 +48,10 @@ pub(super) fn linkage_signature(
         ))
     };
     let mut signature = module.make_signature();
-    for ty in &abi.param_types {
+    for ty in entry.params {
         signature.params.push(AbiParam::new(machine(ty)));
     }
-    if let Some(ty) = &abi.return_type {
+    if let Some(ty) = entry.result {
         signature.returns.push(AbiParam::new(machine(ty)));
     }
     signature
@@ -355,7 +355,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
         symbol: &str,
         abi: &molt_ir::linkage_abi::NativeFunctionLinkageAbi,
     ) -> FuncRef {
-        let signature = linkage_signature(self.module, abi);
+        let signature = linkage_signature(self.module, abi.carriers());
         let id =
             declare_compiled_execution_function(self.module, symbol, Linkage::Import, &signature)
                 .unwrap_or_else(|error| panic!("declare compiled function `{symbol}`: {error}"));
