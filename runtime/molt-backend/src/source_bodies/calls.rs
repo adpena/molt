@@ -130,7 +130,6 @@ impl Emitter<'_> {
         // method load checks the cell itself.
         let bound = storage == Storage::Fast
             && self.stateful.is_none()
-            && !self.writable_frame
             && self.homes[self.fast_slot(key)?] != Home::MaybeUnbound;
         if !bound {
             self.load_free_cell(ImplicitName::Class.text(), cell.clone(), pos);
