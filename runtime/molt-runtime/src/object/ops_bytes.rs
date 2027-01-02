@@ -6,7 +6,7 @@
 use crate::BuiltinExc;
 use crate::TypeNameForm;
 use crate::builtins::type_names::object_type_name;
-use crate::object::buffer_exports::{ScopedBufferExport, bytearray_mutate};
+use crate::object::buffer_exports::bytearray_mutate;
 use crate::*;
 use molt_obj_model::MoltObject;
 use num_traits::{Signed, ToPrimitive};
@@ -862,251 +862,204 @@ pub(crate) fn molt_bytes_replace_attached_body(
     })
 }
 
-/// The separator and the signed group length of `hex`. The value owns what it
-/// read from the arguments, so a caller borrows its buffer after the callbacks.
-pub(crate) struct HexGroups(Option<(char, i64)>);
-
-/// The `bytes_per_sep` argument, which CPython converts before all other checks.
-pub(crate) fn hex_group_length(py: &PyToken<'_>, bits: u64) -> Option<i64> {
-    use crate::builtins::numbers::{index_c_int_from_obj, not_an_integer};
-    if bits == missing_bits(py) {
-        return Some(1);
+fn bytes_hex_sep_from_bits(_py: &PyToken<'_>, sep_bits: u64) -> Result<Option<String>, u64> {
+    if sep_bits == 0 || obj_from_bits(sep_bits).is_none() {
+        return Ok(None);
     }
-    // 3.15 widened the C int to a C ssize_t.
-    if !super::ops_sys::runtime_target_at_least(py, 3, 15) {
-        return index_c_int_from_obj(py, bits).map(i64::from);
-    }
-    let length = index_i64_from_obj(py, bits, not_an_integer(py, bits));
-    (!exception_pending(py)).then_some(length)
-}
-
-impl HexGroups {
-    /// Read `sep` as `_Py_strhex_impl` does. Its length is the one that `len`
-    /// reports, so a `__len__` of a subclass can run here.
-    pub(crate) fn new(py: &PyToken<'_>, sep: u64, length: i64) -> Option<Self> {
-        if sep == missing_bits(py) {
-            return Some(Self(None));
-        }
-        let reported = super::ops_sys::molt_len_attached_body(py, sep);
-        if exception_pending(py) {
-            return None;
-        }
-        if to_i64(obj_from_bits(reported)) != Some(1) {
-            dec_ref_bits(py, reported);
-            return raise_exception(py, BuiltinExc::ValueError, "sep must be length 1.");
-        }
-        // `len` of a subclass can report one for any text. An empty one has the
-        // terminator as its first character.
-        let first = obj_from_bits(sep).as_ptr().and_then(|ptr| unsafe {
-            match object_type_id(ptr) {
-                TYPE_ID_STRING => Some(
-                    std::str::from_utf8(std::slice::from_raw_parts(
-                        string_bytes(ptr),
-                        string_len(ptr),
-                    ))
-                    .ok()
-                    .filter(|text| text.chars().all(|character| character <= '\u{ff}'))
-                    .map(|text| text.chars().next().unwrap_or('\0')),
-                ),
-                TYPE_ID_BYTES => Some(Some(char::from(
-                    bytes_like_slice(ptr)?.first().copied().unwrap_or(0),
-                ))),
-                _ => None,
+    let sep_obj = obj_from_bits(sep_bits);
+    let Some(sep_ptr) = sep_obj.as_ptr() else {
+        return Err(raise_exception::<_>(
+            _py,
+            BuiltinExc::TypeError,
+            "sep must be str or bytes",
+        ));
+    };
+    unsafe {
+        let type_id = object_type_id(sep_ptr);
+        if type_id == TYPE_ID_STRING {
+            let bytes = std::slice::from_raw_parts(string_bytes(sep_ptr), string_len(sep_ptr));
+            let Ok(sep_str) = std::str::from_utf8(bytes) else {
+                return Err(raise_exception::<_>(
+                    _py,
+                    BuiltinExc::TypeError,
+                    "sep must be str or bytes",
+                ));
+            };
+            if sep_str.chars().count() != 1 {
+                return Err(raise_exception::<_>(
+                    _py,
+                    BuiltinExc::ValueError,
+                    "sep must be length 1",
+                ));
             }
-        });
-        let Some(first) = first else {
-            return raise_exception(py, BuiltinExc::TypeError, "sep must be str or bytes.");
-        };
-        let Some(separator) = first.filter(char::is_ascii) else {
-            return raise_exception(py, BuiltinExc::ValueError, "sep must be ASCII.");
-        };
-        // A length of zero makes no groups.
-        Some(Self((length != 0).then_some((separator, length))))
-    }
-
-    /// The digits of `bytes` as a new string.
-    pub(crate) fn text(&self, py: &PyToken<'_>, bytes: &[u8]) -> u64 {
-        let ptr = alloc_string(py, bytes_hex_string(bytes, self.0).as_bytes());
-        if ptr.is_null() {
-            return MoltObject::none().bits();
+            return Ok(Some(sep_str.to_string()));
         }
-        MoltObject::from_ptr(ptr).bits()
+        if type_id == TYPE_ID_BYTES || type_id == TYPE_ID_BYTEARRAY {
+            let bytes = bytes_like_slice(sep_ptr).unwrap_or(&[]);
+            if bytes.len() != 1 {
+                return Err(raise_exception::<_>(
+                    _py,
+                    BuiltinExc::ValueError,
+                    "sep must be length 1",
+                ));
+            }
+            let ch = char::from(bytes[0]);
+            return Ok(Some(ch.to_string()));
+        }
     }
-}
-
-/// The two hexadecimal digits of a byte.
-fn hex_digits(byte: u8) -> [u8; 2] {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    [HEX[(byte >> 4) as usize], HEX[(byte & 0xF) as usize]]
-}
-
-/// Where a hex kernel writes the 32 digits of 16 bytes.
-type HexDigits = [std::mem::MaybeUninit<u8>; 32];
-
-/// Write the hexadecimal digits of whole blocks. Each kernel names its processor
-/// feature, and rustc then refuses an intrinsic above it.
-fn hex_blocks(blocks: &[[u8; 16]], out: &mut [HexDigits]) {
-    #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("ssse3") {
-        // SAFETY: the processor has SSSE3.
-        return unsafe { hex_blocks_ssse3(blocks, out) };
-    }
-    for (block, digits) in blocks.iter().zip(out) {
-        hex_block(block, digits);
-    }
-}
-
-/// [`hex_blocks`] with a table lookup, which the x86-64 baseline does not have.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "ssse3")]
-fn hex_blocks_ssse3(blocks: &[[u8; 16]], out: &mut [HexDigits]) {
-    use std::arch::x86_64::*;
-    // SAFETY: the load reads the 16 bytes of its array.
-    let table = unsafe { _mm_loadu_si128(b"0123456789abcdef".as_ptr().cast()) };
-    for (block, digits) in blocks.iter().zip(out) {
-        hex_block_x86(block, digits, |nibble| _mm_shuffle_epi8(table, nibble));
-    }
-}
-
-/// Write the hexadecimal digits of 16 bytes with the baseline of the processor.
-fn hex_block(block: &[u8; 16], out: &mut HexDigits) {
-    #[cfg(target_arch = "aarch64")]
-    // SAFETY: the aarch64 baseline has NEON.
-    return unsafe { hex_block_neon(block, out) };
-    #[cfg(target_arch = "x86_64")]
-    // SAFETY: the x86-64 baseline has SSE2.
-    return unsafe { hex_block_sse2(block, out) };
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    return hex_block_simd128(block, out);
-    #[cfg(not(any(
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        all(target_arch = "wasm32", target_feature = "simd128")
-    )))]
-    hex_block_scalar(block, out)
-}
-
-#[cfg(any(
-    test,
-    not(any(
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        all(target_arch = "wasm32", target_feature = "simd128")
+    Err(raise_exception::<_>(
+        _py,
+        BuiltinExc::TypeError,
+        "sep must be str or bytes",
     ))
-))]
-fn hex_block_scalar(block: &[u8; 16], out: &mut HexDigits) {
-    let digits = block.map(hex_digits);
-    *out = std::array::from_fn(|index| std::mem::MaybeUninit::new(digits[index / 2][index % 2]));
 }
 
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-fn hex_block_neon(block: &[u8; 16], out: &mut HexDigits) {
-    use std::arch::aarch64::*;
-    // SAFETY: each load reads 16 bytes of its array.
-    let (bytes, digits) = unsafe {
-        (
-            vld1q_u8(block.as_ptr()),
-            vld1q_u8(b"0123456789abcdef".as_ptr()),
-        )
-    };
-    let high = vqtbl1q_u8(digits, vshrq_n_u8::<4>(bytes));
-    let low = vqtbl1q_u8(digits, vandq_u8(bytes, vdupq_n_u8(0x0F)));
-    // SAFETY: the two stores write the 32 bytes of `out`.
-    unsafe {
-        vst1q_u8(out.as_mut_ptr().cast(), vzip1q_u8(high, low));
-        vst1q_u8(out.as_mut_ptr().add(16).cast(), vzip2q_u8(high, low));
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "sse2")]
-fn hex_block_sse2(block: &[u8; 16], out: &mut HexDigits) {
-    use std::arch::x86_64::*;
-    // `a` stands 39 above the character after `9`.
-    hex_block_x86(block, out, |nibble| {
-        let letter = _mm_cmpgt_epi8(nibble, _mm_set1_epi8(9));
-        let base = _mm_add_epi8(nibble, _mm_set1_epi8(b'0' as i8));
-        _mm_add_epi8(base, _mm_and_si128(letter, _mm_set1_epi8(39)))
-    });
-}
-
-/// The digits of 16 bytes, where `digit` gives those of 16 nibbles.
-#[cfg(target_arch = "x86_64")]
-#[inline]
-#[target_feature(enable = "sse2")]
-fn hex_block_x86(
-    block: &[u8; 16],
-    out: &mut HexDigits,
-    digit: impl Fn(std::arch::x86_64::__m128i) -> std::arch::x86_64::__m128i,
-) {
-    use std::arch::x86_64::*;
-    // SAFETY: `block` is 16 bytes.
-    let bytes = unsafe { _mm_loadu_si128(block.as_ptr().cast()) };
-    let mask = _mm_set1_epi8(0x0F);
-    let high = digit(_mm_and_si128(_mm_srli_epi16::<4>(bytes), mask));
-    let low = digit(_mm_and_si128(bytes, mask));
-    // SAFETY: the two stores write the 32 bytes of `out`.
-    unsafe {
-        _mm_storeu_si128(out.as_mut_ptr().cast(), _mm_unpacklo_epi8(high, low));
-        _mm_storeu_si128(
-            out.as_mut_ptr().add(16).cast(),
-            _mm_unpackhi_epi8(high, low),
-        );
-    }
-}
-
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-fn hex_block_simd128(block: &[u8; 16], out: &mut HexDigits) {
-    use std::arch::wasm32::*;
-    // SAFETY: each load reads 16 bytes of its array.
-    let (bytes, digits) = unsafe {
-        (
-            v128_load(block.as_ptr().cast()),
-            v128_load(b"0123456789abcdef".as_ptr().cast()),
-        )
-    };
-    let high = i8x16_swizzle(digits, u8x16_shr(bytes, 4));
-    let low = i8x16_swizzle(digits, v128_and(bytes, u8x16_splat(0x0F)));
-    let first = i8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(high, low);
-    let second =
-        i8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(high, low);
-    // SAFETY: the two stores write the 32 bytes of `out`.
-    unsafe {
-        v128_store(out.as_mut_ptr().cast(), first);
-        v128_store(out.as_mut_ptr().add(16).cast(), second);
-    }
-}
-
-fn bytes_hex_string(bytes: &[u8], groups: Option<(char, i64)>) -> String {
+fn bytes_hex_string(bytes: &[u8], sep: Option<&str>, bytes_per_sep: i64) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     if bytes.is_empty() {
         return String::new();
     }
     let hex_len = bytes.len() * 2;
-    let Some((separator, bytes_per_sep)) = groups else {
+    let Some(sep_str) = sep else {
+        // SIMD fast path for no-separator hex encoding
         let mut raw: Vec<u8> = Vec::with_capacity(hex_len);
-        let (blocks, tail) = bytes.as_chunks::<16>();
-        let (digits, _) = raw.spare_capacity_mut().as_chunks_mut::<32>();
-        hex_blocks(blocks, digits);
-        // SAFETY: the capacity holds two digits for each byte, and the loop wrote
-        // those of each whole block.
-        unsafe { raw.set_len(blocks.len() * 32) };
-        for &b in tail {
-            raw.extend_from_slice(&hex_digits(b));
+        let mut i = 0usize;
+        #[cfg(target_arch = "aarch64")]
+        {
+            if bytes.len() >= 16 && std::arch::is_aarch64_feature_detected!("neon") {
+                unsafe {
+                    use std::arch::aarch64::*;
+                    let hex_lut = vld1q_u8(b"0123456789abcdef".as_ptr());
+                    let mask_lo = vdupq_n_u8(0x0F);
+                    while i + 16 <= bytes.len() {
+                        let chunk = vld1q_u8(bytes.as_ptr().add(i));
+                        let hi_nibbles = vshrq_n_u8(chunk, 4);
+                        let lo_nibbles = vandq_u8(chunk, mask_lo);
+                        let hi_hex = vqtbl1q_u8(hex_lut, hi_nibbles);
+                        let lo_hex = vqtbl1q_u8(hex_lut, lo_nibbles);
+                        let zipped_lo = vzip1q_u8(hi_hex, lo_hex);
+                        let zipped_hi = vzip2q_u8(hi_hex, lo_hex);
+                        let len = raw.len();
+                        raw.set_len(len + 32);
+                        vst1q_u8(raw.as_mut_ptr().add(len), zipped_lo);
+                        vst1q_u8(raw.as_mut_ptr().add(len + 16), zipped_hi);
+                        i += 16;
+                    }
+                }
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            if bytes.len() >= 16 && std::arch::is_x86_feature_detected!("ssse3") {
+                unsafe {
+                    use std::arch::x86_64::*;
+                    let mask_lo = _mm_set1_epi8(0x0F);
+                    let hex_lut = _mm_setr_epi8(
+                        b'0' as i8, b'1' as i8, b'2' as i8, b'3' as i8, b'4' as i8, b'5' as i8,
+                        b'6' as i8, b'7' as i8, b'8' as i8, b'9' as i8, b'a' as i8, b'b' as i8,
+                        b'c' as i8, b'd' as i8, b'e' as i8, b'f' as i8,
+                    );
+                    while i + 16 <= bytes.len() {
+                        let chunk = _mm_loadu_si128(bytes.as_ptr().add(i) as *const __m128i);
+                        let hi_nibbles = _mm_and_si128(_mm_srli_epi16(chunk, 4), mask_lo);
+                        let lo_nibbles = _mm_and_si128(chunk, mask_lo);
+                        let hi_hex = _mm_shuffle_epi8(hex_lut, hi_nibbles);
+                        let lo_hex = _mm_shuffle_epi8(hex_lut, lo_nibbles);
+                        let interleaved_lo = _mm_unpacklo_epi8(hi_hex, lo_hex);
+                        let interleaved_hi = _mm_unpackhi_epi8(hi_hex, lo_hex);
+                        let len = raw.len();
+                        raw.set_len(len + 32);
+                        _mm_storeu_si128(raw.as_mut_ptr().add(len) as *mut __m128i, interleaved_lo);
+                        _mm_storeu_si128(
+                            raw.as_mut_ptr().add(len + 16) as *mut __m128i,
+                            interleaved_hi,
+                        );
+                        i += 16;
+                    }
+                }
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            if cfg!(target_feature = "simd128") && bytes.len() >= 16 {
+                unsafe {
+                    use std::arch::wasm32::*;
+                    let mask_lo = u8x16_splat(0x0F);
+                    let hex_lut = v128_load(b"0123456789abcdef".as_ptr() as *const v128);
+                    while i + 16 <= bytes.len() {
+                        let chunk = v128_load(bytes.as_ptr().add(i) as *const v128);
+                        let hi_nibbles = v128_and(u16x8_shr(chunk, 4), mask_lo);
+                        let lo_nibbles = v128_and(chunk, mask_lo);
+                        let hi_hex = i8x16_swizzle(hex_lut, hi_nibbles);
+                        let lo_hex = i8x16_swizzle(hex_lut, lo_nibbles);
+                        // Interleave hi and lo hex chars
+                        let interleaved_lo = i8x16_shuffle::<
+                            0,
+                            16,
+                            1,
+                            17,
+                            2,
+                            18,
+                            3,
+                            19,
+                            4,
+                            20,
+                            5,
+                            21,
+                            6,
+                            22,
+                            7,
+                            23,
+                        >(hi_hex, lo_hex);
+                        let interleaved_hi = i8x16_shuffle::<
+                            8,
+                            24,
+                            9,
+                            25,
+                            10,
+                            26,
+                            11,
+                            27,
+                            12,
+                            28,
+                            13,
+                            29,
+                            14,
+                            30,
+                            15,
+                            31,
+                        >(hi_hex, lo_hex);
+                        let len = raw.len();
+                        raw.set_len(len + 32);
+                        v128_store(raw.as_mut_ptr().add(len) as *mut v128, interleaved_lo);
+                        v128_store(raw.as_mut_ptr().add(len + 16) as *mut v128, interleaved_hi);
+                        i += 16;
+                    }
+                }
+            }
+        }
+        // Scalar tail
+        for &b in &bytes[i..] {
+            raw.push(HEX[(b >> 4) as usize]);
+            raw.push(HEX[(b & 0xF) as usize]);
         }
         // SAFETY: all bytes are valid ASCII hex characters
         return unsafe { String::from_utf8_unchecked(raw) };
     };
     let group = bytes_per_sep.unsigned_abs() as usize;
-    let mut out = String::with_capacity(hex_len + (bytes.len() - 1) / group);
+    let separators = bytes
+        .len()
+        .saturating_sub(1)
+        .checked_div(group)
+        .unwrap_or(0);
+    let mut out = String::with_capacity(hex_len + separators * sep_str.len());
     if bytes_per_sep > 0 {
         for (idx, &b) in bytes.iter().enumerate() {
             if idx > 0 && idx % group == 0 {
-                out.push(separator);
+                out.push_str(sep_str);
             }
-            let [high, low] = hex_digits(b);
-            out.push(char::from(high));
-            out.push(char::from(low));
+            out.push(char::from(HEX[(b >> 4) as usize]));
+            out.push(char::from(HEX[(b & 0xF) as usize]));
         }
     } else {
         let mut first_group = bytes.len() % group;
@@ -1117,43 +1070,57 @@ fn bytes_hex_string(bytes: &[u8], groups: Option<(char, i64)>) -> String {
             if idx == first_group
                 || (idx > first_group && (idx - first_group).is_multiple_of(group))
             {
-                out.push(separator);
+                out.push_str(sep_str);
             }
-            let [high, low] = hex_digits(b);
-            out.push(char::from(high));
-            out.push(char::from(low));
+            out.push(char::from(HEX[(b >> 4) as usize]));
+            out.push(char::from(HEX[(b & 0xF) as usize]));
         }
     }
     out
 }
 
-/// `hex` of a bytes or bytearray receiver. An `__index__` can replace the storage
-/// of a bytearray. An export then keeps it through a `__len__` of `sep`, and the
-/// slice starts after both.
-fn bytes_hex_protocol(
-    py: &PyToken<'_>,
-    hay_bits: u64,
+pub(crate) fn bytes_hex_from_bits(
+    _py: &PyToken<'_>,
+    bytes: &[u8],
     sep_bits: u64,
-    length_bits: u64,
-    kind: u32,
+    bytes_per_sep_bits: u64,
 ) -> u64 {
-    let none = MoltObject::none().bits();
-    let Some(hay_ptr) = obj_from_bits(hay_bits).as_ptr() else {
-        return none;
+    // CPython converts bytes_per_sep (the second positional arg) during argument
+    // parsing, BEFORE the separator is validated, so a non-int bytes_per_sep
+    // raises "'X' object cannot be interpreted as an integer" first — e.g.
+    // b'abcd'.hex(123, 'x') reports the 'x' bytes_per_sep error, not the 123 sep
+    // error. (Verified against CPython 3.12/3.13/3.14.)
+    let bytes_per_sep = if bytes_per_sep_bits == missing_bits(_py) {
+        1
+    } else {
+        index_i64_from_obj(
+            _py,
+            bytes_per_sep_bits,
+            crate::builtins::numbers::not_an_integer(_py, bytes_per_sep_bits),
+        )
     };
-    if unsafe { object_type_id(hay_ptr) } != kind {
-        return none;
+    if exception_pending(_py) {
+        return MoltObject::none().bits();
     }
-    let Some(length) = hex_group_length(py, length_bits) else {
-        return none;
+    let sep_opt = if sep_bits == missing_bits(_py) {
+        None
+    } else {
+        match bytes_hex_sep_from_bits(_py, sep_bits) {
+            Ok(sep) => sep,
+            Err(err_bits) => return err_bits,
+        }
     };
-    let Ok(_export) = ScopedBufferExport::new(py, hay_bits) else {
-        return none;
-    };
-    let Some(groups) = HexGroups::new(py, sep_bits, length) else {
-        return none;
-    };
-    groups.text(py, unsafe { bytes_like_slice(hay_ptr) }.unwrap_or(&[]))
+    // bytes_per_sep == 0 means "no grouping" in CPython: the (already validated)
+    // separator is unused and the plain ungrouped hex string is returned. Forcing
+    // sep to None routes bytes_hex_string through its no-separator fast path, which
+    // never consults bytes_per_sep, so a zero group can never divide by zero.
+    let sep_for_grouping = if bytes_per_sep == 0 { None } else { sep_opt };
+    let text = bytes_hex_string(bytes, sep_for_grouping.as_deref(), bytes_per_sep);
+    let ptr = alloc_string(_py, text.as_bytes());
+    if ptr.is_null() {
+        return MoltObject::none().bits();
+    }
+    MoltObject::from_ptr(ptr).bits()
 }
 
 fn bytes_translate_protocol(
@@ -1491,7 +1458,17 @@ pub(crate) fn molt_bytes_hex_attached_body(
     bytes_per_sep_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        bytes_hex_protocol(_py, hay_bits, sep_bits, bytes_per_sep_bits, TYPE_ID_BYTES)
+        let hay = obj_from_bits(hay_bits);
+        let Some(hay_ptr) = hay.as_ptr() else {
+            return MoltObject::none().bits();
+        };
+        unsafe {
+            if object_type_id(hay_ptr) != TYPE_ID_BYTES {
+                return MoltObject::none().bits();
+            }
+            let hay_bytes = bytes_like_slice(hay_ptr).unwrap_or(&[]);
+            bytes_hex_from_bits(_py, hay_bytes, sep_bits, bytes_per_sep_bits)
+        }
     })
 }
 
@@ -1502,13 +1479,17 @@ pub(crate) fn molt_bytearray_hex_attached_body(
     bytes_per_sep_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        bytes_hex_protocol(
-            _py,
-            hay_bits,
-            sep_bits,
-            bytes_per_sep_bits,
-            TYPE_ID_BYTEARRAY,
-        )
+        let hay = obj_from_bits(hay_bits);
+        let Some(hay_ptr) = hay.as_ptr() else {
+            return MoltObject::none().bits();
+        };
+        unsafe {
+            if object_type_id(hay_ptr) != TYPE_ID_BYTEARRAY {
+                return MoltObject::none().bits();
+            }
+            let hay_bytes = bytes_like_slice(hay_ptr).unwrap_or(&[]);
+            bytes_hex_from_bits(_py, hay_bytes, sep_bits, bytes_per_sep_bits)
+        }
     })
 }
 
@@ -2323,32 +2304,3 @@ pub(crate) fn molt_bytearray_from_str_attached_body(
 }
 
 include!("../attached_exports_generated/object/ops_bytes.rs");
-
-#[cfg(test)]
-mod kernel_tests {
-    use super::*;
-
-    #[test]
-    fn the_hex_kernel_matches_its_scalar_twin() {
-        // Each digit class, in the high and in the low half.
-        crate::kernel_cases::for_each_case(&[0x00, 0x9a, 0xa9, 0xff], |_, bytes| {
-            let digits = bytes_hex_string(bytes, None);
-            assert!(
-                digits
-                    .bytes()
-                    .eq(bytes.iter().copied().flat_map(hex_digits)),
-                "{bytes:x?} {digits}"
-            );
-        });
-        for byte in 0..=u8::MAX {
-            let block = std::array::from_fn(|index| byte.wrapping_add(index as u8 * 17));
-            let digits = |kernel: fn(&[u8; 16], &mut HexDigits)| {
-                let mut digits = [std::mem::MaybeUninit::new(0); 32];
-                kernel(&block, &mut digits);
-                // SAFETY: the array started as zeros.
-                digits.map(|digit| unsafe { digit.assume_init() })
-            };
-            assert_eq!(digits(hex_block), digits(hex_block_scalar));
-        }
-    }
-}

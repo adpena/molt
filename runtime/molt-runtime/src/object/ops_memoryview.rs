@@ -1,12 +1,11 @@
 //! Memoryview and buffer operations.
 
 use super::ops::{eq_bool_from_bits, is_truthy};
-use super::ops_bytes::{HexGroups, hex_group_length};
+use super::ops_bytes::bytes_hex_from_bits;
 use crate::BuiltinExc;
 use crate::TypeNameForm;
 use crate::builtins::compatibility_error::CompatibilityError;
 use crate::builtins::type_names::object_type_name;
-use crate::object::buffer_exports::ScopedBufferExport;
 use crate::object::memoryview::{
     memoryview_adjust_format, memoryview_checked_nbytes, memoryview_prepare_iter,
     memoryview_read_item_at,
@@ -808,20 +807,14 @@ pub(crate) fn molt_memoryview_hex_attached_body(
                     "hex expects a memoryview",
                 );
             }
-            let Some(length) = hex_group_length(_py, bytes_per_sep_bits) else {
-                return MoltObject::none().bits();
+            if memoryview_released(ptr) {
+                return raise_released_memoryview(_py);
+            }
+            let out = match memoryview_collect_bytes(ptr) {
+                Some(out) => out,
+                None => return MoltObject::none().bits(),
             };
-            // The export keeps the view and its storage through a `__len__` of `sep`.
-            let Ok(_export) = ScopedBufferExport::new(_py, bits) else {
-                return MoltObject::none().bits();
-            };
-            let Some(groups) = HexGroups::new(_py, sep_bits, length) else {
-                return MoltObject::none().bits();
-            };
-            let Some(out) = memoryview_collect_bytes(ptr) else {
-                return MoltObject::none().bits();
-            };
-            groups.text(_py, &out)
+            bytes_hex_from_bits(_py, out.as_slice(), sep_bits, bytes_per_sep_bits)
         }
     })
 }
