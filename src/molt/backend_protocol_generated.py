@@ -316,8 +316,8 @@ type ProgramResolutionRefusalKind = Literal[
     "module_not_found_error",
 ]
 
-# A provider candidate observed by the resolver. An unlisted directory precludes reuse.
-type ProgramLookupKind = Literal["absent", "file", "directory", "unlisted"]
+# A provider candidate observed by the resolver.
+type ProgramLookupKind = Literal["absent", "file", "directory"]
 
 
 class SyntaxFactsSource(

@@ -2,8 +2,8 @@
 //!
 //! Each answer has three values. "The host does not say" is never "nothing is
 //! there": a build that cannot read a directory cannot know the program.
-//! `clippy.toml` of `molt-backend` and of `molt-build-record` refuses each other
-//! way to ask.
+//! `clippy.toml` of `molt-backend`, of `molt-build-record` and of `molt-discovery`
+//! refuses each other way to ask.
 
 use std::ffi::OsString;
 use std::fmt;

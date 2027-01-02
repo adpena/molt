@@ -5,6 +5,8 @@
 //! `<key> <encoded result>` (encoding shared with
 //! `tests/test_molt_discovery_facts.py`).
 
+#![allow(clippy::disallowed_methods)] // A probe of a developer. No build runs it.
+
 use std::io::{self, BufRead, Write};
 
 use molt_discovery::facts::result::{ResultId, Results};
