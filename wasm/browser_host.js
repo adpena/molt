@@ -7,7 +7,7 @@ import {
   WEBGPU_DISPATCH_HOST_IMPORT,
 } from './browser_target_features.js';
 import { createBrowserGpuHost } from './browser_gpu_dispatch.js';
-import { EXPLICIT_CAPABILITY_TIER } from './host_capabilities_generated.js';
+import { DEFAULT_CAPABILITY_TIER } from './host_capabilities_generated.js';
 import './synthetic_errno_generated.js';
 import './socket_abi_generated.js';
 import './wasi_errno_generated.js';
@@ -2719,7 +2719,7 @@ const buildWasiStub = (state, logFn, options = {}) => {
     typeof process.env.MOLT_CAPABILITY_TIER === 'string' &&
     process.env.MOLT_CAPABILITY_TIER
       ? process.env.MOLT_CAPABILITY_TIER
-      : EXPLICIT_CAPABILITY_TIER;
+      : DEFAULT_CAPABILITY_TIER;
   wasiEnvMap.set('MOLT_CAPABILITY_TIER', capabilityTier);
   if (options.env && typeof options.env === 'object') {
     for (const [key, value] of Object.entries(options.env)) {

@@ -1620,14 +1620,15 @@ _REGISTRY_JSON = r"""{
     },
     {
       "audience": "user",
-      "default": "none",
+      "default": "base",
       "kind": "enum",
       "name": "MOLT_CAPABILITY_TIER",
       "output_neutral": false,
       "owner": "src/molt/capability_manifest.py",
-      "summary": "Built-in capability tier whose grants seed the program's capability set, compared after trim and casefold; an unknown tier grants nothing, full is the tier --trusted selects, default none. Runtime initialization freezes the selected grants and target before Ready; isolates inherit them and public queries cannot reseed them.",
+      "summary": "Built-in capability tier whose grants seed the program's capability set, compared after trim and casefold; an unknown tier grants nothing, full is the tier --trusted selects, none grants nothing, default base (the clock and random bytes). Runtime initialization freezes the selected grants and target before Ready; isolates inherit them and public queries cannot reseed them.",
       "values": [
         "none",
+        "base",
         "safe",
         "standard",
         "full"

@@ -628,7 +628,7 @@ SUPPORTED_EXECUTION_TARGETS: Final = (
 SUPPORTED_TARGET_PLATFORMS: Final = ("linux", "macos", "wasi", "windows")
 SUPPORTED_TARGET_ARCHITECTURES: Final = ("aarch64", "wasm32", "x86_64")
 SUPPORTED_TARGET_PYTHON_VERSIONS: Final = ("3.12", "3.13", "3.14", "3.15")
-DEFAULT_CAPABILITY_TIER: Final = "none"
+DEFAULT_CAPABILITY_TIER: Final = "base"
 EXPLICIT_CAPABILITY_TIER: Final = "none"
 MAXIMUM_BUILTIN_CAPABILITY_TIER: Final = "full"
 CAPABILITY_PROFILES: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
@@ -661,7 +661,10 @@ CAPABILITY_PROFILES: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
 CAPABILITY_TIERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
     {
         "none": (),
+        "base": ("random", "time.wall"),
         "safe": (
+            "random",
+            "time.wall",
             "env.read",
             "env.len",
             "env.snapshot",
@@ -686,9 +689,10 @@ CAPABILITY_TIERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
             "os.listdir",
             "os.scandir",
             "os.walk",
-            "time.wall",
         ),
         "standard": (
+            "random",
+            "time.wall",
             "env.read",
             "env.len",
             "env.snapshot",
@@ -713,7 +717,6 @@ CAPABILITY_TIERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
             "os.listdir",
             "os.scandir",
             "os.walk",
-            "time.wall",
             "env.write",
             "env.clear",
             "fs.write",
@@ -747,6 +750,8 @@ CAPABILITY_TIERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
             "thread.shared",
         ),
         "full": (
+            "random",
+            "time.wall",
             "env.read",
             "env.len",
             "env.snapshot",
@@ -771,7 +776,6 @@ CAPABILITY_TIERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
             "os.listdir",
             "os.scandir",
             "os.walk",
-            "time.wall",
             "env.write",
             "env.clear",
             "fs.write",
@@ -822,7 +826,6 @@ CAPABILITY_TIERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
             "process.spawn",
             "gui.window",
             "module.extension.exec",
-            "random",
             "os.kill",
             "os.waitpid",
             "os.sendfile",

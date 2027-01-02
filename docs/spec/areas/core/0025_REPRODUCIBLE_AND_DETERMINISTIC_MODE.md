@@ -150,7 +150,7 @@ and the late-TIR digests.
 ### 3.1 Time
 - In deterministic mode, `time.time()` and `time.monotonic()` return a
   deterministic clock anchored to process start.
-- Wall-clock access requires explicit capability grants.
+- Each program can read the wall clock. A policy that denies `time.wall` stops it.
 
 ### 3.2 Randomness
 - `random` and any internal RNG must use a fixed seed by default.
@@ -173,8 +173,10 @@ and the late-TIR digests.
 - Environment: `MOLT_DETERMINISTIC=1`
 
 ### 4.2 Capability Gates
-- `time.wall`: allow wall-clock access.
-- `rand.nondeterministic`: allow nondeterministic RNG.
+- `time.wall`: wall-clock access.
+- `random`: nondeterministic random bytes.
+
+Both are in the base of each program, and a policy can deny each one.
 
 ### 4.3 WASM Runtime Determinism
 

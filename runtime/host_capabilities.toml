@@ -4,7 +4,7 @@
 # universe.
 
 schema_version = 1
-default_tier = "none"
+default_tier = "base"
 explicit_policy_tier = "none"
 maximum_builtin_tier = "full"
 
@@ -60,14 +60,22 @@ grants = ["random"]
 
 [[tier]]
 name = "none"
-description = "No ambient host permission; explicit grants only."
+description = "Nothing. A resolved policy uses it, since its list of grants is complete."
 inherits = []
 grants = []
+
+# The clock and random bytes read no data of the user and change nothing on the
+# host. `import logging` needs the clock. A policy can deny each of them.
+[[tier]]
+name = "base"
+description = "What each program starts from: the clock and random bytes."
+inherits = ["none"]
+grants = ["random", "time.wall"]
 
 [[tier]]
 name = "safe"
 description = "Read-only development host surface."
-inherits = ["none"]
+inherits = ["base"]
 grants = [
   "env.read",
   "env.len",
@@ -93,7 +101,6 @@ grants = [
   "os.listdir",
   "os.scandir",
   "os.walk",
-  "time.wall",
 ]
 
 [[tier]]
@@ -158,7 +165,6 @@ grants = [
   "process.spawn",
   "gui.window",
   "module.extension.exec",
-  "random",
   "os.kill",
   "os.waitpid",
   "os.sendfile",

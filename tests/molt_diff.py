@@ -47,7 +47,7 @@ if str(_SRC_ROOT) not in sys.path:
 
 from tools.batch_compile_client import BatchCompileServerClient  # noqa: E402  (must follow the sys.path self-bootstrap above)
 from molt._host_capabilities_generated import (  # noqa: E402
-    EXPLICIT_CAPABILITY_TIER,
+    DEFAULT_CAPABILITY_TIER,
 )
 from tools import (  # noqa: E402  (must follow the sys.path self-bootstrap above)
     benchmark_applications,
@@ -1137,9 +1137,9 @@ def _item_environment(
 ) -> tuple[dict[str, str], dict[str, str]]:
     """One program's environment, and the part that its file declares."""
     env = os.environ.copy()
-    # Diff runs start at the explicit tier; a test that needs capabilities
+    # Diff runs start where each program starts; a test that needs capabilities
     # declares them in its metadata, so local runs match CI.
-    env["MOLT_CAPABILITY_TIER"] = EXPLICIT_CAPABILITY_TIER
+    env["MOLT_CAPABILITY_TIER"] = DEFAULT_CAPABILITY_TIER
     # The same import path as the CPython oracle: `src`, unless the test's
     # MOLT_ENV names its own.
     env["PYTHONPATH"] = "src"

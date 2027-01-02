@@ -112,7 +112,7 @@ def test_absent_effect_policy_stays_unconstrained_across_manifest_and_cli(
     assert spec.policy is not None and spec.policy.effects is None
     assert allowed_effects_for_package(manifest, None) is None
     assert manifest.to_env_vars() == {
-        "MOLT_CAPABILITIES": "",
+        "MOLT_CAPABILITIES": "random,time.wall",
         "MOLT_CAPABILITY_TIER": EXPLICIT_CAPABILITY_TIER,
         "MOLT_CAPABILITY_POLICY_DIGEST": manifest.resolved_policy_digest(),
     }
@@ -215,8 +215,25 @@ def test_run_cli_and_manifest_grants_form_one_explicit_runtime_policy(
     )
     assert error is None
     assert env["MOLT_CAPABILITY_TIER"] == EXPLICIT_CAPABILITY_TIER
-    expected = sorted({"fs.read", *CAPABILITY_PROFILES["net"]})
+    expected = sorted({"fs.read", "random", "time.wall", *CAPABILITY_PROFILES["net"]})
     assert env["MOLT_CAPABILITIES"] == ",".join(expected)
+
+
+@pytest.mark.parametrize("tier", ["base", "safe", "standard"])
+def test_no_tier_returns_a_denied_capability(tier: str) -> None:
+    """The runtime adds the grants of the tier to the list, so the list of a
+    resolved policy goes with the empty tier, also after a second resolution."""
+    from molt.capability_manifest import resolve_runtime_policy_from_env
+
+    policy = CapabilityManifest(deny=["time.wall"])
+    env = policy.to_env_vars(tier=tier)
+    again = resolve_runtime_policy_from_env(env).to_env_vars()
+    for sent in (env, again):
+        grants = capabilities_for_tier(sent["MOLT_CAPABILITY_TIER"])
+        assert grants is not None
+        seen = {*grants, *sent["MOLT_CAPABILITIES"].split(",")}
+        assert "time.wall" not in seen
+        assert "random" in seen
 
 
 def test_trusted_tier_composes_with_explicit_grants_and_policy_overrides() -> None:

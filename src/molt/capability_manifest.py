@@ -39,6 +39,7 @@ from molt.capability_policy import (
 from molt._host_capabilities_generated import (
     DEFAULT_CAPABILITY_TIER,
     EXPLICIT_CAPABILITY_TIER,
+    MAXIMUM_BUILTIN_CAPABILITY_TIER,
     capabilities_for_tier,
 )
 
@@ -292,7 +293,7 @@ class CapabilityManifest(CapabilityPolicy):
         self,
         policy: CapabilityPolicy | None = None,
         *,
-        tier: str = EXPLICIT_CAPABILITY_TIER,
+        tier: str = DEFAULT_CAPABILITY_TIER,
     ) -> ResolvedRuntimePolicy:
         """Resolve the complete manifest envelope into immutable runtime state."""
 
@@ -300,6 +301,10 @@ class CapabilityManifest(CapabilityPolicy):
         tier_grants = capabilities_for_tier(tier)
         if tier_grants is None:
             raise ManifestError(f"unknown capability tier {tier!r}")
+        # The list below is complete. Another tier beside it would return to the
+        # program what the policy denies. The maximum tier also marks trust.
+        if tier != MAXIMUM_BUILTIN_CAPABILITY_TIER:
+            tier = EXPLICIT_CAPABILITY_TIER
         selected_policy = self if policy is None else policy
         combined_policy = merge_capability_policies(
             CapabilityPolicy(allow=list(tier_grants)), selected_policy
@@ -353,7 +358,7 @@ class CapabilityManifest(CapabilityPolicy):
         self,
         policy: CapabilityPolicy | None = None,
         *,
-        tier: str = EXPLICIT_CAPABILITY_TIER,
+        tier: str = DEFAULT_CAPABILITY_TIER,
     ) -> dict[str, object]:
         """Freeze every execution-relevant policy field into one projection."""
 
@@ -363,7 +368,7 @@ class CapabilityManifest(CapabilityPolicy):
         self,
         policy: CapabilityPolicy | None = None,
         *,
-        tier: str = EXPLICIT_CAPABILITY_TIER,
+        tier: str = DEFAULT_CAPABILITY_TIER,
     ) -> str:
         return self.resolve(policy, tier=tier).digest()
 
@@ -371,7 +376,7 @@ class CapabilityManifest(CapabilityPolicy):
         self,
         policy: CapabilityPolicy | None = None,
         *,
-        tier: str = EXPLICIT_CAPABILITY_TIER,
+        tier: str = DEFAULT_CAPABILITY_TIER,
     ) -> dict[str, str]:
         """Convert manifest to environment variables for runtime propagation."""
         return self.resolve(policy, tier=tier).to_env_vars()

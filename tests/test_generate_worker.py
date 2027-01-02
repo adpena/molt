@@ -1328,7 +1328,7 @@ def test_generated_worker_delivers_manifest_policy_through_real_wasi(
     expected = {
         "FIXTURE_TOKEN": "{{WASM_FILENAME}} __MOLT_SHARED_TABLE_BASE__",
         "FIXTURE_UNICODE": "héllo=世界",
-        "MOLT_CAPABILITIES": grant,
+        "MOLT_CAPABILITIES": ",".join(filter(None, [grant, "random", "time.wall"])),
         "MOLT_CAPABILITY_POLICY_DIGEST": policy.digest(),
         "MOLT_CAPABILITY_TIER": "none",
         "MOLT_EXECUTION_TARGET": "cloudflare",

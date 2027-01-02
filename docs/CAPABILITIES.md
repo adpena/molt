@@ -11,7 +11,7 @@ The capability stack has one owner at each layer:
 
 | Layer | Authority | Responsibility |
 | --- | --- | --- |
-| Built-in grant families | `runtime/host_capabilities.toml` | CLI profiles, runtime tiers, inheritance, and the ambientless explicit-policy tier |
+| Built-in grant families | `runtime/host_capabilities.toml` | CLI profiles, runtime tiers, inheritance, and the base that each program starts from |
 | Generated projections | `src/molt/_host_capabilities_generated.py`, Rust runtime projection, browser projection | Byte-exact Python/native/WASM consumers; never edited by hand |
 | Policy algebra and CLI input | `src/molt/capability_policy.py` | Profiles, token syntax, inline/list/file loading, allow/deny resolution, and per-package intersection |
 | Manifest envelope | `src/molt/capability_manifest.py` | Strict versioned TOML/JSON/YAML loading, integrity digest, resources, I/O, and audit policy |
@@ -29,7 +29,10 @@ permissions and cannot grant I/O; the two algebras stay deliberately distinct.
 ## The Principle
 
 Sandboxed and manifest-custodied artifacts are default-deny: a host operation is
-available only when the host grants its exact capability. A grant must be:
+available only when the host grants its exact capability. Two capabilities are in
+the base of each program: `time.wall` (the clock) and `random` (random bytes).
+They read no data of the user and change nothing on the host. A policy can deny
+them. Each other grant must be:
 
 1. **Declared** through the capability policy (`molt.toml`, a capability
    manifest, or CLI input).
@@ -37,12 +40,13 @@ available only when the host grants its exact capability. A grant must be:
 3. **Enforced** at the native/WASM host boundary.
 
 The runtime's `safe`, `standard`, and `full` tiers are explicit convenience
-grant sets, not extra policy models. `molt build` and `molt run` both default to
-the generated ambientless `none` tier; host authority exists only when a tier,
-capability list, or capability manifest grants it. Explicit capabilities are
-resolved from that same ambientless base before `deny` is applied, so a
-convenience tier cannot reintroduce denied authority. Browser hosts follow the
-same rule unless the embedding host explicitly supplies a tier.
+grant sets, not extra policy models. `molt build` and `molt run` both start from
+the generated `base` tier. Files, network, environment variables, processes and
+each other host operation need a tier, a capability list, or a capability
+manifest that grants them. The grants of a list or a manifest join the base
+before `deny` is applied. The program then receives the complete list with the
+empty `none` tier, so no tier can return what the policy denied. Browser hosts
+follow the same rule unless the embedding host explicitly supplies a tier.
 
 This follows the useful boundary in
 [Monty's security model](https://github.com/pydantic/monty/blob/main/docs/security.md):
@@ -209,7 +213,7 @@ not evidence of a guest memory, time or recursion limit.
 - **Native**: `molt-runtime` resolves the generated tier plus explicit grants and
   checks them at OS/runtime boundaries.
 - **WASM**: the same generated tier identity and grants enter through the host
-  environment; browser hosts default to the ambientless tier. Target support
+  environment; browser hosts default to the base tier. Target support
   and host-import admission remain separate from permission grants.
 
 ## Security & Verified Binaries

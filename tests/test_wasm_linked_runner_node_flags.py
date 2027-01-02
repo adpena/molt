@@ -255,7 +255,7 @@ def test_wasm_test_process_explicit_empty_env_does_not_adopt_ambient_grants(
         ["node", "runner.js"], role="guest-host", cwd=tmp_path, env=explicit
     )
     assert explicit == {}
-    assert observed[0]["MOLT_CAPABILITIES"] == ""
+    assert observed[0]["MOLT_CAPABILITIES"] == "random,time.wall"
     assert observed[0]["MOLT_CAPABILITY_TIER"] == "none"
     assert "AMBIENT_ONLY_SENTINEL" not in observed[0]
 
