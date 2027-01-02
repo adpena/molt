@@ -932,7 +932,7 @@ impl FilesystemSearch<'_> {
         let owner = *owner;
         let directory = self.path_kind(path, check, owner)? == ProviderPathKind::Directory;
         if directory {
-            if let Some(file) = self.extension(path, "__init__", owner)? {
+            if let Some(file) = self.extension(path, "__init__", ProviderCheck::Metadata, owner)? {
                 return Ok(FilesystemProvider::Extension(file));
             }
             let package = path.join("__init__.py");
@@ -945,7 +945,7 @@ impl FilesystemSearch<'_> {
             }
         }
         if let Some((parent, name)) = path.parent().zip(path.file_name().and_then(OsStr::to_str))
-            && let Some(file) = self.extension(parent, name, owner)?
+            && let Some(file) = self.extension(parent, name, ProviderCheck::Entry, owner)?
         {
             return Ok(FilesystemProvider::Extension(file));
         }
@@ -971,11 +971,12 @@ impl FilesystemSearch<'_> {
         &self,
         directory: &Path,
         name: &str,
+        check: ProviderCheck,
         owner: RootOwner,
     ) -> Result<Option<PathBuf>, LookupError> {
         for suffix in self.suffixes {
             let file = directory.join(format!("{name}{suffix}"));
-            if self.path_kind(&file, ProviderCheck::Entry, owner)? == ProviderPathKind::File {
+            if self.path_kind(&file, check, owner)? == ProviderPathKind::File {
                 return Ok(Some(file));
             }
         }
@@ -1537,6 +1538,44 @@ mod tests {
                 Err(LookupError::Unread { owner: of, .. }) if of == owner
             ));
         }
+    }
+
+    /// CPython asks for each initializer by its path, so it imports a package that
+    /// it may enter and not list. Only a child of the package needs the list.
+    #[cfg(unix)]
+    #[test]
+    fn a_package_that_the_host_does_not_list_has_its_initializer() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let mut plan = SearchPlan::of_program([cwd.clone()]);
+        plan.find_extensions(vec![".abi3.so".into(), ".so".into()]);
+        let _entered =
+            [("source", "__init__.py"), ("compiled", "__init__.so")].map(|(name, file)| {
+                let package = Closed::new(cwd.join(name));
+                package.give(0o700).unwrap();
+                fs::write(package.0.join(file), "").unwrap();
+                package.give(0o311).unwrap();
+                assert!(fs::read_dir(&package.0).is_err(), "this user is root");
+                package
+            });
+        let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
+        let search = resolver.search_plan(&plan);
+        assert_eq!(
+            search.resolve("source").unwrap(),
+            FilesystemProvider::Source {
+                file: cwd.join("source/__init__.py"),
+                is_package: true,
+                owner: RootOwner::Program,
+            },
+        );
+        assert_eq!(
+            search.resolve("compiled").unwrap(),
+            FilesystemProvider::Extension(cwd.join("compiled/__init__.so")),
+        );
+        assert!(matches!(
+            search.resolve("source.child"),
+            Err(LookupError::Unread { fault, .. }) if fault.path() == cwd.join("source")
+        ));
     }
 
     #[test]

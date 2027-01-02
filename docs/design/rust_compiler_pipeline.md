@@ -1992,7 +1992,7 @@ A build ends with 0 when it made its files, with 1 when it refuses the program, 
 
 - Only the content of a program that the build read gives 1. A capabilities file of wrong content is one, also when it nests deeper than the recursion limit of its reader.
 - The request, the toolchain, the host and the compiler give 2. A path that is not there is a part of the request.
-- CPython's finder treats a directory that it cannot list as absent at run time. A build that cannot read a directory cannot know the program, so it faults.
+- CPython's finder treats a directory that it cannot list as absent at run time. A build that cannot read a directory cannot know the program, so it faults. The search asks for the initializer of a package by its path, as CPython does, so a package that it may enter and not list still builds.
 - One module asks the host about a path (`molt_source_capture::host`). Its answer is *present*, *absent* or *fault*, and nothing makes one of the last two from the other. Clippy refuses every other way to ask in the builder and in discovery.
 - Ruff's file database reads through the same module (`MoltSystem`). Ruff takes a refused path as an absent one, so `MoltSystem` keeps each fault, and the search asks for it before it takes the answer. A database with a fault does not serve the next request.
 - `Ended::status` is the one function that has the numbers. `--build` and `--library` both use it.
