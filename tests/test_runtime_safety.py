@@ -188,45 +188,69 @@ def test_miri_tmp_root_defaults_to_scratch_outside_the_checkout(
     assert not miri.is_relative_to(runtime_safety.ROOT.resolve())
 
 
-def test_run_miri_preserves_explicit_tmpdir(monkeypatch, tmp_path: Path) -> None:
-    captured: dict[str, object] = {}
+def _fake_miri(monkeypatch, canary_report: str | None) -> list[tuple[list, dict]]:
+    """Replace the Cargo run; ``None`` is a canary that Miri accepts."""
+    calls: list[tuple[list, dict]] = []
 
-    def fake_run(cmd, env=None, cwd=None, log_path=None):
-        captured["cmd"] = cmd
-        captured["env"] = env
-        captured["cwd"] = cwd
-        captured["log_path"] = log_path
+    def fake_run(cmd, *, env, capture=False, log_path=None):
+        calls.append((cmd, env))
+        if runtime_safety.MIRI_CANARY in cmd and canary_report is not None:
+            raise subprocess.CalledProcessError(1, cmd, "", canary_report)
 
-    monkeypatch.setenv("TMPDIR", str(tmp_path / "explicit-tmp"))
     monkeypatch.setattr(runtime_safety, "_run", fake_run)
+    return calls
 
-    runtime_safety.run_miri(None)
 
-    assert captured["env"]["TMPDIR"] == str(tmp_path / "explicit-tmp")
-    assert captured["cmd"][:3] == [
-        "cargo",
-        f"+{runtime_safety.RUST_NIGHTLY}",
-        "miri",
-    ]
+def test_run_miri_is_strict_and_preserves_explicit_tmpdir(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "explicit-tmp"))
+    monkeypatch.setenv("MIRIFLAGS", "-Zmiri-permissive-provenance")
+    calls = _fake_miri(monkeypatch, runtime_safety.MIRI_STRICT_REPORT)
+
+    runtime_safety.run_miri(["molt-scalar", "molt-codegen-abi"], None)
+
+    assert len(calls) == 2
+    cmd = calls[-1][0]
+    assert cmd[:3] == ["cargo", f"+{runtime_safety.RUST_NIGHTLY}", "miri"]
+    assert cmd[-2:] == ["--package=molt-scalar", "--package=molt-codegen-abi"]
+    for _cmd, env in calls:
+        assert env["TMPDIR"] == str(tmp_path / "explicit-tmp")
+        assert env["MIRIFLAGS"].split()[0] == "-Zmiri-strict-provenance"
+        assert "permissive" not in env["MIRIFLAGS"]
+
+
+@pytest.mark.parametrize(
+    ("canary_report", "refusal"),
+    [
+        (None, "strict provenance is off"),
+        ("error: could not compile", "without the strict report"),
+    ],
+)
+def test_run_miri_refuses_a_canary_that_proves_nothing(
+    monkeypatch, tmp_path: Path, canary_report: str | None, refusal: str
+) -> None:
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    calls = _fake_miri(monkeypatch, canary_report)
+
+    with pytest.raises(SystemExit, match=refusal):
+        runtime_safety.run_miri(["molt-scalar"], None)
+
+    assert len(calls) == 1, "no crate runs after a canary that proves nothing"
 
 
 @pytest.mark.usefixtures("developer_host_context")
 def test_run_miri_defaults_to_canonical_tmp_root(monkeypatch, tmp_path) -> None:
-    captured: dict[str, object] = {}
     checkout = tmp_path / "molt-src"
     checkout.mkdir()
     monkeypatch.setattr(runtime_safety, "ROOT", checkout)
-
-    def fake_run(cmd, env=None, cwd=None, log_path=None):
-        captured["env"] = env
-
     for key in ("MOLT_DIFF_TMPDIR", "TMPDIR", "MOLT_EXT_ROOT"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(runtime_safety, "_run", fake_run)
+    calls = _fake_miri(monkeypatch, runtime_safety.MIRI_STRICT_REPORT)
 
-    runtime_safety.run_miri(None)
+    runtime_safety.run_miri(["molt-scalar"], None)
 
-    miri = Path(captured["env"]["TMPDIR"])
+    miri = Path(calls[-1][1]["TMPDIR"])
     # The process environment, as run_miri sees it; under CI it names the
     # ephemeral custody root, which places scratch.
     assert miri == runtime_safety._miri_tmp_root(dict(os.environ))

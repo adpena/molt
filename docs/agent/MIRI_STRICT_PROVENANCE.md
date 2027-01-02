@@ -1,8 +1,8 @@
 # Miri with strict provenance (HF-1649)
 
 Status: the integrator accepted the object word on 2027-01-01. Its first slice, step 2
-below, has not started. The cell is the command `rust.miri.strict-provenance` in
-`tools/proof_plan.toml`.
+below, has not started. The cell is the family `miri_strict` in `tools/proof_plan.toml`:
+`rust.miri.strict-provenance`, and `rust.miri.strict-provenance.codegen-abi` for one crate.
 
 The audit of 2026-07-10 called strict provenance inexpressible for Molt, because
 an address that comes from C has no Rust pointer behind it. That is wrong. A C
@@ -138,8 +138,9 @@ list: a crate is in the cell or out of it.
 - `molt-runtime-core`: one test starts a process, and one meets the cast above.
 - `molt-lang-obj-model`: the four failures above.
 
-`molt-scalar` is in the cell with no test, so it proves nothing yet. The first 11 crates take
-about 440 s, of which `molt-codegen-abi` takes 425 s.
+`molt-scalar` is in the cell with no test, so it proves nothing yet. `molt-codegen-abi` takes
+425 s, so it has a command of its own. `molt-text-storage` takes 83 s and the other ten
+about 15 s.
 
 The weekly hosted job still runs `molt-lang-obj-model` permissive. Delete that job when
 step 2 lands.
