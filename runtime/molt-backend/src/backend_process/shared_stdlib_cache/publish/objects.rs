@@ -5,8 +5,8 @@
 //! there is no mixed object/sidecar generation.
 
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
+use molt_source_capture::host::{self, Host};
 use std::ffi::OsString;
-use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -136,7 +136,7 @@ struct ExecutableStamp {
 
 impl ExecutableStamp {
     fn of(path: &Path) -> io::Result<Self> {
-        let metadata = std::fs::metadata(path)?;
+        let metadata = host::metadata(path).required(path)?;
         Ok(Self {
             len: metadata.len(),
             modified: metadata.modified().ok(),
@@ -485,10 +485,8 @@ impl NativeObjectCache {
     ) -> io::Result<Option<(MappedObject, NativeWorkerOrigin)>> {
         let path = self.path(key);
         with_shared_stdlib_cache_publish_lock(&path, || {
-            let file = match File::open(&path) {
-                Ok(file) => file,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-                Err(error) => return Err(error),
+            let Some(file) = host::open(&path).found()? else {
+                return Ok(None);
             };
             let bytes = unsafe { memmap2::MmapOptions::new().map(&file) }?;
             // Older envelopes have no emission origin. They are unadmitted
@@ -522,8 +520,8 @@ impl NativeObjectCache {
         }
         let path = self.path(key);
         with_shared_stdlib_cache_publish_lock(&path, || {
-            match File::open(&path) {
-                Ok(existing) => {
+            match host::open(&path) {
+                Host::Present(existing) => {
                     let bytes = unsafe { memmap2::MmapOptions::new().map(&existing) }?;
                     if bytes.starts_with(MAGIC) {
                         let (offset, winner) = admitted_object(&bytes, key)?;
@@ -574,8 +572,8 @@ impl NativeObjectCache {
                     // Unsupported old envelopes are replaced only under this
                     // publication lock, after the complete new origin is bound.
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+                Host::Absent => {}
+                Host::Fault(fault) => return Err(fault.into()),
             }
             molt_artifact_publish::write_atomically(&path, |writer| {
                 writer.write_all(MAGIC)?;

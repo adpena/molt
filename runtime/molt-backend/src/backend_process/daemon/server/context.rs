@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use molt_source_capture::host::{self, Host};
+
 use super::super::super::config::BACKEND_DAEMON_PROTOCOL_VERSION;
 use super::super::cache::{DaemonCache, DaemonStats};
 use crate::backend_process::protocol::DaemonHealthResponse;
@@ -150,7 +152,7 @@ pub(crate) struct Retirement {
 impl Retirement {
     /// Call right after binding ``socket_path``.
     pub(crate) fn new(socket_path: PathBuf, wake: UnixStream) -> io::Result<Self> {
-        let bound = std::fs::symlink_metadata(&socket_path)?;
+        let bound = host::link_metadata(&socket_path).required(&socket_path)?;
         Ok(Self {
             socket_path,
             bound: BoundSocket::of(&bound),
@@ -162,17 +164,18 @@ impl Retirement {
     /// Whether the socket path no longer names the socket this daemon bound.
     /// An error other than absence proves nothing, so it keeps the daemon.
     fn socket_lost(&self) -> bool {
-        match std::fs::symlink_metadata(&self.socket_path) {
-            Ok(meta) => BoundSocket::of(&meta) != self.bound,
-            Err(err) => err.kind() == io::ErrorKind::NotFound,
+        match host::link_metadata(&self.socket_path) {
+            Host::Present(meta) => BoundSocket::of(&meta) != self.bound,
+            Host::Absent => true,
+            Host::Fault(_) => false,
         }
     }
 
     /// Unlinks the socket only while it is still the one this daemon bound.
     fn unlink_own_socket(&self) {
         let path = &self.socket_path;
-        match std::fs::symlink_metadata(path) {
-            Ok(meta) if BoundSocket::of(&meta) == self.bound => {
+        match host::link_metadata(path) {
+            Host::Present(meta) if BoundSocket::of(&meta) == self.bound => {
                 if let Err(err) = std::fs::remove_file(path)
                     && err.kind() != io::ErrorKind::NotFound
                 {
@@ -180,9 +183,10 @@ impl Retirement {
                 }
             }
             // A successor's socket, or none: nothing of this daemon's remains.
-            Ok(_) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => eprintln!("backend daemon retirement could not inspect its socket: {err}"),
+            Host::Present(_) | Host::Absent => {}
+            Host::Fault(fault) => {
+                eprintln!("backend daemon retirement could not inspect its socket: {fault}")
+            }
         }
     }
 }

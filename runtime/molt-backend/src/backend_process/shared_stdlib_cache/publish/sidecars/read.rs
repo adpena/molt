@@ -1,3 +1,4 @@
+use molt_source_capture::host;
 use std::{
     io::{self, Read},
     path::Path,
@@ -117,7 +118,7 @@ pub(in super::super::super) fn read_stdlib_cache_origins_unlocked(
         .map_err(|error| invalid_origin(&format!("invalid stdlib archive origin: {error}")))?;
     if record.schema != ORIGIN_SCHEMA
         || record.output.sha256 != digest
-        || record.output.size != std::fs::metadata(path)?.len()
+        || record.output.size != host::metadata(path).required(path)?.len()
         || record.workers.is_empty()
         || record.workers.len() > 16_384
     {
@@ -178,8 +179,10 @@ pub(crate) fn read_stdlib_cache_partition_manifest(stdlib_path: &Path) -> Option
 }
 
 fn read_trimmed_sidecar(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path)
+    host::read_text(path)
+        .found()
         .ok()
+        .flatten()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
 }

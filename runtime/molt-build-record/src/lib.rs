@@ -1,4 +1,5 @@
 //! Build-record schema, its check and its Rust writer.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 /// The compiler cannot reuse this crate from a build of another source tree.
 const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_BUILD_RECORD");

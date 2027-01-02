@@ -16,6 +16,7 @@
 
 mod codegen;
 mod library;
+mod refusal_text;
 mod texts;
 
 use std::collections::BTreeMap;
@@ -31,7 +32,7 @@ use molt_backend::source_bodies::{
     DeclinedClassFact, ImportHook, MissingClassFact, ModuleEntry, ModuleImportPolicy,
     ModuleInitializerInput, lower_module_initializer, module_global_layout, reserve_code_symbols,
 };
-use molt_build_record::writer::Reads;
+use molt_build_record::writer::{Reads, path_text};
 use molt_codegen_abi::module_registry::{
     self, MODULE_REGISTRY_SCHEMA_VERSION, RegistryFlag, RegistryKind, RegistryWireSourceDigest,
     RegistryWireSourceDigests,
@@ -42,6 +43,7 @@ use molt_codegen_abi::{
 use molt_discovery::catalog_generated::BUILTINS_MODULE_NAME;
 use molt_discovery::closed_world::program::{ExitStatement, ProgramSource, SourceWarningKind};
 use molt_discovery::closed_world::program_texts::TextCaller;
+use molt_discovery::filesystem::RootOwner;
 use molt_discovery::flow::room::Exhausted;
 use molt_discovery::flow::solve::image::{
     Image, ImageRefusal, ImportCause, ImportSites, ProvidersOnly, RootRefusal,
@@ -64,14 +66,16 @@ use molt_ir::ir::registry_catalog::{
     ModuleRegistryCatalog, ModuleRegistryCatalogRow, RegistryCatalogPacker,
 };
 use molt_ir::python_builtin_callables_generated::PYTHON_BUILTIN_CALLABLES;
+use molt_ir::runtime_callable_symbols::RuntimeFnSet;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::lowering_model::refusals::RefusalKind;
+use molt_source_capture::host;
 use serde::{Deserialize, Serialize};
 
 use self::codegen::CodegenCause;
 use super::super::memory_guard::solve_memory_budget;
 use super::program::{
-    Admission, EntryGap, EntryGapCause, ImageProvider, ImageSearch, ProviderGap, SearchFault,
+    Admission, EntryGap, EntryGapCause, ImageProvider, ImageSearch, ProviderGap, ProviderRefusal,
 };
 use super::source_bodies::lowering_sites;
 use super::{
@@ -79,6 +83,7 @@ use super::{
     application_entries::{self, EntryPackage},
     wire,
 };
+use crate::backend_process::cause_text::with_text;
 use crate::backend_process::schedule::{LeastProfiles, StdlibProfile};
 use crate::backend_process::syntax_facts::source_key;
 use crate::backend_process::{
@@ -135,7 +140,7 @@ enum Unsealed {
         module: String,
         source: wire::SourceKey,
     },
-    /// The program needs more memory than this build may use.
+    /// The solve needs more memory than this build may use.
     Memory(Exhausted),
     /// The compiler broke its own rule for a solve.
     Fault(String),
@@ -194,9 +199,9 @@ enum Refusal {
     /// A source or a provider changed after its capture, so the image is not
     /// of the files that are there now.
     Changed(String),
-    /// The search has no answer for a module of the image, or its answer is
-    /// for another source.
-    Provider(String),
+    /// The search and the solve, two stages of the compiler, do not have one
+    /// source of this module.
+    Disagreement(String),
     /// The runtime starts with this module, and the SDK has no source of it.
     Startup(String),
     /// The module is a compiled extension that no manifest qualifies.
@@ -218,8 +223,8 @@ enum Refusal {
     /// The program imports its first file by the name of the search. CPython
     /// runs that body again as a second module; no row here is that module.
     EntryImported(String),
-    /// A file name or a portion is not text.
-    Path(String),
+    /// A link gives a file or a portion a real path that is not text.
+    Path(#[serde(serialize_with = "path_text")] PathBuf),
     /// The names of the program do not fit one registry image.
     RegistryLimit(RegistryLimit),
     /// The compiler wrote rows that contradict each other.
@@ -258,8 +263,12 @@ enum Uncompiled {
         module: Option<String>,
         message: String,
     },
-    /// The search has no answer for a module of the library.
-    Unanswered { module: String, gap: ProviderGap },
+    /// An image cannot hold a module of the library. A fault of the search makes
+    /// no library, so none is here.
+    Unanswered {
+        module: String,
+        gap: ProviderRefusal,
+    },
     /// The compiler wrote no body from what the front end lowered.
     Initializer {
         module: String,
@@ -311,30 +320,15 @@ impl Uncompiled {
         }
     }
 
-    /// As [`Refusal::fault`].
-    fn fault(&self) -> Option<String> {
+    /// As [`Refusal::is_fault`].
+    fn is_fault(&self) -> bool {
         match self {
-            Self::InternalFault {
-                module: None,
-                message,
-            } => Some(format!("the compiler failed: {message}")),
-            Self::InternalFault {
-                module: Some(module),
-                message,
-            }
-            | Self::Initializer {
-                module, message, ..
-            } => Some(format!("the compiler failed on {module}: {message}")),
-            Self::Unanswered { module, gap } => gap.fault(module),
-            Self::Codegen { module, causes } => Some(format!(
-                "the compiler generated no code of {module}: {}",
-                codegen::text(causes)
-            )),
-            Self::Symbols(module) => Some(format!("the compiler named no code of {module}")),
-            Self::PinnedSource(source) => {
-                Some(format!("the compiler does not read {}", source.path))
-            }
-            Self::Lowering { .. } => None,
+            Self::InternalFault { .. }
+            | Self::Initializer { .. }
+            | Self::Codegen { .. }
+            | Self::Symbols(_)
+            | Self::PinnedSource(_) => true,
+            Self::Unanswered { .. } | Self::Lowering { .. } => false,
         }
     }
 }
@@ -350,7 +344,7 @@ struct Unadmitted {
     external_packages: String,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 struct MissingEntry {
     entry: RuntimeFn,
     /// The smallest profile that has the entry. No profile of this target
@@ -411,32 +405,24 @@ pub(in crate::backend_process) fn panic_message(panic: &(dyn std::any::Any + Sen
 }
 
 impl Refusal {
-    /// What failed, if it is the compiler or its toolchain. No program can
-    /// cause or repair this, so a build that has one was not refused.
-    fn fault(&self) -> Option<String> {
+    /// The compiler or its toolchain failed. No program can cause or repair
+    /// this, so a build that has one was not refused.
+    fn is_fault(&self) -> bool {
         match self {
-            Self::Module(cause) => cause.fault(),
-            Self::Registry(message) => Some(format!("the compiler wrote no registry: {message}")),
-            Self::Program(message) => Some(format!("the compiler wrote no program: {message}")),
-            Self::Codegen(causes) => Some(format!(
-                "the compiler generated no code: {}",
-                codegen::text(causes)
-            )),
-            Self::RuntimeEntries(message) => {
-                Some(format!("runtime callable admission failed: {message}"))
-            }
-            Self::Unsealed(Unsealed::Fault(rule)) => {
-                Some(format!("the compiler solved no image: {rule}"))
-            }
-            Self::Unsealed(Unsealed::Source { module, gap }) => gap.fault(module),
-            Self::Unsealed(Unsealed::MissingStartup(module)) | Self::Startup(module) => {
-                Some(format!("the SDK has no source of {module}"))
-            }
-            Self::Unsealed(
-                Unsealed::MissingRoot { .. } | Unsealed::NoResult { .. } | Unsealed::Memory(_),
-            )
+            Self::Module(cause) => cause.is_fault(),
+            Self::Unsealed(Unsealed::Source { gap, .. }) => matches!(gap, ProviderGap::Fault(_)),
+            Self::Registry(_)
+            | Self::Program(_)
+            | Self::Codegen(_)
+            | Self::RuntimeEntries(_)
+            | Self::Startup(_)
+            | Self::Disagreement(_)
             | Self::Changed(_)
-            | Self::Provider(_)
+            | Self::Path(_)
+            | Self::Unsealed(
+                Unsealed::Fault(_) | Unsealed::MissingStartup(_) | Unsealed::Memory(_),
+            ) => true,
+            Self::Unsealed(Unsealed::MissingRoot { .. } | Unsealed::NoResult { .. })
             | Self::CompiledExtension(_)
             | Self::UnadmittedPackage(_)
             | Self::Entry(_)
@@ -445,9 +431,8 @@ impl Refusal {
             | Self::Undiagnosed(_)
             | Self::Source(_)
             | Self::EntryImported(_)
-            | Self::Path(_)
             | Self::RegistryLimit(_)
-            | Self::RuntimeMissing(_) => None,
+            | Self::RuntimeMissing(_) => false,
         }
     }
 }
@@ -608,7 +593,7 @@ fn symbols(module: &str) -> (String, String) {
 fn text(path: &Path) -> Result<String, Refusal> {
     path.to_str()
         .map(str::to_owned)
-        .ok_or_else(|| Refusal::Path(path.display().to_string()))
+        .ok_or_else(|| Refusal::Path(path.to_owned()))
 }
 
 /// One module of the image, as its row names it.
@@ -885,6 +870,32 @@ struct Plan<'a> {
     refusals: Vec<Refusal>,
 }
 
+/// Why the compiler does not read the file that the search found for `name`.
+fn unread(search: &dyn ImageSearch, name: &str) -> Refusal {
+    match search.provider(name) {
+        Some(ImageProvider::Extension) => Refusal::CompiledExtension(name.to_owned()),
+        Some(ImageProvider::Invalid { source, owner }) => match source {
+            Ok(source) if owner == RootOwner::Toolchain => Uncompiled::PinnedSource(source).into(),
+            Ok(source) => Refusal::Source(source),
+            Err(path) => Refusal::Path(path.to_owned()),
+        },
+        _ => Refusal::Disagreement(name.to_owned()),
+    }
+}
+
+/// Why the solve gave no image. For a module that the program starts with, the
+/// origin of its file says if the program is at fault.
+fn unsealed(
+    refusal: ImageRefusal,
+    sources: &mut ExecutionSources<'_>,
+    starts: &[String],
+) -> Refusal {
+    match refusal {
+        ImageRefusal::MissingRoot(name, RootRefusal::Invalid) => unread(&*sources.search, &name),
+        refusal => Refusal::Unsealed(Unsealed::new(refusal, sources, starts)),
+    }
+}
+
 fn plan<'a>(
     image: &'a Image<ProvidersOnly>,
     search: &'a dyn ImageSearch,
@@ -895,18 +906,7 @@ fn plan<'a>(
     text_callers: &[TextCaller],
 ) -> Plan<'a> {
     // The registry has no row that can replay a syntax diagnostic.
-    refusals.extend(image.invalid().iter().map(|name| {
-        let name = name.to_string();
-        match search.provider(&name) {
-            Some(ImageProvider::Extension) => Refusal::CompiledExtension(name),
-            Some(ImageProvider::Invalid { source, stdlib }) => match source {
-                Ok(source) if stdlib => Uncompiled::PinnedSource(source).into(),
-                Ok(source) => Refusal::Source(source),
-                Err(path) => Refusal::Path(path.display().to_string()),
-            },
-            _ => Refusal::Provider(name),
-        }
-    }));
+    refusals.extend(image.invalid().iter().map(|name| unread(search, name)));
     let mut sources = Vec::with_capacity(image.modules().count());
     let mut namespaces = Vec::new();
     let mut saw_entry = false;
@@ -950,7 +950,7 @@ fn plan<'a>(
                         start,
                     });
                 } else {
-                    refusals.push(Refusal::Path(filename.display().to_string()));
+                    refusals.push(Refusal::Path(filename.to_owned()));
                 }
             }
             (Some(ImageProvider::Namespace(_)), None) if start.is_some() => {
@@ -962,7 +962,7 @@ fn plan<'a>(
                     Err(refusal) => refusals.push(refusal),
                 }
             }
-            _ => refusals.push(Refusal::Provider(found.to_owned())),
+            _ => refusals.push(Refusal::Disagreement(found.to_owned())),
         }
     }
     if !saw_entry {
@@ -1416,6 +1416,7 @@ pub(in crate::backend_process) struct Report {
     lost_facts: Vec<LostFacts>,
     /// What CPython warns about when it compiles the sources of the image.
     pub(in crate::backend_process) warnings: Vec<CompileWarning>,
+    #[serde(serialize_with = "with_text")]
     refusals: Vec<Refusal>,
 }
 
@@ -1490,7 +1491,7 @@ struct ImportSite {
 impl Report {
     /// The program was refused, and no part of the compiler failed.
     pub(in crate::backend_process) fn refused(&self) -> bool {
-        !self.refusals.is_empty() && self.refusals.iter().all(|cause| cause.fault().is_none())
+        !self.refusals.is_empty() && !self.refusals.iter().any(Refusal::is_fault)
     }
 
     fn ended(&mut self, stage: Stage, detail: Option<Detail>) {
@@ -1499,9 +1500,9 @@ impl Report {
 
     fn reject(&mut self, refusals: Vec<Refusal>) -> io::Error {
         self.refusals = refusals;
-        let fault = self.refusals.iter().find_map(Refusal::fault);
+        let fault = self.refusals.iter().find(|cause| cause.is_fault());
         io::Error::other(
-            fault.unwrap_or_else(|| {
+            fault.map(ToString::to_string).unwrap_or_else(|| {
                 format!("{} refusals gave no image program", self.refusals.len())
             }),
         )
@@ -1704,9 +1705,7 @@ fn micros(duration: Duration) -> u64 {
 }
 
 fn stage(path: &Path) -> io::Result<(Staged, NamedTempFile)> {
-    if path.file_name().is_none()
-        || !matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
-    {
+    if path.file_name().is_none() || host::link_metadata(path).found()?.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             format!("image requires a new file: {}", path.display()),
@@ -1780,21 +1779,28 @@ fn prepare(
     let entries = entries.map_err(|error| report.reject(vec![Refusal::RuntimeEntries(error)]))?;
     let admitted = entries.runtime_fn_set();
     report.runtime_entries = admitted.len();
-    // An object that names an absent entry does not link, and a name that
-    // the program resolves later fails in the guest. Neither is a program.
-    let missing: Vec<_> = reached
-        .into_iter()
-        .filter(|&entry| !admitted.contains(entry))
-        .map(|entry| MissingEntry {
-            entry,
-            least_profile: runtime.least_profiles.get(&entry).copied(),
-        })
-        .collect();
+    let missing = missing_entries(&reached, &admitted, runtime.least_profiles);
     if !missing.is_empty() {
         return Err(report.reject(vec![Refusal::RuntimeMissing(missing)]));
     }
     let callables = admit_app_callable_requirements(requirements, &resources.environment);
     Ok((document, callables))
+}
+
+/// An object that names an absent entry does not link, and a name that the
+/// program resolves later fails in the guest. Neither is a program.
+fn missing_entries(
+    reached: &BTreeSet<RuntimeFn>,
+    admitted: &RuntimeFnSet,
+    least_profiles: &LeastProfiles,
+) -> Vec<MissingEntry> {
+    let absent = reached.iter().filter(|&&entry| !admitted.contains(entry));
+    absent
+        .map(|&entry| MissingEntry {
+            entry,
+            least_profile: least_profiles.get(&entry).copied(),
+        })
+        .collect()
 }
 
 fn runtime_entries(
@@ -2071,9 +2077,9 @@ pub(in crate::backend_process) fn compile_request(
                 };
                 report.ended(Stage::Bind, Some(Detail::Solved(solved)));
                 let started = Instant::now();
-                let image = solver.seal_providers(sites).map_err(|refusal| {
-                    Refusal::Unsealed(Unsealed::new(refusal, &mut sources, &starts))
-                });
+                let image = solver
+                    .seal_providers(sites)
+                    .map_err(|refusal| unsealed(refusal, &mut sources, &starts));
                 report.seal_us += micros(started.elapsed());
                 let sealed = image.as_ref().ok().map(|image| {
                     let walk = image.absence_walk();
@@ -2165,7 +2171,14 @@ pub(in crate::backend_process) fn compile_request(
     let outcome = match outcome {
         Admission::Held(outcome) => outcome,
         Admission::NoEntry(gap) => Err(report.reject(vec![Refusal::EntryModule(gap)])),
-        Admission::Rejected(source) => {
+        Admission::Unprovided { module, gap } => {
+            let cause = Unsealed::Source { module, gap };
+            Err(report.reject(vec![Refusal::Unsealed(cause)]))
+        }
+        Admission::Rejected(source, RootOwner::Toolchain) => {
+            Err(report.reject(vec![Uncompiled::PinnedSource(source).into()]))
+        }
+        Admission::Rejected(source, RootOwner::Program) => {
             use wire::SyntaxRefusalKind::{ModuleScopeNonlocal, Parse, SymbolTable};
             let own = source.codegen_refusal.as_ref().is_some_and(|refusal| {
                 matches!(refusal.kind, Parse | SymbolTable | ModuleScopeNonlocal)
@@ -2305,12 +2318,15 @@ fn source_fault_discards_assembly_and_keeps_later_diagnostics() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend_process::schedule::least_profile;
     use molt_discovery::flow::solve::Loaded;
     use molt_discovery::pinned_class::MemberSource;
     use molt_discovery::{Node, Tree};
+    use molt_ir::{FunctionIR, OpIR, OpKind, SimpleIR};
     use std::sync::Arc;
 
-    /// A search with one file, `app`.
+    /// A search with one file, `app`, and the two files that no parser reads:
+    /// one of the program and one of the library.
     struct App {
         source: Arc<ProgramSource>,
         pinned_classes: Vec<(NodeId, PinnedClass)>,
@@ -2340,6 +2356,24 @@ mod tests {
         }
 
         fn provider(&self, name: &str) -> Option<ImageProvider<'_>> {
+            let owner = match name {
+                "pinned" => Some(RootOwner::Toolchain),
+                "own" => Some(RootOwner::Program),
+                _ => None,
+            };
+            if let Some(owner) = owner {
+                let source = wire::ProgramRefusedSource {
+                    module: name.to_owned(),
+                    path: format!("{name}.py"),
+                    raw_digest: String::new(),
+                    diagnostic: None,
+                    codegen_refusal: None,
+                };
+                return Some(ImageProvider::Invalid {
+                    source: Ok(Box::new(source)),
+                    owner,
+                });
+            }
             (name == "app").then_some(ImageProvider::Source {
                 id: SourceId(0),
                 name: "app",
@@ -2393,6 +2427,35 @@ mod tests {
             source: Arc::new(ProgramSource::parse(text, TargetMinor::Py315).unwrap()),
             pinned_classes: Vec::new(),
         }
+    }
+
+    /// A startup module can come from either one.
+    #[test]
+    fn only_an_unread_file_of_the_library_is_a_fault() {
+        let fault = |name| unread(&app(""), name).is_fault();
+        assert_eq!([fault("own"), fault("pinned")], [false, true]);
+        // The same file, as a module that the program starts with.
+        let mut app = app("");
+        let mut sources = ExecutionSources {
+            search: &mut app,
+            entry: "app",
+            gap: None,
+            unadmitted: BTreeMap::new(),
+            progress: None,
+        };
+        let mut start = |name: &str| {
+            let refusal = ImageRefusal::MissingRoot(name.into(), RootRefusal::Invalid);
+            unsealed(refusal, &mut sources, &[name.to_owned()]).is_fault()
+        };
+        assert_eq!([start("own"), start("pinned")], [false, true]);
+    }
+
+    /// The search has a source of `app`, and the solve says that it has none.
+    #[test]
+    fn two_stages_that_disagree_are_a_fault() {
+        let refusal = unread(&app(""), "app");
+        assert!(matches!(&refusal, Refusal::Disagreement(name) if name == "app"));
+        assert!(refusal.is_fault());
     }
 
     /// The run time resolves a computed name, so the image exists and its report
@@ -2468,6 +2531,118 @@ mod tests {
                 .map(ToString::to_string)
                 .collect();
             assert_eq!(printed, expected);
+        }
+    }
+
+    /// The entries with this least profile, and the next profile. A profile
+    /// without a row here does not compile.
+    fn profile_row(profile: StdlibProfile) -> (&'static [RuntimeFn], Option<StdlibProfile>) {
+        use RuntimeFn::*;
+        match profile {
+            StdlibProfile::Auto => (&[], Some(StdlibProfile::Micro)),
+            StdlibProfile::Micro => (&[AsyncioEventNew], Some(StdlibProfile::Edge)),
+            StdlibProfile::Edge => (&[ReCompile, ReEscape], Some(StdlibProfile::Standard)),
+            StdlibProfile::Standard => (&[UnicodedataCategory], Some(StdlibProfile::Server)),
+            StdlibProfile::Server => (
+                &[HashNew, Socketpair, ZlibCompress],
+                Some(StdlibProfile::Full),
+            ),
+            StdlibProfile::Full => (&[Sqlite3Connect, UnicodedataLookup, UnicodedataName], None),
+        }
+    }
+
+    /// The entries that a program asks of its runtime. Its first body calls
+    /// one that names `entries`, half as functions and half as text for the
+    /// resolver. No body calls the last one, which names `unreached`.
+    fn asked(entries: &[RuntimeFn], unreached: &[RuntimeFn]) -> BTreeSet<RuntimeFn> {
+        let names = |entries: &[RuntimeFn]| -> Vec<OpIR> {
+            let row = |(index, entry): (usize, &RuntimeFn)| {
+                let kinds = [OpKind::BuiltinFunc, OpKind::ConstStr];
+                let mut op = OpIR::new(kinds[index % 2]);
+                op.s_value = Some(entry.symbol().to_owned());
+                op.out = Some(format!("v{index}"));
+                op
+            };
+            entries.iter().enumerate().map(row).collect()
+        };
+        let mut call = OpIR::new(OpKind::Call);
+        call.s_value = Some("called".to_owned());
+        call.out = Some("v".to_owned());
+        let bodies = [
+            ("molt_main", vec![call]),
+            ("called", names(entries)),
+            ("unreached", names(unreached)),
+        ];
+        let functions = bodies.map(|(name, ops)| FunctionIR {
+            name: name.to_owned(),
+            ops,
+            ..Default::default()
+        });
+        let mut ir = SimpleIR {
+            functions: functions.into(),
+            profile: None,
+        };
+        ir.resolve_function_references().unwrap();
+        let facts: Vec<_> = ir.functions.iter().map(FunctionCallableFacts::of).collect();
+        let document = BackendIrDocument {
+            ir,
+            module_registry: None,
+            code_slots: Default::default(),
+        };
+        let (_, requirements) = live_requirements(&document, &facts, &Default::default());
+        &requirements.intrinsic_entries | &requirements.builtin_trampolines
+    }
+
+    /// `auto` takes the smallest profile that has each entry of the program. A
+    /// smaller one refuses it, and names each entry that it lacks with the
+    /// profile that has it. No profile helps with an entry of another system.
+    #[test]
+    fn a_profile_refuses_each_entry_of_a_larger_one_by_name() {
+        let core = RuntimeFn::CapabilitiesHas;
+        let foreign = RuntimeFn::LocaleGetdefaultlocale;
+        let mut ladder = Vec::new();
+        let mut next = Some(StdlibProfile::Auto);
+        while let Some(profile) = next {
+            let (entries, larger) = profile_row(profile);
+            ladder.push((profile, entries));
+            next = larger;
+        }
+        let ladder = &ladder[1..];
+        let rows: LeastProfiles = (ladder.iter())
+            .flat_map(|(profile, entries)| entries.iter().map(|&entry| (entry, *profile)))
+            .collect();
+        let every: Vec<_> = rows.keys().copied().collect();
+        assert_eq!(
+            least_profile(&rows, &asked(&[core, foreign], &every)),
+            StdlibProfile::Micro
+        );
+        for (needed, entries) in ladder {
+            let reached = asked(&[&[core], *entries].concat(), &every);
+            assert_eq!(reached.len(), entries.len() + 1);
+            assert_eq!(least_profile(&rows, &reached), *needed);
+            for (selected, _) in ladder {
+                let runtime: RuntimeFnSet = (rows.iter())
+                    .filter(|(_, least)| *least <= selected)
+                    .map(|(&entry, _)| entry)
+                    .chain([core])
+                    .collect();
+                let lacks = |entry, least_profile| MissingEntry {
+                    entry,
+                    least_profile,
+                };
+                let missing = missing_entries(&reached, &runtime, &rows);
+                let expected: BTreeSet<_> = (entries.iter().copied())
+                    .filter(|_| selected < needed)
+                    .collect();
+                let expected: Vec<_> = (expected.into_iter())
+                    .map(|entry| lacks(entry, Some(*needed)))
+                    .collect();
+                assert_eq!(missing, expected);
+                assert_eq!(
+                    missing_entries(&asked(&[foreign, core], &every), &runtime, &rows),
+                    [lacks(foreign, None)]
+                );
+            }
         }
     }
 

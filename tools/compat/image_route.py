@@ -117,6 +117,8 @@ class Failed(msgspec.Struct, tag="failed", tag_field="status", frozen=True):
     # The compiler owns the list of stages.
     stage: str
     error: str
+    faults: list[dict[str, Any]]
+    refusals: list[dict[str, Any]]
     image: Report | None
 
 
@@ -453,17 +455,16 @@ def _rejection(reply: Refused) -> str | None:
 
 
 def _explain(reply: Refused | Failed) -> str:
+    """Every cause of the reply."""
+    causes = [row for row in reply.refusals if row["kind"] != "image"]
+    causes += _image_refusals(reply.image)
+    head = "image refused:"
     if isinstance(reply, Failed):
-        return f"image {reply.stage} failed: {reply.error}"
-    causes = [
-        f"{cause['kind']} {cause['detail']}"
-        for cause in reply.refusals
-        if cause["kind"] != "image"
-    ]
-    causes += [cause["kind"] for cause in _image_refusals(reply.image)]
-    return "image refused: " + ", ".join(
-        f"{cause} x{count}" for cause, count in sorted(Counter(causes).items())
-    )
+        head = f"image {reply.stage} failed:"
+        causes = reply.faults + causes
+        if not causes:
+            return f"{head} {reply.error}"
+    return "\n  ".join([head, *(f"{row['kind']}: {row['text']}" for row in causes)])
 
 
 Replay = Callable[

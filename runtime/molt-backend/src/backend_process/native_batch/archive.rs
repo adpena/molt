@@ -1,4 +1,5 @@
 use crate::backend_process::input::ContentIdentity;
+use molt_source_capture::host;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -200,7 +201,7 @@ fn publish_validated_native_archive(
 /// Cache admission shares the producer's member identity contract. An old
 /// merged object (even with matching opaque sidecars) is never an archive hit.
 pub(crate) fn validate_native_archive_file(path: &Path) -> io::Result<()> {
-    let file = std::fs::File::open(path)?;
+    let file = host::open(path).required(path)?;
     // Shared cache artifacts are atomically replaced, never mutated in place.
     // A mapping therefore owns a stable snapshot for this validation.
     let bytes = unsafe { memmap2::MmapOptions::new().map(&file) }?;
@@ -266,7 +267,7 @@ impl MappedObject {
     /// Map a completed private object. Its producer has exited; no writer may
     /// mutate it until this mapping is dropped.
     pub(crate) fn file(path: &Path) -> io::Result<Self> {
-        let file = std::fs::File::open(path)?;
+        let file = host::open(path).required(path)?;
         let map = unsafe { memmap2::MmapOptions::new().map(&file) }?;
         Ok(Self { map, offset: 0 })
     }

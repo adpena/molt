@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 from typing import Never, get_args
 from molt.cli.build_request import BuildProfile, TypeHintPolicy, EmitMode
@@ -1020,10 +1019,11 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
     toolchain_parser.add_argument(
         "--hides-source-lines", action="store_true", help=argparse.SUPPRESS
     )
-    # The capabilities of a request or a project, as JSON. The stub that they
-    # make takes the place of `--main-stub`.
+    # The capabilities of a request or a project, as the JSON that
+    # `received_capability_input` reads. The stub that they make takes the place of
+    # `--main-stub`.
     toolchain_parser.add_argument(
-        "--capability-input", type=json.loads, default=None, help=argparse.SUPPRESS
+        "--capability-input", default=None, help=argparse.SUPPRESS
     )
 
     # Prewarms the backend compiler `molt build --target/--backend` admits.

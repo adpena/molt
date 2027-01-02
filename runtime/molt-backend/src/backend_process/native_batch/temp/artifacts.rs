@@ -1,3 +1,4 @@
+use molt_source_capture::host;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -141,7 +142,7 @@ fn preserve_runtime_callable_input(
 }
 
 fn preserve_partial_object(object_path: &Path, artifact_dir: &Path) -> io::Result<Option<PathBuf>> {
-    if !object_path.exists() {
+    if host::kind(object_path).found()?.is_none() {
         return Ok(None);
     }
     let copied_object = artifact_dir.join(
