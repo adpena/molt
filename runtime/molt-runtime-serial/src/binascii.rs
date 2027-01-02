@@ -592,8 +592,14 @@ fn c_value<T>(
     Ok(value)
 }
 
+/// An int that needs no conversion. Any other object goes through the C API, which
+/// calls `__index__` or refuses it: a float is no int, also when it has no fraction.
+fn inline_int(bits: u64) -> Option<i64> {
+    obj_from_bits(bits).as_int()
+}
+
 fn line_width(py: &PyToken, bits: u64) -> Converted<usize> {
-    if let Some(width) = to_i64(obj_from_bits(bits)).and_then(|width| width.try_into().ok()) {
+    if let Some(width) = inline_int(bits).and_then(|width| width.try_into().ok()) {
         return Ok(width);
     }
     let mut width = 0usize;
@@ -607,7 +613,7 @@ fn line_width(py: &PyToken, bits: u64) -> Converted<usize> {
 /// value outside 32 bits also warns.
 fn crc_start(py: &PyToken, bits: u64) -> Converted<u32> {
     const IN_RANGE: std::ops::RangeInclusive<i64> = i32::MIN as i64..=u32::MAX as i64;
-    let value = to_i64(obj_from_bits(bits)).filter(|value| IN_RANGE.contains(value));
+    let value = inline_int(bits).filter(|value| IN_RANGE.contains(value));
     if let Some(value) = value {
         return Ok(value as u32);
     }
@@ -633,7 +639,7 @@ fn crc_start(py: &PyToken, bits: u64) -> Converted<u32> {
 }
 
 fn group_size(py: &PyToken, bits: u64) -> Converted<isize> {
-    if let Some(size) = to_i64(obj_from_bits(bits)).and_then(|size| i32::try_from(size).ok()) {
+    if let Some(size) = inline_int(bits).and_then(|size| i32::try_from(size).ok()) {
         return Ok(size as isize);
     }
     if rt_target_at_least(py, 3, 15) {
