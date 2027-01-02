@@ -248,6 +248,10 @@ def _apply_run_capability_policy(
             env.get("MOLT_CAPABILITY_TIER", DEFAULT_CAPABILITY_TIER).strip().casefold()
         )
         env.update(envelope.to_env_vars(policy, tier=tier))
+        if io_mode is not None:
+            # A policy names only a mode that is not `real`, so a caller's
+            # MOLT_IO_MODE would win over the flag.
+            env["MOLT_IO_MODE"] = io_mode
     except Exception as exc:
         return f"Invalid capability policy: {exc}"
     return None

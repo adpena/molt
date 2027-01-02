@@ -237,7 +237,7 @@ def test_no_tier_returns_a_denied_capability(tier: str) -> None:
         assert "random" in seen
 
 
-@pytest.mark.parametrize("command", ["run", "compare"])
+@pytest.mark.parametrize("command", ["run", "run-wasm", "compare"])
 @pytest.mark.parametrize("tier", [None, "safe"])
 def test_the_build_of_a_run_starts_from_the_grants_of_the_caller(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str, tier: str | None
@@ -247,6 +247,7 @@ def test_the_build_of_a_run_starts_from_the_grants_of_the_caller(
     from types import SimpleNamespace
 
     from molt.cli import script_commands
+    from molt.compilation_target import admit_target
 
     for name in ("MOLT_CAPABILITY_TIER", "MOLT_CAPABILITIES"):
         monkeypatch.delenv(name, raising=False)
@@ -268,13 +269,17 @@ def test_the_build_of_a_run_starts_from_the_grants_of_the_caller(
 
     monkeypatch.setattr(script_commands, "_run_wrapper_build", wrapper)
     monkeypatch.setattr(script_commands, "_run_command_timed", timed)
+    flags = {
+        "capabilities": ["net.connect"],
+        "capability_manifest": str(manifest),
+        "audit_log": "jsonl:stderr",
+        "io_mode": "virtual",
+    }
     if command == "run":
-        status = script_commands.run_script(
-            str(source),
-            None,
-            [],
-            capabilities=["net.connect"],
-            capability_manifest=str(manifest),
+        assert script_commands.run_script(str(source), None, [], **flags) == 71
+    elif command == "run-wasm":
+        status = script_commands._run_script_cross(
+            admit_target("wasm"), str(source), None, [], **flags
         )
         assert status == 71
     else:
@@ -286,8 +291,25 @@ def test_the_build_of_a_run_starts_from_the_grants_of_the_caller(
     assert env["MOLT_CAPABILITY_TIER"] == (tier or "base")
     assert env["MOLT_CAPABILITIES"] == ""
     assert args[args.index("--capabilities") + 1] == "net.connect"
-    if command == "run":
+    if command != "compare":
         assert args[args.index("--capability-manifest") + 1] == str(manifest)
+        assert args[args.index("--audit-log") + 1] == "jsonl:stderr"
+        assert args[args.index("--io-mode") + 1] == "virtual"
+
+
+def test_the_io_mode_flag_wins_over_the_environment() -> None:
+    from molt.cli.script_commands import _apply_run_capability_policy
+
+    env = {"MOLT_IO_MODE": "virtual"}
+    error = _apply_run_capability_policy(
+        env,
+        capabilities=["net"],
+        capability_manifest=None,
+        require_signed_manifest=False,
+        io_mode="real",
+    )
+    assert error is None
+    assert env["MOLT_IO_MODE"] == "real"
 
 
 def test_trusted_tier_composes_with_explicit_grants_and_policy_overrides() -> None:

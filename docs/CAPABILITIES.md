@@ -45,7 +45,9 @@ the generated `base` tier. Files, network, environment variables, processes and
 each other host operation need a tier, a capability list, or a capability
 manifest that grants them. The grants of a list or a manifest join the base
 before `deny` is applied. The program then receives the complete list with the
-empty `none` tier, so no tier can return what the policy denied. Browser hosts
+empty `none` tier, so no tier can return what the policy denied. `--trusted` with a
+denied capability gives the program the maximum list without that capability, and
+the program is then not a trusted one: `molt.capabilities.trusted()` is false. Browser hosts
 follow the same rule unless the embedding host explicitly supplies a tier.
 
 This follows the useful boundary in
