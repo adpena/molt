@@ -7650,19 +7650,5 @@ timeout_budget = "integration"
 cache_domain = "cargo-workspace"
 dependencies = []
 evidence_outputs = ["proof-receipts/evidence/miri"]
-argv = ["python", "tools/runtime_safety.py", "--log-dir", "proof-receipts/evidence/miri", "miri", "molt-scalar", "molt-python-text", "molt-python-codec", "molt-python-identity", "molt-runtime-constants", "molt-runtime-diagnostics", "molt-runtime-audit", "molt-runtime-protobuf", "molt-runtime-vfs", "molt-runtime-stringprep", "molt-text-storage"]
-toolchains = ["python", "uv", "rustc", "cargo"]
-
-# Its own command: its tests take most of the time of the family.
-[[command]]
-id = "rust.miri.strict-provenance.codegen-abi"
-family = "miri_strict"
-cell = "linux-aarch64-py312-native-dev"
-tiers = ["scheduled"]
-resource_class = "compiler-build-resource"
-timeout_budget = "integration"
-cache_domain = "cargo-workspace"
-dependencies = []
-evidence_outputs = ["proof-receipts/evidence/miri-codegen-abi"]
-argv = ["python", "tools/runtime_safety.py", "--log-dir", "proof-receipts/evidence/miri-codegen-abi", "miri", "molt-codegen-abi"]
+argv = ["python", "tools/runtime_safety.py", "--log-dir", "proof-receipts/evidence/miri", "miri", "molt-scalar", "molt-python-text", "molt-python-codec", "molt-python-identity", "molt-runtime-constants", "molt-runtime-diagnostics", "molt-runtime-audit", "molt-runtime-protobuf", "molt-runtime-vfs", "molt-codegen-abi", "molt-runtime-stringprep", "molt-text-storage"]
 toolchains = ["python", "uv", "rustc", "cargo"]
