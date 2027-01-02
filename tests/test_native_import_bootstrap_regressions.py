@@ -2628,7 +2628,7 @@ def test_native_hash_seed_matches_cpython(tmp_path: Path) -> None:
         assert expected[0] == 0, expected
         assert said([str(binary)], env, seed)[:2] == expected[:2], seed
     refusal = 'PYTHONHASHSEED must be "random" or an integer in range [0; 4294967295]'
-    for seed in ("5x", "-1", "+-5", "4294967296"):
+    for seed in ("5x", "+-5", "4294967296"):
         for command in (cpython, [str(binary)]):
             code, _, error = said(command, env, seed)
             assert (code, refusal in error) == (1, True), (seed, error)

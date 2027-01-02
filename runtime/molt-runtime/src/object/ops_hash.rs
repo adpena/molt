@@ -73,16 +73,17 @@ fn init_hash_secret(_py: &PyToken<'_>) -> HashSecret {
 }
 
 /// The number that C's `strtoul` reads: white space, one sign and digits. A
-/// minus sign wraps the number, so `-0` is 0 and `-1` is out of range.
+/// minus sign wraps the number at the width of the target's `unsigned long`.
 fn hash_seed(text: &str) -> Option<u32> {
     let text = text.trim_start_matches(|c| matches!(c, ' ' | '\t'..='\r'));
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
     if !digits.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
     }
-    let number: u64 = digits.parse().ok()?;
+    const LARGEST: u64 = u64::MAX >> (u64::BITS - std::ffi::c_ulong::BITS);
+    let number: u64 = digits.parse().ok().filter(|number| *number <= LARGEST)?;
     let wrapped = if text.starts_with('-') {
-        number.wrapping_neg()
+        number.wrapping_neg() & LARGEST
     } else {
         number
     };
