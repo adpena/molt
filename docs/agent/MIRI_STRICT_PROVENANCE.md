@@ -1,309 +1,165 @@
-# Miri UB / strict-provenance audit — `molt-lang-cpython-abi`
+# Miri with strict provenance (HF-1649)
 
-Lane: **MIRI-STRICT-PROVENANCE**. A real undefined-behaviour audit of the CPython
-binary-ABI shim under [Miri](https://github.com/rust-lang/miri), targeting the
-class we had been finding by hand (misaligned derefs, PyArg memory corruption,
-self-deadlocks, refcount UAF, and the bridge's pointer↔integer handle-encoding
-puns). Chris-Lattner standard: every finding is either FIXED at the root or
-precisely characterised — nothing is suppressed to make a run green.
+Status: the integrator accepted the object word on 2027-01-01. Its first slice, step 2
+below, has not started. The cell is the command `rust.miri.strict-provenance` in
+`tools/proof_plan.toml`.
 
-Host: `nightly-x86_64-pc-windows-msvc` (rustc 1.96.0-nightly, miri 0.1.0
-2026-03-10). Interpreter, not codegen — see *Miri limitations* for what that
-excludes.
+The audit of 2026-07-10 called strict provenance inexpressible for Molt, because
+an address that comes from C has no Rust pointer behind it. That is wrong. A C
+pointer arrives as a pointer parameter, and it loses its provenance only when Molt
+stores it as an integer. The cause is the storage type, and Molt owns that type.
 
----
+## What is measured
 
-## Re-run commands (repeatable gate)
+On 56fe8345f1, ARM host, one test per process:
 
-Isolated target dir off `C:\Molt`, `--ignore-rust-version` because the pinned
-nightly (1.96.0) trails the workspace MSRV (1.96.1):
+- `molt-lang-obj-model` passes 39 of 43 lib tests under strict and 42 of 43 under
+  permissive provenance.
+- Three strict failures are one line, `MoltObject::as_ptr`, the unboxing function.
+- The fourth fails in both modes. It is a float test, not a pointer test:
+  `2.0f64.powi(-24)` has no precision guarantee, and Miri adds an error on purpose.
 
-```sh
-cd <worktree>/runtime
-export CARGO_TARGET_DIR=C:/Molt/miri-target CARGO_INCREMENTAL=0
+Of the 3,880 exposed-provenance uses, 3,613 are one generated line: each attached
+export turns its `__context: u64` into `&PyToken`. About 200 are written by hand.
+The wider cost is not in those lines. About 9,600 lines declare object bits as `u64`,
+and a `u64` cannot carry provenance from the box to the unbox.
 
-# 1. Select the repository pin and build the sysroot once (slow, cached thereafter):
-RUST_NIGHTLY=$(tr -d '\r\n' < config/rust_nightly_toolchain.txt)
-cargo "+$RUST_NIGHTLY" miri setup
+## The recommended form
 
-# 2. Core UB audit — library unit tests, default (permissive/exposed) provenance.
-#    GREEN = 0 UB. A one-time informational note per `with_exposed_provenance`
-#    site is expected (see "Provenance model" below), not a failure.
-cargo "+$RUST_NIGHTLY" miri test -p molt-lang-cpython-abi --lib --ignore-rust-version
+One type, `Word`, in `molt-codegen-abi`, replaces `u64` for an object word in Rust.
+It is 8 bytes, aligned to 8, with the same bits as today.
 
-# 3. Second aliasing model (Tree Borrows) + alignment model — both must stay green:
-MIRIFLAGS="-Zmiri-tree-borrows"             cargo "+$RUST_NIGHTLY" miri test -p molt-lang-cpython-abi --lib --ignore-rust-version
-MIRIFLAGS="-Zmiri-symbolic-alignment-check" cargo "+$RUST_NIGHTLY" miri test -p molt-lang-cpython-abi --lib --ignore-rust-version
+| Pointer width | Inside | Box | Unbox |
+| --- | --- | --- | --- |
+| 64 | `*mut ()` | `map_addr` sets the tag | `map_addr` clears it |
+| 32 (wasm32) | `u64`, as today | exposes the address | restores the pointer |
 
-# 4. Whole-crate audit (all integration binaries). Leaks OFF because the
-#    process-global immortal type/cache state is intentionally never freed
-#    (see "Miri limitations"). --no-fail-fast so one blocked binary does not
-#    hide the rest.
-MIRIFLAGS="-Zmiri-ignore-leaks" \
-  cargo "+$RUST_NIGHTLY" miri test -p molt-lang-cpython-abi --ignore-rust-version --no-fail-fast
-```
+Floats and integers use `without_provenance`. The layout depends on the pointer
+width, not on a target name. The constructors, `as_ptr` and `bits` are the only code
+that sees it. Memory that compiled code reads does not change.
 
-Known non-green binaries in step 4 are enumerated under *Coverage* and are all
-either FFI-into-C (out of Miri's reach) or documented model/limitation
-exceptions — **not** open UB.
+Strict provenance is therefore proven on 64-bit targets only. On 32-bit targets exactly
+two functions use exposed provenance, box and unbox. A struct of two 32-bit halves would
+carry the pointer there too, but it splits one `i64`: in a probe at `opt-level=s`, box grew
+from 5 to 7 wasm instructions, unbox from 11 to 13 and a loop over integers from 49 to 57.
 
----
+**One boundary, one rule.** A word enters or leaves Rust through its wire type:
 
-## Provenance model — why NOT `-Zmiri-strict-provenance`
+- 64-bit: the wire type is `Word`. Compiled code passes an integer register, and the
+  C ABIs Molt targets pass a pointer in the same register. No conversion exists.
+- wasm32: the word is a `u64`, so the wire type is the word too.
 
-`-Zmiri-strict-provenance` makes **every** integer→pointer cast an *unsupported
-operation* — it forbids `ptr::with_exposed_provenance` as well. The bridge's
-identity maps store genuine C-extension `PyObject*` pointers **as integers**
-(`raw_py: HashMap<AbiHandle, usize>`, the `foreign` map, and the NaN-box fast
-path where `*mut PyObject` *is* the `MoltObject` u64) and reconstruct pointers
-from them when the object crosses back to C. That is the textbook use case for
-**exposed** provenance, which is fundamentally *inexpressible* under strict
-provenance (there is no in-scope Rust pointer whose provenance could be
-`.with_addr()`-ed — the address originated in C).
+Cross-language LTO joins both sides in one LLVM module, where compiled code declares
+`i64` and Rust defines a pointer for the same parameter. LLVM does not inline through a
+call whose type differs from the definition, so the two declarations are a second
+fact. Compiled code gives way: its declarations come from the same export table, and
+that table then says `ptr`. This holds before the first export with a `Word` lands.
+Step 2 changes no export.
 
-Consequently strict mode aborts on the first legitimate reconstruction
-(`bridge.rs`, `with_exposed_provenance_mut`) and yields ~zero coverage. This is
-a **documented mode incompatibility**, not a defect: the correct model for this
-crate is the *exposed* provenance model, and the code is now provenance-correct
-under it. The audit therefore runs under Miri's **default** provenance
-(permissive/exposed) + Tree Borrows + symbolic alignment, all of which do detect
-real aliasing/OOB/UAF/uninit UB.
+The context parameter is the same case. The export generator writes the wire type,
+so its 3,613 lines stop being exposures on 64-bit targets in one edit.
 
-The audit still made the puns provenance-*correct* (rather than bare `as`
-casts):
+Code that uses an address as a key calls `.addr()` and never turns it back. The maps of
+the C-API bridge store `*mut PyObject`, not `usize`. A raw pointer is neither `Send`
+nor `Sync`, so each type that holds a `Word` across threads must name its owner. Today
+`u64` hides that question.
+An atomic word is an `AtomicPtr` on 64-bit targets. wasm32 has no 64-bit atomic pointer
+pair, and its free-threaded build is refused today, so a plain cell serves there.
 
-* Addresses used only as map **keys** (identity lookup, never reconstructed) →
-  `<*mut T>::addr()` (strict; no needless exposure): `from_py` / `foreign` keys.
-* Addresses that **are** reconstructed into a pointer → exposed at the store
-  site with `<*mut T>::expose_provenance()` and rebuilt with
-  `core::ptr::with_exposed_provenance_mut::<T>()`: `raw_py` values, the
-  foreign-custody `c_ptr` parameters, and `pyobject_to_bits` / `bits_to_pyobject`.
+### What Miri can then prove
 
-Under default provenance Miri prints one informational note per
-`with_exposed_provenance` site ("Miri might miss pointer bugs"). That is inherent
-to the exposed model and is **expected**, not a finding. All int→ptr sites are
-now the intentional, documented handle-encoding reconstructions — there are no
-stray/implicit ones.
+On a 64-bit target, for each test it runs: no Rust read or write through a word leaves
+its allocation, outlives it or breaks aliasing. Miri cannot prove compiled code, C code
+or the two 32-bit functions.
 
----
+### Cost
 
-## Findings and dispositions
+A probe with the real tag constants (rustc 1.100.0, `opt-level` 3 and s, static counts)
+gives equal counts on aarch64 and x86-64 for box, tag test, unbox with a load and the loops
+over a list, with two named gaps:
 
-### A. REAL UB — FIXED at the root (`src/bridge.rs`, this lane)
+- **No stable pointer mask.** On aarch64 a lone unbox is 7 instructions, not 6.
+  `map_addr` reaches LLVM as `p + (new - p)`. After the tag test LLVM adds a constant that
+  aarch64 must load first, where `and` holds the 48-bit mask itself. A loop loads it once.
+  `ptr::mask` is the exact operation and is not stable. When it is, unbox becomes
+  `self.0.mask(POINTER_MASK as usize)`.
+- **Two reads of one word.** An integer add that called `bits()` twice on a word grew by one
+  instruction. Each call is a `ptrtoint`, and the second one stands between the two tag
+  tests, so LLVM does not join them. Code reads `bits()` once per word, and the counts are
+  equal: 17 on aarch64, 30 on x86-64.
 
-1. **Write through a shared-reference-derived pointer.**
-   `handle_to_pyobj` / `handle_to_borrowed_pyobj` built the returned `*mut
-   PyObject` as `&entry.header.py_obj as *const PyObject as *mut PyObject` and
-   then wrote `ob_refcnt` through it. A pointer derived from a shared `&` carries
-   only read permission (`&` lowers to LLVM `noalias readonly`); writing through
-   it is UB. Miri (Stacked Borrows) flagged the write at `bridge.rs:297`.
+The first slice counts executed instructions in the crate on ARM with callgrind, before and
+after. It stops if a loop gains one in an iteration, or if a runtime entry gains more than
+the one constant.
 
-2. **Aliasing raw pointers invalidated by re-borrow.** The bridge hands out
-   multiple `*mut PyObject` to the *same* header (that is what CPython refcounting
-   is: C holds a pointer, the bridge caches the same address) and mutates
-   `ob_refcnt` through them. Deriving a fresh `&`/`&mut` to that field on each
-   call pops previously-handed-out pointers off the borrow stack, so a later
-   access through an earlier pointer is UB — a genuine miscompilation hazard (LLVM
-   may cache/reorder around the reborrow). Miri flagged it at
-   `tests/test_bridge.rs:136` (read `*py1` after a second `handle_to_pyobj` for
-   the same handle).
+## Alternatives
 
-   **Root-cause fix (both):** the C-aliased header field is now
-   `py_obj: UnsafeCell<PyObject>` (interior mutability — exactly the right model
-   for memory mutated through aliasing raw pointers). All three derivation sites
-   take the pointer via `UnsafeCell::get()` from a *shared* borrow, so writes are
-   legal *and* siblings coexist without invalidation. `UnsafeCell` is
-   `#[repr(transparent)]`, so the `#[repr(C)]` ABI layout and the trailing
-   `molt_bits` read (`read_bridge_header_bits`) are byte-identical. Verified green
-   under Stacked Borrows, Tree Borrows, and symbolic alignment.
+| Form | What Miri proves | Why not |
+| --- | --- | --- |
+| `u64` word, exposed at the one box, restored at the one unbox | Permissive only. Miri guesses which allocation an address means | Strict stops at the first unbox. The real defects stay hidden |
+| `u64` inside, pointers only at the ABI edge | Nothing about stored objects | Objects live in lists, fields and dicts, so the integer is the storage |
+| An index into a handle table | Everything | A load and a lookup on each object access |
+| A zero pointer tag: the word of a pointer is the pointer, and floats carry an offset | The same as `Word`, and unbox is free | It changes the tag ABI: the object layout constants in `runtime/runtime_abi.toml`, the box, unbox and tag tests of both backends, and each C header that reads a word |
+| A union of `f64`, `u64` and a pointer | The same as `Word` | It needs `unsafe` at each read and hides the 32-bit split |
 
-### B. REAL UB — FIXED in tests (`tests/test_sequences.rs`, reference-stealing contract)
+## Sources (read 2027-01-01)
 
-3. **Double-free of a stolen reference (use-after-free).** `PyList_SetItem` /
-   `PyTuple_SetItem` *steal* the item reference on **every** path including the
-   error paths (they `Py_XDECREF` the item before returning -1, matching
-   CPython's `listobject.c`/`tupleobject.c`). Four tests decref the item *again*
-   after a failed `SetItem` — a double-free that only Miri catches (the mock
-   runtime's `dec_ref` on a stale handle is a no-op under normal `cargo test`, so
-   the bug was latent). Miri flagged the UAF at `refcount.rs:44`.
+- Rust `std::ptr`, "Strict Provenance" (MIT or Apache-2.0): keep a tagged pointer as a
+  pointer, use `map_addr`, and use `AtomicPtr` for an atomic one.
+- Miri README (MIT or Apache-2.0): strict stops at an integer-to-pointer cast;
+  permissive misses bugs; imprecise float operations get a random error.
+- "Type-safe NaN boxing in Rust", craftspider.github.io, and the `boxing` crate 0.1.2
+  (MIT or Apache-2.0): a NaN-box with a pointer field. The author reports pointer round
+  trips that pass strict Miri. Design reference only.
+- `kataan` 0.0.3 on docs.rs: a NaN-box that holds integer handles (license not checked).
 
-   **Fix:** removed the erroneous post-`SetItem` decrefs in
-   `test_list_setitem_negative_index_returns_error`,
-   `test_list_setitem_null_list_returns_error`,
-   `test_tuple_setitem_null_tuple_returns_error`,
-   `test_tuple_setitem_negative_index_returns_error`. The production code is
-   correct; the tests encoded a wrong ownership assumption. `assert_eq!(result,
-   -1)` (the actual behaviour under test) is untouched — this aligns the tests
-   with the steal contract, it does not weaken them.
+## Growth order
 
-### C. REAL UB (model-dependent) — FIXED at the root (`src/api/buffer.rs`, lane MIRI-BUFFER-UB)
+A crate enters the cell when its lib tests pass strict. No `allow`, no permissive
+run and no skipped test makes a crate green.
 
-4. **`Py_buffer.format`/`shape`/`strides` read after buffer/memoryview install.**
-   Reading `*view.format` after `PyMemoryView_FromBuffer`/`PyBuffer_FillInfo`
-   tripped a Stacked-Borrows "tag does not exist in the borrow stack" error at
-   offset `0x440` (the `format` field: `MoltBufferView` = data@0 … shape@64
-   [512B] … strides@576 [512B] … **format@1088 = 0x440**). Repro:
-   `tests/test_object_protocol.rs:148`
-   (`test_memoryview_from_buffer_copies_descriptor_without_sharing_release`) and
-   `tests/test_modules.rs:541`
-   (`test_fillinfo_uses_typed_descriptor_without_runtime_release`).
+1. Leaf crates: the 11 that pass with no change, and `molt-text-storage`, whose test of every
+   Unicode scalar takes each 97th scalar under Miri.
+2. `molt-lang-obj-model`: `Word`, its registries and the float test. With it, the
+   integer-to-pointer cast of `molt-runtime-core` at `src/lib.rs:110`.
+3. The context wire type: the export generator and `PyToken` in `molt-runtime-core`.
+4. The satellite crates, smallest first: stringprep, regex, text, ipaddress, math,
+   path, serial.
+5. `molt-lang-cpython-abi`: bridge maps hold pointers. Its C helper
+   `molt_capi_calloc` also stops Miri in both modes.
+6. `molt-runtime`, one module at a time, storage before its readers.
 
-   **Root cause (precise).** `install_buffer_internal` built the C-visible
-   interior pointers via `apply_molt_view(view, obj, &mut internal.descriptor,
-   …)`, where `<[T; N]>::as_mut_ptr()` takes `&mut self` — a `SharedReadWrite`
-   retag at `[0x440..0x450]` derived from that `&mut`. It then called
-   `Box::into_raw(internal)`, whose internal `&mut *box` reborrow is a **Unique
-   retag over the whole allocation `[0x0..0x458]`** (`BufferInternal` = 8-byte
-   `release_kind` + 1104-byte `MoltBufferView` = 1112 = 0x458) that pops the
-   reference-derived interior tags off the borrow stack. The pointers survive in
-   the `Py_buffer` and are read by C long afterward → read through a popped tag.
-   The fragile fields were exactly the three that store *pointers into* the boxed
-   descriptor: `format`, `shape`, `strides` (`buf`/`len`/`itemsize`/… are copied
-   by value and were never fragile).
+The run of 2027-01-01 at e8a57c6df7 on the ARM host left these out. None has a skip
+list: a crate is in the cell or out of it.
 
-   **Root-cause fix (all three fields, one model — raw projection).**
-   `install_buffer_internal` now `Box::into_raw`s the descriptor **first**, then
-   derives `format`/`shape`/`strides` from the raw `internal_ptr` by raw
-   projection (`(&raw mut (*descriptor).format).cast::<c_char>()`, likewise
-   `shape`/`strides`) — never through a `&`/`&mut` array reborrow. Raw→raw
-   projection creates no reference retag, so no later Unique retag of the box
-   (`into_raw`, or `Box::from_raw` at `PyBuffer_Release`) can pop them; the
-   pointers stay live for the whole view lifetime. This is the buffer analogue of
-   the bridge header's `UnsafeCell` fix (A): aliasing raw pointers into memory C
-   also holds, kept valid by never routing through a reference reborrow. A
-   `'static` format table was considered and rejected — `shape`/`strides` are
-   inherently per-buffer, and `format` is copied per-buffer from an arbitrary
-   exporter (`descriptor_from_pybuffer`), so raw projection fixes all three
-   uniformly at the source with no interning machinery.
+- `molt-runtime-regex`: one test of a possessive repeat does not end in 20 minutes.
+- `molt-runtime-resource`: one test calls a C function that Miri does not have.
+- `molt-runtime-platform`: five tests start a C compiler.
+- `molt-runtime-core`: one test starts a process, and one meets the cast above.
+- `molt-lang-obj-model`: the four failures above.
 
-   **Miri re-run (post-fix), lane MIRI-BUFFER-UB.** Both repros PASS under
-   **Stacked Borrows AND Tree Borrows** (`-Zmiri-ignore-leaks`). Whole-binary
-   under both models: `test_object_protocol` 36/36, `test_modules` 25/25, `lib`
-   unit 54/54 — 0 UB. (Fixing C4 un-masked a second, unrelated finding E, below,
-   in the same binary — Miri aborts the process on the *first* UB, so C4 had been
-   hiding it.)
+`molt-scalar` is in the cell with no test, so it proves nothing yet. The first 11 crates take
+about 440 s, of which `molt-codegen-abi` takes 425 s.
 
-### E. REAL UB (model-dependent) — FIXED in test (`tests/test_modules.rs`, surfaced by the C fix)
+The weekly hosted job still runs `molt-lang-obj-model` permissive. Delete that job when
+step 2 lands.
 
-5. **`PyModuleDef_Init` return pointer invalidated by a later `&mut def`.**
-   `test_moduledef_init_returns_definition_pointer` calls
-   `PyModuleDef_Init(&mut def)` (returns `(PyObject*)def`, i.e. `out` aliases the
-   local `def`), then asserts `out.cast() == &mut def as *mut PyModuleDef` and
-   reads `(*out).ob_refcnt`. Forming `&mut def` for the comparison is a Unique
-   retag over `def` that pops `out`'s tag, so the following read through `out` is
-   UB (`alloc[0x0]`, `test_modules.rs:762`). **Production `PyModuleDef_Init` is
-   correct** (all raw-pointer: `(*def).m_base… = …; def.cast()`) — the bug is the
-   test's aliasing `&mut`, the same class as finding B. Pre-existing on
-   origin/main; it had been *masked* by C4 aborting first. SB-only, TB-clean.
+## The cell
 
-   **Fix:** take the raw `def` pointer once (`let def_ptr: *mut PyModuleDef =
-   &raw mut def;`), pass it to `PyModuleDef_Init`, and compare/read through
-   `def_ptr`/`out` — no fresh `&mut def` after `out` exists. Same assertions, no
-   weakening; `test_modules` is now 25/25 under SB + TB.
+`tools/runtime_safety.py miri PACKAGE...` sets the Miri flags itself and ignores the
+caller's. It first runs a planted failure, `miri_canary` in `molt-codegen-abi`: a
+live, exposed address read back out of a word. Permissive Miri and a plain test run
+both accept it. The command stops unless Miri refuses it with the strict report
+(HF-1163). The canary shows that Miri runs and that strict mode is on. It does not
+plant an aliasing or use-after-free fault.
 
-   **Flaky cross-binary SIGSEGV — verdict.** The intermittent full-suite SIGSEGV
-   in the buffer tests is **the same root cause as C4**, not a distinct race: the
-   invalidated `format`/`shape`/`strides` tag is a compile-time provenance
-   hazard, so under `-O` LLVM was free to treat the descriptor store as dead /
-   reorder it around the `Box::into_raw` reborrow, leaving `view.format` pointing
-   into a reused/clobbered slot on real hardware (only *sometimes*, hence flaky).
-   The raw-projection fix removes the reborrow that licensed that reordering, so
-   the C-held pointers now provably alias the live descriptor. No separate
-   allocation/race was found; the fix that closes C4 closes the flaky SIGSEGV.
+## Rules from the audit of 2026-07-10
 
-### D. Miri limitations — out of scope (documented, not molt bugs)
+The findings of that audit are fixed. Git holds the full text. Three rules remain.
 
-* **Cannot call into the compiled C shim (FFI).** Miri interprets MIR; it cannot
-  execute the `cc`-compiled `shims/pyarg_variadic.c` / `molt_capi_errno`. Binaries
-  that call these abort with *"can't call foreign function"*:
-  `test_pyarg_parse` (`PyArg_ParseTuple`), `test_exceptions` (`molt_capi_errno`).
-  These paths are covered by normal `cargo test`.
-* **Windows isolation blocks filesystem reads.** `test_getset_member_descriptors`
-  opens the on-disk C header to assert layout authority; Miri isolation refuses
-  `CreateFileW`. Add `-Zmiri-disable-isolation` to run it (or accept it as
-  covered by normal `cargo test`).
-* **Leak checker flags immortal globals.** `PyType_Ready` interns MRO tuples /
-  `tp_dict` into process-lifetime static type objects (CPython static-type
-  semantics), and `GLOBAL_BRIDGE` is a process-global cache; neither is dropped at
-  exit, so Miri's leak checker reports them. These are *not* leaks — run with
-  `-Zmiri-ignore-leaks` for the UB signal. (A genuine per-test-teardown leak audit
-  is a separate future effort.)
-* **Function-pointer identity is unstable.** `test_type_ready_inheritance`'s four
-  `tp_free`/`tp_alloc` assertions compare `fn as usize` addresses
-  (`tp_free == PyObject_Free` etc.). Miri assigns synthetic fn-pointer addresses
-  that do not compare equal across casts; these pass under real `cargo test`.
-
----
-
-## Coverage
-
-33 test binaries. **27 ran fully green under Miri (0 UB), ≈363 pure-Rust tests**,
-after the fixes in A/B. Models exercised: default (permissive/exposed) provenance,
-Tree Borrows, and symbolic alignment — the library unit suite (46 tests) is green
-under all three.
-
-| Binary | Status |
-|---|---|
-| lib (unit, 46) | clean (green under SB + Tree Borrows + symbolic-alignment) |
-| test_bridge (26) | clean — **was UB, fixed (A1/A2)** |
-| test_sequences (30) | clean — **was UAF, fixed (B3)** |
-| test_numbers (46), test_strings (33), test_mapping (21), test_type_operations (17), test_refcount (15), test_hooks (14), test_typeobj_semantics (14), test_long_conversions (13), test_stringification (10), test_abstract_protocols (7), test_slice_unpack (7), test_item_access (3), test_list_setitem (3), test_slice (3), test_sys (3), test_cfunction_bridge_registration (3), test_contextvars (2), test_dict_cursor (2), test_fromspec_slots (2), test_capsule (1), test_truthiness (1), frontier_repro (1), test_f4_small_files (40) | clean |
-| test_modules (25), test_object_protocol (36) | clean — **was UB, fixed (C4 buffer + E5 moduledef-in-test); green under SB + Tree Borrows** |
-| test_type_ready_inheritance (11/15) | 4 = fn-ptr-identity Miri limitation (D) |
-| test_getset_member_descriptors (7/8) | 1 = Windows isolation file read (D) |
-| test_exceptions, test_pyarg_parse | FFI-into-C shim — out of Miri's reach (D) |
-
-Honest bottom line: on Windows Miri the **pure-Rust surface is broadly reachable**
-(unlike some std/OS-heavy crates) — only 2 of 33 binaries are fully FFI-blocked.
-The bridge's handle-encoding puns were the strict-provenance signal, and they are
-now provenance-correct (exposed model). The two real UB classes in the bridge are
-fixed at the root; the reference-stealing double-frees are fixed in-test; the
-buffer `format`/`shape`/`strides` descriptor pointers (C4) are fixed at the root
-via raw projection off the heap-published box (lane MIRI-BUFFER-UB), which also
-closes the flaky cross-binary buffer SIGSEGV (same provenance hazard); and the
-`PyModuleDef_Init`-return finding (E5) it un-masked is fixed in-test. All named
-findings are RESOLVED — `test_modules`, `test_object_protocol`, and the `lib`
-unit suite are green under Stacked Borrows *and* Tree Borrows.
-
----
-
-## Addendum — BUFFER-DISTILL-55 (2026-07-10)
-
-The registry-free buffer rewrite (`src/api/buffer.rs`, task #55) preserved the
-finding-C discipline (all C-visible descriptor pointers are raw projections;
-the `ExportInternal` allocation is `std::alloc`-raw with **no** reference ever
-formed over it) and surfaced two further items, both fixed at the root:
-
-### F. REAL UB (model-dependent) — self-referential `Py_buffer` vs `&mut` re-borrow
-
-`PyBuffer_FillInfo` is now CPython-exact: `shape = &view->len`,
-`strides = &view->itemsize` (self-pointers INTO the struct). A **Rust** caller
-that re-borrows the filled struct (`&mut view`) to pass it onward (e.g. to
-`PyMemoryView_FromBuffer`) mints a Unique retag over the whole struct that pops
-the stored self-pointer tags — a later deref of `info.shape` reads through a
-dead tag even though the address is right. Pure C flows never retag and are
-unaffected. **Fix:** `descriptor_from_pybuffer` detects the two CPython
-self-referential patterns by **address equality** (access-free — tags do not
-participate in comparison) and reads the *fields* instead of dereferencing the
-interior pointers (1-D enforced; other ranks with self-pointers fail closed).
-Caught by the new anti-dangle gate
-`test_memoryview_descriptor_outlives_constructing_frame` under SB.
-
-### G. Miri limitation — counting global allocator (bench), excluded under Miri
-
-`buffer_export_bench.rs`'s `CountingAlloc` (`#[global_allocator]`, test-binary
-only; landed with the Phase-1 profile `c15be0b318`) made **lib under Miri red
-on main**: with a custom global allocator Miri interprets the REAL Windows
-`System` code, whose dealloc of an over-aligned allocation reads the alignment
-header stored *before* the payload — outside the payload-ranged Unique tag a
-`Box` carries (trips in libtest's own mpmc-channel teardown, 128-byte-aligned
-nodes). Not molt code and not reachable in production. **Fix:** the allocator
-is `#[cfg(not(miri))]`; the budget test still runs every export cycle under
-the interpreter (UB coverage), and the deterministic allocation counts are
-asserted on every native `cargo test` run.
-
-Post-rewrite matrix: lib (57) + `test_modules` (25) + `test_object_protocol`
-(38, incl. the anti-dangle gate) — **0 UB under Stacked Borrows AND Tree
-Borrows** (`-Zmiri-ignore-leaks` for the documented immortal-global exception,
-which now also covers the datetime capsule/timezone statics the newer lib
-tests initialize).
+- **A.** Memory that C also writes sits in an `UnsafeCell`. Take its pointer with
+  `get()`, never from a fresh `&` or `&mut`.
+- **C.** Box a descriptor first, then take interior pointers from the raw pointer. A
+  reference taken earlier dies at `Box::into_raw` (`src/api/buffer.rs`).
+- **F.** A struct with pointers into itself moves and travels only by raw pointer. A new
+  `&mut` to it ends the stored pointers.
