@@ -10,18 +10,35 @@ import sys
 import time
 import tomllib
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, TypedDict
 
 from tools import proof_receipts
 
+if TYPE_CHECKING:
+    from tools.proof_plan import ProofPlan
+
+
+class FamilyReplay(TypedDict):
+    selected: int
+    avoided: int
+    avoidable_percent: float
+
+
+class ReplayReport(TypedDict):
+    schema: str
+    commits: int
+    changed_paths_examined: int
+    wall_time_ms: float
+    families: dict[str, FamilyReplay]
+
 
 def replay_recent_commits(
-    plan: Any,
+    plan: ProofPlan,
     count: int,
     *,
     run_git: Callable[[list[str]], str],
     diff_paths: Callable[..., list[str]],
-) -> dict[str, Any]:
+) -> ReplayReport:
     """Replay first-parent commit diffs and quantify avoided family launches."""
     if count <= 0:
         raise ValueError("replay commit count must be positive")
@@ -73,27 +90,28 @@ def _selection_source(api: ModuleType) -> dict[str, str]:
 
 def _github_selection_context(
     environ: dict[str, str], event_name: str
-) -> dict[str, Any]:
-    context: dict[str, Any] = {"event_name": event_name}
-    for key, variable in (
-        ("run_id", "GITHUB_RUN_ID"),
-        ("run_attempt", "GITHUB_RUN_ATTEMPT"),
-    ):
+) -> proof_receipts.GitHubContext:
+    def positive(variable: str) -> int:
         value = environ.get(variable, "")
         if not value or not value.isascii() or not value.isdecimal() or int(value) <= 0:
             raise ValueError(f"selection requires positive decimal {variable}")
-        context[key] = int(value)
-    return context
+        return int(value)
+
+    return proof_receipts.GitHubContext(
+        event_name=event_name,
+        run_id=positive("GITHUB_RUN_ID"),
+        run_attempt=positive("GITHUB_RUN_ATTEMPT"),
+    )
 
 
 def read_selection_file(
     api: ModuleType,
-    plan: Any,
+    plan: ProofPlan,
     selection_path: Path,
     receipt_dir: Path,
     *,
     tier: str,
-    github_context: dict[str, Any],
+    github_context: proof_receipts.GitHubContext,
 ) -> tuple[tuple[str, ...], dict[str, str], str]:
     """Admit a classifier result before transporting its selected evidence."""
     before = _selection_source(api)
@@ -124,12 +142,12 @@ def read_selection_file(
 
 def verify_selection_file(
     api: ModuleType,
-    plan: Any,
+    plan: ProofPlan,
     selection_path: Path,
     receipt_dir: Path,
     *,
     tier: str,
-    github_context: dict[str, Any],
+    github_context: proof_receipts.GitHubContext,
 ) -> list[str]:
     """Verify a requested run's classifier result and every selected receipt."""
     selected, before, authority = read_selection_file(

@@ -167,7 +167,7 @@ TYPED_FACTS = (
     "constructor at its boundary. Annotate every parameter and return; no Any, no bare "
     "`type: ignore`. A runtime validator alone never satisfies this rule. A design "
     "skeleton states each fact's type. Justify each exception in the changed contract. "
-    "`tools/check_typed_facts.py` blocks new untyped signatures at landing."
+    "`tools/check_typed_facts.py` blocks new untyped signatures, `Any` and casts to `Any` at landing."
 )
 
 # --- Registry (consumed by the anti-rot gate + the tests) ----------------------------------

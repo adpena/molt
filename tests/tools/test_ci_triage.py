@@ -222,7 +222,10 @@ def test_ci_artifacts_keep_pagination_and_ignore_diagnostics() -> None:
         ],
         _ci_run(),
     )
-    assert actual == (selection, tuple(receipts))
+    selected, evidence = actual
+    assert selected.inventory == selection
+    assert tuple(item.inventory for item in evidence) == tuple(receipts)
+    assert [item.id for item in (selected, *evidence)] == [1, 2, 3]
 
 
 @pytest.mark.parametrize(
