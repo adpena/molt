@@ -1156,23 +1156,6 @@ pub(super) fn first_handle_mismatch(lhs: &[u64], rhs: &[u64]) -> usize {
     word_from(4 * blocks.take_while(|(a, b)| !differs(a, b)).count())
 }
 
-#[cfg(test)]
-mod kernel_tests {
-    use super::*;
-
-    #[test]
-    fn the_mismatch_scan_matches_one_word_at_a_time() {
-        // Words that differ in the lowest byte, in the highest byte, in all.
-        crate::kernel_cases::for_each_case(&[0, 1, 1 << 63, u64::MAX], |lhs, rhs| {
-            let expected = lhs.iter().zip(rhs).position(|(a, b)| a != b);
-            assert_eq!(
-                first_handle_mismatch(lhs, rhs),
-                expected.unwrap_or(lhs.len())
-            );
-        });
-    }
-}
-
 // Re-export slice indexing helpers from ops_sys (authoritative copy).
 pub(super) use super::ops_sys::slice_error;
 use super::ops_sys::{collect_iterable_values, normalize_slice_indices, slice_positions};
@@ -2718,3 +2701,20 @@ pub(crate) fn molt_tuple_getitem_borrowed_attached_body(
 }
 
 include!("../attached_exports_generated/object/ops.rs");
+
+#[cfg(test)]
+mod kernel_tests {
+    use super::*;
+
+    #[test]
+    fn the_mismatch_scan_matches_one_word_at_a_time() {
+        // Words that differ in the lowest byte, in the highest byte, in all.
+        crate::kernel_cases::for_each_case(&[0, 1, 1 << 63, u64::MAX], |lhs, rhs| {
+            let expected = lhs.iter().zip(rhs).position(|(a, b)| a != b);
+            assert_eq!(
+                first_handle_mismatch(lhs, rhs),
+                expected.unwrap_or(lhs.len())
+            );
+        });
+    }
+}
