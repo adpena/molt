@@ -22,8 +22,8 @@ Classes of finding:
   for one or for the reason a string is necessary.
 
 ``--changed --base SHA`` is the landing gate (blocking findings exit 1).
-``tools/hooks/typed_facts.py`` calls ``hook_context`` after every Python edit
-and shows every finding to the author; it never blocks.
+``hook_context`` gives the findings of one edited file as text for a hook; it
+never blocks. No hook calls it today.
 """
 
 from __future__ import annotations
@@ -300,7 +300,14 @@ def _any_line(
 def annotation_findings(
     root: Path, path: Path, lines: frozenset[int]
 ) -> tuple[Finding, ...]:
-    """Check new type erasure without charging existing debt to unrelated edits."""
+    """Check type erasure on the lines that a change adds.
+
+    The unit is the line, as in Ruff: a line that a change touches pays for the
+    Any or the cast it holds, also when only its value changed. A declaration
+    whose first line changed pays for all its lines. No comment switches a rule
+    off. Where a library type needs a parameter, give the real one
+    (``CompletedProcess[str]``, ``Callable[..., object]``).
+    """
     if not lines:
         return ()
     try:
@@ -329,6 +336,22 @@ def annotation_findings(
                     names.add(alias.asname or alias.name)
                 elif alias.name == "cast":
                     casts.add(alias.asname or alias.name)
+    # A module-level alias of a type that holds Any is Any where it is used.
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+            target, value = statement.targets[0], statement.value
+        elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+            target, value = statement.target, statement.value
+        elif isinstance(statement, ast.TypeAlias):
+            target, value = statement.name, statement.value
+        else:
+            continue
+        if (
+            isinstance(target, ast.Name)
+            and isinstance(value, (ast.Subscript, ast.BinOp))
+            and _any_line(value, names, modules) is not None
+        ):
+            names.add(target.id)
 
     for node in ast.walk(tree):
         if isinstance(
@@ -364,6 +387,34 @@ def annotation_findings(
                                 Severity.ADVISORY,
                             )
                         )
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # Ruff's ANN401 refuses a bare Any in a signature. This refuses
+            # an Any inside a container there too.
+            signature = [
+                *node.args.posonlyargs,
+                *node.args.args,
+                *node.args.kwonlyargs,
+                *filter(None, (node.args.vararg, node.args.kwarg)),
+            ]
+            for annotation in (
+                *(arg.annotation for arg in signature),
+                node.returns,
+            ):
+                if annotation is None or isinstance(
+                    annotation, (ast.Name, ast.Attribute)
+                ):
+                    continue
+                line = _any_line(annotation, names, modules, lines)
+                if line is not None:
+                    findings.append(
+                        Finding(
+                            path,
+                            line,
+                            "TYPED-ANY",
+                            "replace Any with the domain type or validate unknown input from object",
+                            Severity.BLOCKING,
+                        )
+                    )
         if isinstance(node, (ast.AnnAssign, ast.Call)):
             if isinstance(node, ast.Call):
                 fn = node.func

@@ -159,6 +159,25 @@ data["other"] = 2
     ]
 
 
+def test_any_in_a_signature_container_and_behind_an_alias_blocks(repo: Path) -> None:
+    (repo / "lib.py").write_text(
+        """from typing import Any
+Report = dict[str, Any]
+def take(row: dict[str, Any]) -> list[Any]:
+    return [row]
+def give(report: Report) -> int:
+    held: Report = report
+    return len(held)
+""",
+        encoding="utf-8",
+    )
+    assert [(f.line, f.rule) for f in _findings(repo, "lib.py")] == [
+        (3, "TYPED-ANY"),
+        (3, "TYPED-ANY"),
+        (6, "TYPED-ANY"),
+    ]
+
+
 def test_non_python_change_needs_no_python_manifest_or_git(tmp_path: Path) -> None:
     paths = check_typed_facts.checked_python_paths(tmp_path, ["README.md"])
     nothing = check_typed_facts.AddedLines(tmp_path, {}, frozenset())

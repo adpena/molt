@@ -5988,7 +5988,7 @@ pytest = [
 [[rule]]
 name = "typed-facts-gate"
 toolchains = ["python"]
-description = "The added-lines typed-facts gate: unannotated parameters and returns, Any in signatures and bare type: ignore block a landing."
+description = "The added-lines typed-facts gate: unannotated parameters and returns, Any in a signature, a variable annotation or a cast, and bare type: ignore block a landing."
 globs = [
   "tools/check_typed_facts.py",
   "tests/tools/test_check_typed_facts.py",
