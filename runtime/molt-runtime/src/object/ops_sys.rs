@@ -2301,11 +2301,8 @@ pub(crate) fn molt_time_process_time_ns_attached_body(_py: &crate::PyToken<'_>) 
 
 pub(crate) fn molt_time_time_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if require_time_wall_capability::<u64>(_py, OperationId::TimeTime).is_err() {
-                return MoltObject::none().bits();
-            }
+        if require_time_wall_capability::<u64>(_py, OperationId::TimeTime).is_err() {
+            return MoltObject::none().bits();
         }
         let now = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
             Ok(now) => now,
@@ -2319,11 +2316,8 @@ pub(crate) fn molt_time_time_attached_body(_py: &crate::PyToken<'_>) -> u64 {
 
 pub(crate) fn molt_time_time_ns_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if require_time_wall_capability::<u64>(_py, OperationId::TimeTimeNs).is_err() {
-                return MoltObject::none().bits();
-            }
+        if require_time_wall_capability::<u64>(_py, OperationId::TimeTimeNs).is_err() {
+            return MoltObject::none().bits();
         }
         let now = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
             Ok(now) => now,
@@ -2363,13 +2357,10 @@ pub(crate) fn molt_time_sleep_attached_body(_py: &crate::PyToken<'_>, secs_bits:
 pub(crate) fn molt_time_localtime_attached_body(_py: &crate::PyToken<'_>, secs_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let obj = obj_from_bits(secs_bits);
-        #[cfg(not(target_arch = "wasm32"))]
+        if obj.is_none()
+            && require_time_wall_capability::<u64>(_py, OperationId::TimeLocaltime).is_err()
         {
-            if obj.is_none()
-                && require_time_wall_capability::<u64>(_py, OperationId::TimeLocaltime).is_err()
-            {
-                return MoltObject::none().bits();
-            }
+            return MoltObject::none().bits();
         }
         let secs = match parse_time_seconds(_py, secs_bits) {
             Ok(val) => val,
@@ -2405,13 +2396,10 @@ pub(crate) fn molt_time_localtime_attached_body(_py: &crate::PyToken<'_>, secs_b
 pub(crate) fn molt_time_gmtime_attached_body(_py: &crate::PyToken<'_>, secs_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let obj = obj_from_bits(secs_bits);
-        #[cfg(not(target_arch = "wasm32"))]
+        if obj.is_none()
+            && require_time_wall_capability::<u64>(_py, OperationId::TimeGmtime).is_err()
         {
-            if obj.is_none()
-                && require_time_wall_capability::<u64>(_py, OperationId::TimeGmtime).is_err()
-            {
-                return MoltObject::none().bits();
-            }
+            return MoltObject::none().bits();
         }
         let secs = match parse_time_seconds(_py, secs_bits) {
             Ok(val) => val,
@@ -2713,7 +2701,6 @@ pub(crate) fn molt_time_get_clock_info_attached_body(
             "monotonic" | "perf_counter" => (name.as_str(), "molt", 1e-9f64, true, false),
             "process_time" => ("process_time", "molt", 1e-9f64, true, false),
             "time" => {
-                #[cfg(not(target_arch = "wasm32"))]
                 if require_time_wall_capability::<u64>(_py, OperationId::TimeGetClockInfo).is_err()
                 {
                     return MoltObject::none().bits();
