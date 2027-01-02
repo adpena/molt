@@ -1646,7 +1646,8 @@ mod tests {
                 format!("{root}/plain.db"),
                 format!("file:{root}/uri.db"),
                 format!("file:{root}/other.db?vfs=unix-none"),
-                format!("{root}/absent/part/plain.db"),
+                // The host refuses to look below this path, and that tells of it.
+                "/dev/null/plain.db".to_owned(),
             ] {
                 assert_eq!(connect(py, &name), Err(NEITHER.to_owned()), "{name}");
             }
@@ -1660,8 +1661,12 @@ mod tests {
                 format!("attach '{root}/attached.db' as one"),
                 format!("attach '{root}' || '/computed.db' as two"),
                 format!("vacuum into '{root}/vacuum.db'"),
-                // The program may move its temporary files back to the host.
-                "pragma temp_store = file; create temp table s(a); insert into s values (1)"
+                // The program may move its temporary files back to the host. SQLite
+                // opens one when the rows are more than its cache holds.
+                "pragma temp_store = file; pragma temp.cache_size = 10;
+                 create temp table s(a);
+                 with recursive n(i) as (select 1 union all select i + 1 from n where i < 200)
+                 insert into s select hex(randomblob(400)) from n"
                     .to_owned(),
             ] {
                 assert_eq!(run(py, memory, &sql), Err(NEITHER.to_owned()), "{sql}");
