@@ -7,7 +7,6 @@
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_source_capture::host::{self, Host};
 use std::ffi::OsString;
-use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 

@@ -205,6 +205,33 @@ pub fn listed(
 mod tests {
     use super::*;
 
+    /// A directory without rights. The host cannot remove one, so it opens again
+    /// when the test ends, and when the test fails.
+    #[cfg(unix)]
+    struct Closed(PathBuf);
+
+    #[cfg(unix)]
+    impl Closed {
+        fn new(directory: PathBuf) -> Self {
+            fs::create_dir(&directory).unwrap();
+            let closed = Self(directory);
+            closed.give(0o000).unwrap();
+            closed
+        }
+
+        fn give(&self, mode: u32) -> std::io::Result<()> {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&self.0, fs::Permissions::from_mode(mode))
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            let _ = self.give(0o700);
+        }
+    }
+
     #[test]
     fn only_a_path_of_nothing_is_absent() {
         let root = tempfile::tempdir().unwrap();
@@ -222,20 +249,16 @@ mod tests {
         ));
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{PermissionsExt, symlink};
+            use std::os::unix::fs::symlink;
             let link = root.path().join("link");
             symlink(&link, &link).unwrap();
             assert!(matches!(kind(&link), Host::Fault(_)));
-            let closed = root.path().join("closed");
-            fs::create_dir(&closed).unwrap();
-            fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+            let closed = Closed::new(root.path().join("closed"));
             assert!(
-                matches!(entries(&closed), Host::Fault(_)),
+                matches!(entries(&closed.0), Host::Fault(_)),
                 "this user is root"
             );
-            assert!(matches!(kind(&closed.join("any")), Host::Fault(_)));
-            // The host removes no closed directory.
-            fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(matches!(kind(&closed.0.join("any")), Host::Fault(_)));
         }
     }
 }
