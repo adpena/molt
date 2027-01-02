@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import os
 import subprocess
 import sys
@@ -263,12 +264,23 @@ def test_wasm_open_reports_all_missing_grants_before_mutation(tmp_path: Path) ->
         # and every host overwrites run-time MOLT_CAPABILITIES with it.
         build_dir = tmp_path / f"build-{index}"
         build_dir.mkdir()
-        capability_args = ["--capabilities", grants] if grants else []
+        # The clock is in the base of each program. Three builds deny it, and the
+        # fourth one shows that it works without a grant.
+        policy = build_dir / "policy.json"
+        policy.write_text(
+            json.dumps(
+                {
+                    "allow": [grant for grant in grants.split(",") if grant],
+                    "deny": ["time.wall"] if missing is not None else [],
+                }
+            ),
+            encoding="utf-8",
+        )
         output_wasm = build_wasm_linked(
             root,
             src,
             build_dir,
-            extra_args=[*witness.extra_args, *capability_args],
+            extra_args=[*witness.extra_args, "--capabilities", str(policy)],
         )
         manifest = wasm_runtime_manifest_path(output_wasm)
         command = [str(node.path), str(root / "wasm" / "run_wasm.js"), str(manifest)]
@@ -300,6 +312,8 @@ def test_wasm_open_reports_all_missing_grants_before_mutation(tmp_path: Path) ->
             "TypeError host operation name must be str",
             *(
                 f"missing [time.wall] capabilities for 'time.{clock}'"
+                if missing is not None
+                else "clock"
                 for clock in (
                     "time",
                     "time_ns",

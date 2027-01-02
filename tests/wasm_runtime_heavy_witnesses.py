@@ -389,7 +389,7 @@ def missing_grants_source(root: Path, tmp_path: Path) -> Path:
                 except PermissionError as exc:
                     print(str(exc))
                 else:
-                    print("unexpected clock")
+                    print("clock")
             """
         ),
         encoding="utf-8",
