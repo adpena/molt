@@ -325,7 +325,7 @@ def test_native_warm_code_cache_keeps_current_capability_policy() -> None:
                 assert cache["key"] == observations[0]["cache_key"]
                 assert cache["hit"] is True, data
             always = ["os.getpid", "random", "time.wall"]
-            assert data["capabilities"] == (["fs.read", *always] if allowed else always)
+            assert data["capabilities"] == [*always, *(["fs.read"] if allowed else [])]
             observation = {
                 "allow_fs_read": allowed,
                 "elapsed_seconds": elapsed,
